@@ -298,9 +298,10 @@ jobs:
       - name: Install packaging tools
         run: sudo apt-get install -y dpkg fakeroot rpm
 
-      # Single `mvn package` produces both DEB and RPM via the two jpackage
-      # executions in the linux-packaging profile (jpackage-deb + jpackage-rpm).
-      - name: Build and package (DEB + RPM)
+      # Single `mvn package` produces the DEB and RPM (the two jpackage executions in
+      # the linux-packaging profile) and the AppImage (linux-appimage, which downloads
+      # pinned appimagetool + static runtime releases) from one app image.
+      - name: Build and package (DEB + RPM + AppImage)
         run: >
           mvn -B -s .mvn/ci-settings.xml package --file pom.xml
           -Drevision=${{ needs.prepare.outputs.version }}
@@ -321,6 +322,7 @@ jobs:
           path: |
             build/packaging/*.deb
             build/packaging/*.rpm
+            build/packaging/*.AppImage
 
       - name: Upload fat JAR (platform-independent)
         uses: actions/upload-artifact@v7
@@ -344,6 +346,24 @@ jobs:
     permissions:
       contents: write
     steps:
+      # Only the install guide is needed from the repository: which file to download, and how
+      # to install on a Steam Deck. It goes into every release and pre-release body. Checked out
+      # into its own folder, first: checkout empties a folder that isn't already a clone, which
+      # would delete the downloaded artifacts.
+      - name: Check out the release notes
+        uses: actions/checkout@v7
+        with:
+          path: release-notes-src
+          sparse-checkout: .github/release-notes
+          sparse-checkout-cone-mode: false
+
+      - name: Read the install guide
+        id: notes
+        run: |
+          echo "install<<NOTES_EOF" >> $GITHUB_OUTPUT
+          cat release-notes-src/.github/release-notes/install.md >> $GITHUB_OUTPUT
+          echo "NOTES_EOF" >> $GITHUB_OUTPUT
+
       - name: Download all artifacts
         uses: actions/download-artifact@v8
         with:
@@ -355,7 +375,7 @@ jobs:
           cd artifacts
           echo "## Checksums (SHA-256)" > checksums.txt
           echo '```' >> checksums.txt
-          find . -type f \( -name "*.msi" -o -name "*.exe" -o -name "*.dmg" -o -name "*.pkg" -o -name "*.deb" -o -name "*.rpm" -o -name "*-jar-with-dependencies.jar" \) \
+          find . -type f \( -name "*.msi" -o -name "*.exe" -o -name "*.dmg" -o -name "*.pkg" -o -name "*.deb" -o -name "*.rpm" -o -name "*.AppImage" -o -name "*-jar-with-dependencies.jar" \) \
             -exec sha256sum {} \; | sort >> checksums.txt
           echo '```' >> checksums.txt
           cat checksums.txt
@@ -377,6 +397,8 @@ jobs:
           body: |
             ## Mica Minecraft Launcher ${{ needs.prepare.outputs.version }}
 
+            ${{ steps.notes.outputs.install }}
+
             ${{ steps.hashes.outputs.checksums }}
           draft: false
           prerelease: false
@@ -388,6 +410,7 @@ jobs:
             artifacts/**/*.pkg
             artifacts/**/*.deb
             artifacts/**/*.rpm
+            artifacts/**/*.AppImage
             artifacts/**/*-jar-with-dependencies.jar
 
       - name: Create Pre-Release
@@ -406,6 +429,8 @@ jobs:
             > **Note:** This is a pre-release build and may not be stable. Pre-releases
             > may be removed after 90 days.
 
+            ${{ steps.notes.outputs.install }}
+
             ${{ steps.hashes.outputs.checksums }}
           draft: false
           prerelease: true
@@ -417,4 +442,5 @@ jobs:
             artifacts/**/*.pkg
             artifacts/**/*.deb
             artifacts/**/*.rpm
+            artifacts/**/*.AppImage
             artifacts/**/*-jar-with-dependencies.jar

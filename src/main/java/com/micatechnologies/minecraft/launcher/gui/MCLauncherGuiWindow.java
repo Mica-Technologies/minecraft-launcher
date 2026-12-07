@@ -184,7 +184,10 @@ public class MCLauncherGuiWindow extends Application
 
         // Restore saved window bounds (or fall back to centered default). Done before show() so the window
         // appears at its final position rather than flashing at the center first.
-        boolean restored = restoreSavedBounds();
+        // Under gamescope (Steam Game Mode) the window fills the screen instead, and its bounds
+        // aren't saved, so Desktop Mode still gets the size the player left it at there.
+        boolean gamescope = GamescopeWindows.active();
+        boolean restored = !gamescope && restoreSavedBounds();
 
         // Install a minimal dark-fill placeholder scene before show() so the
         // very first paint isn't the OS-default white stage background. The
@@ -199,17 +202,30 @@ public class MCLauncherGuiWindow extends Application
         javafx.scene.layout.StackPane placeholder = new javafx.scene.layout.StackPane();
         placeholder.setStyle( "-fx-background-color: #0C1017;" );
         this.placeholderRoot = placeholder;
-        javafx.scene.Scene initialScene = new javafx.scene.Scene( placeholder, PREF_WIDTH, PREF_HEIGHT );
+        // A first run opens at the designed size, shrunk to fit a small screen (a Steam Deck's
+        // 1280x800 less its panel and the title bar is shorter than 800).
+        double initialWidth = PREF_WIDTH;
+        double initialHeight = PREF_HEIGHT;
+        if ( !restored ) {
+            javafx.geometry.Rectangle2D screen = javafx.stage.Screen.getPrimary().getVisualBounds();
+            initialWidth = MCLauncherQuickStartWizard.fitToScreen( PREF_WIDTH, screen.getWidth() );
+            initialHeight = MCLauncherQuickStartWizard.fitToScreen(
+                    PREF_HEIGHT, screen.getHeight() - MCLauncherQuickStartWizard.TITLE_BAR_ALLOWANCE );
+        }
+        javafx.scene.Scene initialScene = new javafx.scene.Scene( placeholder, initialWidth, initialHeight );
         initialScene.setFill( javafx.scene.paint.Color.web( "#0C1017" ) );
         stage.setScene( initialScene );
+        GamescopeWindows.install( stage );
         show();
         attachPlaceholderVoxelsAsync();
-        if ( !restored ) {
+        if ( !restored && !gamescope ) {
             stage.centerOnScreen();
         }
 
         // Begin tracking bounds changes so we can persist them across launches.
-        installBoundsPersistence();
+        if ( !gamescope ) {
+            installBoundsPersistence();
+        }
         // Animations bound to the placeholder scene are stopped on the first
         // real setScene call below (cleanupPlaceholderAnimations).
 
@@ -684,6 +700,15 @@ public class MCLauncherGuiWindow extends Application
                     UiScale.unwrap( gui.scene.getRoot() ),
                     () -> MCLauncherHelpWindow.show( sceneGui.getHelpTopic() ) );
 
+            // A window is up: from here the launcher shows its own errors, so the native
+            // starter no longer needs to.
+            com.micatechnologies.minecraft.launcher.utilities.StarterHandshake.windowShown();
+            // ...and a just-installed AppImage update has proven it starts: drop the copy of the
+            // previous version the starter would have rolled back to.
+            com.micatechnologies.minecraft.launcher.update.AppImageUpdateInstaller.confirmStartedOnce(
+                    com.micatechnologies.minecraft.launcher.consts.LauncherConstants.LAUNCHER_APPLICATION_VERSION );
+            // A taskbar pin of any launcher window should start the starter, not the Core exe.
+            com.micatechnologies.minecraft.launcher.utilities.WindowsRelaunchProperties.applyToAllWindows();
             gui.afterShow();
         } );
 

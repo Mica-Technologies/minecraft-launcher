@@ -171,10 +171,15 @@ public class LauncherCore
         // Before anything that can fail: the main log only exists once the session starts, so a
         // launch that ends earlier would otherwise leave no trace (see StartupDiagnostics).
         StartupDiagnostics.installUncaughtExceptionHandler();
+        // Tell the Windows starter the JVM came up; it reports a launch that never gets here.
+        StarterHandshake.reachedMain();
         // Not the --mcp relay: MCP clients spawn it often, and it would crowd out the launches.
         if ( args.length == 0 || !LauncherConstants.PROGRAM_ARG_MCP.equalsIgnoreCase( args[ 0 ] ) ) {
             StartupDiagnostics.recordLaunch( args );
         }
+        // Every exit, including the early hand-off and relay ones below, may write the class-data
+        // archive; the JVM crashes if its folder is missing.
+        com.micatechnologies.minecraft.launcher.utilities.AppCdsArchiveFolder.ensureExists();
 
         // Raise the per-host keep-alive connection cap for the legacy
         // HttpURLConnection stack (JDK default is 5). The launcher fans out
@@ -214,6 +219,8 @@ public class LauncherCore
         // single-instance lock + GUI/auth bootstrap so it works standalone with
         // the launcher open, needs no auth, and never spawns the game.
         if ( args.length == 2 && LauncherConstants.PROGRAM_ARG_DIAG_MANIFEST.equalsIgnoreCase( args[ 0 ] ) ) {
+            // A console tool: its exit code and output are the report.
+            StarterHandshake.reportedOutcome();
             runManifestDiagnostic( args[ 1 ] );
             return;
         }
@@ -229,6 +236,8 @@ public class LauncherCore
         // stdout is reserved for protocol -- a stray log line there would corrupt the stream --
         // so this path returns before the logger is configured and reports only on stderr.
         if ( args.length >= 1 && LauncherConstants.PROGRAM_ARG_MCP.equalsIgnoreCase( args[ 0 ] ) ) {
+            // The MCP client reads the relay's stderr and exit code; no dialog for it.
+            StarterHandshake.reportedOutcome();
             System.exit( com.micatechnologies.minecraft.launcher.mcp.transport.StdioProxy.run(
                     com.micatechnologies.minecraft.launcher.mcp.McpEndpointFile.defaultPath(),
                     System.in, System.out, System.err ) );
@@ -238,8 +247,7 @@ public class LauncherCore
         // Enforce single instance. If another copy holds the lock, hand this launch to it (a
         // mmcl:// URI from argv, or a plain "open" that brings its window forward) and exit; if
         // that can't be done, say why instead of exiting silently.
-        if ( !SingleInstanceLock.tryAcquire() ) {
-            handleSecondLaunch( args );
+        if ( !SingleInstanceLock.tryAcquire() && !handleSecondLaunch( args ) ) {
             return;
         }
 
@@ -335,14 +343,22 @@ public class LauncherCore
      * running copy: the {@code mmcl://} URI from argv, or {@code mmcl://open} for a plain
      * launch, which brings its window forward. If no launcher took it, or the one that did has
      * no window to show, tells the user why with a dialog that stays on top, rather than ending
-     * with a busy cursor and nothing else. Every outcome goes to the startup log. Exits.
+     * with a busy cursor and nothing else. Every outcome goes to the startup log. Exits, except
+     * when the running copy has frozen and the user chose to end it: then this launch takes the
+     * lock and carries on starting.
      *
      * @param args the launcher's arguments
      *
+     * @return {@code true} if this launch now holds the lock and should carry on
+     *
      * @since 2026.10
      */
-    private static void handleSecondLaunch( String[] args )
+    private static boolean handleSecondLaunch( String[] args )
     {
+        // Every outcome below is reported by this method or by the running launcher, before any
+        // window of ours. The macOS starter cannot see exit codes, so it must be told before this
+        // process exits. Not up front: a launch that ends a frozen copy carries on starting, and
+        // the starter must still report it if that start then fails.
         String uri = null;
         for ( String arg : args ) {
             if ( LauncherUriHandler.isLauncherUri( arg ) ) {
@@ -360,11 +376,12 @@ public class LauncherCore
         // --cli session. Keep the console message.
         boolean tui = com.micatechnologies.minecraft.launcher.tui.TuiMode.isEnabled();
         if ( tui && uri == null ) {
+            StarterHandshake.reportedOutcome();
             StartupDiagnostics.record( "Port " + port + " unavailable (" + reason + "); --cli exits" );
             com.micatechnologies.minecraft.launcher.tui.TuiMode.realOut()
                     .println( LocalizationManager.get( "tui.alreadyRunning" ) );
             System.exit( 0 );
-            return;
+            return false;
         }
 
         SingleInstanceLock.ForwardResult result = SingleInstanceLock.forwardToRunningInstance(
@@ -372,9 +389,33 @@ public class LauncherCore
         StartupDiagnostics.record( "Port " + port + " unavailable (" + reason + "); handed "
                                    + ( uri != null ? "a deep link" : "an open request" )
                                    + " to the running launcher: " + result );
+        boolean offerToEnd = result == SingleInstanceLock.ForwardResult.HOLDER_NOT_RESPONDING && !tui
+                && !java.awt.GraphicsEnvironment.isHeadless();
+        if ( !offerToEnd ) {
+            StarterHandshake.reportedOutcome();
+        }
         if ( result.delivered() ) {
             System.exit( 0 );
-            return;
+            return false;
+        }
+
+        // The running copy's windows are frozen: it can never come forward, and before this
+        // reply existed every later launch exited silently into it. Offer to end it.
+        if ( offerToEnd ) {
+            long pid = SingleInstanceLock.hungHolderPid();
+            if ( pid > 0 && confirmStartupDialog( LocalizationManager.get( "startup.alreadyRunning.notResponding" ),
+                                                  LocalizationManager.get( "startup.alreadyRunning.endAndStart" ) ) ) {
+                if ( endFrozenLauncher( pid ) ) {
+                    StartupDiagnostics.record( "Ended the frozen launcher (pid " + pid + "); starting in its place" );
+                    return true;
+                }
+                StartupDiagnostics.record( "Could not end the frozen launcher (pid " + pid + ")" );
+                StarterHandshake.reportedOutcome();
+                showStartupDialog( LocalizationManager.get( "startup.alreadyRunning.couldNotEnd" ) );
+            }
+            StarterHandshake.reportedOutcome();
+            System.exit( 1 );
+            return false;
         }
 
         String message = switch ( result ) {
@@ -389,6 +430,81 @@ public class LauncherCore
             showStartupDialog( message );
         }
         System.exit( 1 );
+        return false;
+    }
+
+    /**
+     * Ends a frozen launcher by its process id and takes the single-instance lock it held. The id
+     * comes from the launcher itself, over the token-checked hand-off, so it is a launcher of this
+     * user's. Forced at once: a frozen launcher can't run its shutdown, and a JVM ended politely
+     * exits with code 143, which the macOS/Linux starter would report as an unexpected close,
+     * while a kill signal reads to it as "asked to stop".
+     *
+     * @param pid the frozen launcher's process id
+     *
+     * @return {@code true} once it has exited and this process holds the lock
+     */
+    private static boolean endFrozenLauncher( long pid )
+    {
+        java.util.Optional< ProcessHandle > handle = ProcessHandle.of( pid );
+        if ( handle.isPresent() ) {
+            ProcessHandle process = handle.get();
+            process.destroyForcibly();
+            try {
+                process.onExit().get( 5, java.util.concurrent.TimeUnit.SECONDS );
+            }
+            catch ( Exception stillThere ) {
+                return false;
+            }
+        }
+        // The port can take a moment to free after the process is gone.
+        for ( int attempt = 0; attempt < 20; attempt++ ) {
+            if ( SingleInstanceLock.tryAcquire() ) {
+                return true;
+            }
+            try {
+                Thread.sleep( 250 );
+            }
+            catch ( InterruptedException e ) {
+                Thread.currentThread().interrupt();
+                return false;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * Asks a yes/no question before any launcher window exists, on top of other windows.
+     *
+     * @param message     the question
+     * @param confirmText the label of the button that says yes
+     *
+     * @return {@code true} if the user chose {@code confirmText}
+     */
+    private static boolean confirmStartupDialog( String message, String confirmText )
+    {
+        java.util.concurrent.atomic.AtomicBoolean confirmed = new java.util.concurrent.atomic.AtomicBoolean();
+        try {
+            javax.swing.SwingUtilities.invokeAndWait( () -> {
+                String html = "<html><body style='width: 380px'>"
+                              + message.replace( "&", "&amp;" ).replace( "<", "&lt;" ).replace( ">", "&gt;" )
+                                       .replace( "\n", "<br>" )
+                              + "</body></html>";
+                Object[] options = { confirmText, LocalizationManager.get( "startup.alreadyRunning.cancel" ) };
+                javax.swing.JOptionPane pane = new javax.swing.JOptionPane(
+                        html, javax.swing.JOptionPane.WARNING_MESSAGE, javax.swing.JOptionPane.YES_NO_OPTION,
+                        null, options, options[ 0 ] );
+                javax.swing.JDialog dialog = pane.createDialog( null, LauncherConstants.LAUNCHER_APPLICATION_NAME );
+                dialog.setAlwaysOnTop( true );
+                dialog.setVisible( true );
+                dialog.dispose();
+                confirmed.set( confirmText.equals( pane.getValue() ) );
+            } );
+        }
+        catch ( Exception e ) {
+            StartupDiagnostics.record( "Could not show the startup question", e );
+        }
+        return confirmed.get();
     }
 
     /**
@@ -1402,6 +1518,21 @@ public class LauncherCore
         }
     }
 
+    /** Whether this run was started from a Steam library entry ({@code --steam}). */
+    private static volatile boolean steamLaunch = false;
+
+    /**
+     * Whether this run was started from a Steam library entry the launcher added
+     * ({@code --steam [modpack name]}).
+     *
+     * @return {@code true} for a Steam entry
+     *
+     * @since 2026.11
+     */
+    public static boolean isSteamLaunch() {
+        return steamLaunch;
+    }
+
     public static String parseLauncherArgs( String[] args ) {
         // Parsing is a pure function (LauncherArgs.parse); this method only applies the
         // side effects it decides on. Keeping the grammar out of here is what makes it
@@ -1415,6 +1546,7 @@ public class LauncherCore
         if ( parsed.hasPendingUri() ) {
             setPendingLauncherUri( parsed.pendingUri() );
         }
+        steamLaunch = parsed.steam();
 
         switch ( parsed.modeAction() ) {
             case CLIENT -> GameModeManager.setCurrentGameMode( GameMode.CLIENT );
@@ -1431,7 +1563,7 @@ public class LauncherCore
                                      LocalizationManager.USAGE_TEXT +
                                      ": launcher.jar [ -s [modpack_name] | -c" +
                                      " " +
-                                     "[modpack_name] | " +
+                                     "[modpack_name] | --steam [modpack_name] | " +
                                      "modpack_name ]" );
             closeApp();
         }
@@ -1465,9 +1597,9 @@ public class LauncherCore
         // Initialize user model ID
         try {
             if ( SystemUtils.IS_OS_WINDOWS ) {
-                String appUserModelId = LauncherConstants.LAUNCHER_IS_DEV ?
-                                        LauncherCore.class.getCanonicalName() + "DEV" :
-                                        LauncherCore.class.getCanonicalName();
+                // Each launcher window carries the same id plus a relaunch command (see
+                // WindowsRelaunchProperties), so a pin starts the native starter.
+                String appUserModelId = WindowsRelaunchProperties.appUserModelId();
                 Logger.logDebug( LocalizationManager.format( "log.launcherCore.settingAppUserModelId",
                                                              appUserModelId ) );
                 WString appUserModelIdWString = new WString( appUserModelId );
@@ -1545,6 +1677,13 @@ public class LauncherCore
         // while logging is still alive and we have full control over
         // the timing.
         cleanupStep( "config", com.micatechnologies.minecraft.launcher.config.ConfigManager::flushPendingWrite );
+        // An update downloaded but not yet installed ("Later") is installed now, so it runs from
+        // the next start. Only where the launcher installs updates itself (the AppImage); the
+        // running launcher is unaffected by the file swap.
+        cleanupStep( "pendingUpdate", () -> com.micatechnologies.minecraft.launcher.update.LauncherUpdater
+                .installStagedOnExit()
+                .ifPresent( version -> Logger.logStd(
+                        LocalizationManager.format( "log.update.installedOnExit", version ) ) ) );
         // Release the single-instance lock only once the config is on disk: a launcher started
         // the moment the lock frees (a quick relaunch) would otherwise read the config while
         // this one is still writing it.
@@ -2046,6 +2185,9 @@ public class LauncherCore
             Logger.logDebug( LocalizationManager.get( "log.launcherCore.lifecycleTransitionIgnored" ) );
             return;
         }
+        // A quit that hangs leaves a windowless process behind, which in the Steam Deck's Game
+        // Mode is a black screen until the player aborts the "game".
+        com.micatechnologies.minecraft.launcher.utilities.ExitWatchdog.arm( LauncherConstants.EXIT_STATUS_CODE_GOOD );
         runLifecycleTransition( LauncherCore::closeAppNow, "Launcher-Close" );
     }
 
