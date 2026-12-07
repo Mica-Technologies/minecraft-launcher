@@ -194,8 +194,9 @@ pub const JAVA_RELEASE: AppIdentity = AppIdentity {
     user_agent_product: "MicaMinecraftLauncher",
 };
 
-/// The Java launcher's dev identity. Java shares one MSI/bundle UpgradeCode between flavours (a
-/// known wart); the values are kept as Java has them, and dev builds never register the scheme.
+/// The Java launcher's dev identity. Its MSI and bundle UpgradeCodes are the Java `-Pdev`
+/// profile's own (with production's, a DEV install upgraded the real launcher), and dev builds
+/// never register the scheme.
 pub const JAVA_DEV: AppIdentity = AppIdentity {
     kind: IdentityKind::Java,
     flavor: Flavor::Dev,
@@ -209,8 +210,8 @@ pub const JAVA_DEV: AppIdentity = AppIdentity {
     mac_bundle_id: "com.micatechnologies.minecraft.launcher.LauncherCore",
     linux_package_name: "mica-minecraft-launcher-dev",
     linux_desktop_id: "mica-minecraft-launcher-dev.desktop",
-    win_upgrade_code: "3699f9a3-0d10-4228-ab2f-b86ca9a500ac",
-    win_bundle_upgrade_code: "b3a4f7c2-1d9e-4f88-9b06-3a2c1c7e9501",
+    win_upgrade_code: "1aa6649c-9bf4-48e3-abbb-7798a13d1db2",
+    win_bundle_upgrade_code: "c76688a7-9292-4504-8c9d-b24ab42973d7",
     win_modpack_progid: Some("MicaMinecraftLauncher.ModpackDEV"),
     registers_url_scheme: false,
     registers_modpack_file_type: false,
@@ -262,8 +263,11 @@ mod tests {
             assert_ne!(a.mcp_port, b.mcp_port);
             assert_ne!(a.win_aumid, b.win_aumid);
         }
-        // The Rust build fixes Java's shared-UpgradeCode wart.
-        assert_ne!(RUST_RELEASE.win_upgrade_code, RUST_DEV.win_upgrade_code);
+        // A DEV install must never upgrade (or be upgraded by) the real launcher.
+        for (a, b) in [(RUST_RELEASE, RUST_DEV), (JAVA_RELEASE, JAVA_DEV)] {
+            assert_ne!(a.win_upgrade_code, b.win_upgrade_code);
+            assert_ne!(a.win_bundle_upgrade_code, b.win_bundle_upgrade_code);
+        }
     }
 
     #[test]
