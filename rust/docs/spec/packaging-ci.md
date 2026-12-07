@@ -143,10 +143,11 @@ Effects: different app name, install dir, Start-menu group text stays "Mica Mine
 (hard-coded `--win-menu-group`), data folder `~/.MicaMinecraftLauncherDEV`, AUMID suffix, and
 runtime scheme registration is skipped in dev mode.
 
-Known wart: the Windows MSI UpgradeCode (`3699f9a3-…`) and the Burn UpgradeCode (`b3a4f7c2-…`)
-are the SAME for both flavours, so installing a DEV MSI/bundle removes a RELEASE install and
-vice versa (the starter tells the two apart by install folder). The Rust port should use
-distinct codes per flavour (section 3.4).
+Fixed in the Handheld Update: the Windows MSI UpgradeCode (`3699f9a3-…`) and the Burn
+UpgradeCode (`b3a4f7c2-…`) used to be the SAME for both flavours, so installing a DEV MSI/bundle
+removed a RELEASE install and vice versa. The `-Pdev` profile now passes its own
+(`1aa6649c-…` MSI, `c76688a7-…` bundle); `JAVA_DEV` in `mmcl-core::identity` carries them, and
+the Rust build has distinct codes per flavour too (section 3.4).
 
 ### 1.4 Windows
 
@@ -1226,7 +1227,11 @@ Same shape as `build-release.yml`:
 3. `release` (`contents: write`): download artifacts, checksums over `*.msi *.exe *.dmg *.pkg
    *.deb *.rpm *.zip *.tar.gz *.AppImage`, `softprops/action-gh-release@b4309332…` with the same
    body templates ("## Mica Minecraft Launcher <v>" + checksums; pre-release note about 90-day
-   removal), `prerelease: true` while side by side.
+   removal), `prerelease: true` while side by side. Between the heading and the checksums the
+   body carries `rust/packaging/release-notes/install.md`: a "Which file do I download?" table
+   with the Rust file suffixes and the Steam Deck install steps (the Rust counterpart of Java's
+   `.github/release-notes/install.md`). Keep the Deck steps in step with Java's file and with
+   the Settings/Steam labels the UI shows.
 
 `cleanup-pre-releases.yml` already deletes old pre-releases of the whole repo; Rust
 pre-releases would fall under the same 90-day / keep-3 policy (note: `keep_latest: 3` counts

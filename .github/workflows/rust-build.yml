@@ -202,6 +202,8 @@ jobs:
             echo "Rust rewrite preview. Installs side by side with the Java launcher (its own data folder, installers and identity)."
             echo "Pre-releases may be removed after 90 days."
             echo
+            cat packaging/release-notes/install.md
+            echo
             cat ../checksums.md
           } > ../release-body.md
       - uses: softprops/action-gh-release@b4309332981a82ec1c5618f44dd2e27cc8bfbfda # v3
