@@ -18,9 +18,11 @@
 package com.micatechnologies.minecraft.launcher.gui;
 
 import com.micatechnologies.minecraft.launcher.config.ConfigManager;
+import com.micatechnologies.minecraft.launcher.config.RuntimeConfig;
 import com.micatechnologies.minecraft.launcher.consts.ConfigConstants;
 import com.micatechnologies.minecraft.launcher.consts.localization.LocalizationManager;
 import com.micatechnologies.minecraft.launcher.files.Logger;
+import com.micatechnologies.minecraft.launcher.steam.SteamDeck;
 import io.github.palexdev.materialfx.controls.MFXButton;
 import io.github.palexdev.materialfx.controls.MFXToggleButton;
 import javafx.geometry.Insets;
@@ -490,7 +492,7 @@ public final class MCLauncherQuickStartWizard
     /**
      * Builds the RAM step: a snap-to-tick slider over the launcher's allowed
      * heap range, seeded with the recommended allocation (see
-     * {@link #computeRecommendedRamGb(long)}) when the config still holds the
+     * {@link #computeRecommendedRamGb(long, boolean)}) when the config still holds the
      * default, or the user's existing allocation otherwise. An inline
      * recommendation line explains the heuristic. The slider persists its value
      * to {@link ConfigManager#setMaxRam} only on actual user interaction, never
@@ -509,20 +511,22 @@ public final class MCLauncherQuickStartWizard
         title.getStyleClass().add( "wizardHeading" );
 
         long systemRamGb = detectSystemRamGb();
-        int recommendedGb = computeRecommendedRamGb( systemRamGb );
+        boolean steamDeck = SteamDeck.isSteamDeck();
+        int recommendedGb = computeRecommendedRamGb( systemRamGb, steamDeck );
         long currentRamMb = ConfigManager.getMaxRam();
         int currentGb = Math.max( RAM_SLIDER_MIN_GB,
                                   Math.min( RAM_SLIDER_MAX_GB, ( int ) ( currentRamMb / 1024 ) ) );
-        int initialGb = ( currentRamMb == ConfigConstants.MAX_RAM_MEGABYTES_DEFAULT )
+        int initialGb = ( currentRamMb == RuntimeConfig.firstRunMaxRam() )
                 ? recommendedGb : currentGb;
 
         Label subtitle = new Label( LocalizationManager.get( "quickStart.ram.subtitle" ) );
         subtitle.getStyleClass().add( "wizardSubtitle" );
         subtitle.setWrapText( true );
 
-        Label recommendation = new Label( LocalizationManager.format(
-                "quickStart.ram.recommendation",
-                systemRamGb, recommendedGb, RAM_RECOMMENDATION_MAX_GB ) );
+        Label recommendation = new Label( steamDeck
+                ? LocalizationManager.format( "quickStart.ram.recommendation.steamDeck", recommendedGb )
+                : LocalizationManager.format( "quickStart.ram.recommendation",
+                                              systemRamGb, recommendedGb, RAM_RECOMMENDATION_MAX_GB ) );
         recommendation.getStyleClass().add( "wizardBody" );
         recommendation.setWrapText( true );
 
@@ -703,9 +707,13 @@ public final class MCLauncherQuickStartWizard
      *  {@link #RAM_RECOMMENDATION_MAX_GB} ceiling and floored at the slider
      *  minimum. Half of system RAM is a common heuristic that leaves room for
      *  the OS + browser; the 16 GB cap reflects diminishing returns on the
-     *  JVM heap beyond that point. */
-    private static int computeRecommendedRamGb( long systemRamGb )
+     *  JVM heap beyond that point. A Steam Deck gets its own default instead:
+     *  its 16 GB is shared with the GPU, so half of it would starve graphics. */
+    static int computeRecommendedRamGb( long systemRamGb, boolean steamDeck )
     {
+        if ( steamDeck ) {
+            return ( int ) ( ConfigConstants.MAX_RAM_MEGABYTES_DEFAULT_STEAM_DECK / 1024 );
+        }
         int half = ( int ) ( systemRamGb / 2 );
         int capped = Math.min( RAM_RECOMMENDATION_MAX_GB, half );
         return Math.max( RAM_SLIDER_MIN_GB, capped );
