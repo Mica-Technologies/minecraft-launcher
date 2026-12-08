@@ -6,6 +6,7 @@
 pub mod com;
 pub mod dwm;
 pub mod jump_list;
+pub mod pending_reboot;
 pub mod registry;
 pub mod shell_link;
 pub mod taskbar;

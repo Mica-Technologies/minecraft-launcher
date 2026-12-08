@@ -1504,3 +1504,93 @@ kind, chosen file, route), `stage_launcher_update(tracker, cancel)`, `install_la
 | `UpdateCheckManager.promptAndOpenUpdate` routing | `launcher_update::open` |
 | `LauncherCore` `pendingUpdate` cleanup step | `mmcl-app` `lifecycle::cleanup` |
 | `MCLauncherGuiWindow` → `confirmStartedOnce` | `mmcl-app` `gui::install_hooks` screen-shown hook |
+
+## 9. Pending reboot-delete install guard (Windows)
+
+Port of Java `system.PendingRebootDeleteGuard` (§1.9 #1). An upgrade while the launcher runs can
+leave a path-keyed "delete at next boot" in `PendingFileRenameOperations` for a file the new
+version has since written at the same path, so the next boot deletes the new file and the
+launcher is gone without a word. The MSI running gate (§3.5.2) prevents the Rust installer from
+doing this; the guard also covers older installers and anything else that queues such a delete.
+
+### 9.1 When it runs
+
+- Windows only, once per process, the first time a screen of the main window shows (Java ran it
+  when the main screen was shown). The scan runs off the GUI thread; it never blocks or stops
+  the launcher, and a failed scan is logged (`log.installGuard.checkFailed`) and dropped.
+- Only for an installed copy: `mmcl_core::install::launcher_executable()` must be `Some` (not a
+  cargo build output). The install folder is that executable's folder. `classify` is
+  deliberately **not** used as the gate: it decides by location, so an MSI installed to a custom
+  folder reads as `Portable`, and a portable copy whose own exe is queued for deletion is just
+  as broken. The `--apply-update` helper (a copy in `%TEMP%`) exits before any window and never
+  runs the guard.
+
+### 9.2 Reading and replaying the operations
+
+- `HKLM\SYSTEM\CurrentControlSet\Control\Session Manager`, values `PendingFileRenameOperations`
+  then `PendingFileRenameOperations2` (the order Windows processes them). Read with plain read
+  access (no elevation) as **raw** UTF-16: a delete is a pair whose target is an empty string,
+  and decoders such as `windows_registry::Key::get_multi_string` drop empty strings, which
+  would pair every later source with the wrong target. A missing value, or one that is not
+  `REG_MULTI_SZ`, contributes nothing.
+- Decoding: trailing NULs are trimmed, the rest is split on NUL keeping empty entries, and an odd
+  count gets its final empty target back.
+- Each entry loses its leading markers, then the `\??\` NT prefix: `!` (replace existing) and
+  the `*N` flag current Windows 11 builds put in front of the prefix (seen: `*1`, `*2`).
+  Missing the flag would make every entry look like it lies outside the install. An entry with
+  an empty source is skipped.
+- Replay in order, comparing paths as strings (lower case, `/` as `\`, no trailing `\`; it
+  behaves the same on every OS): a source under the install folder is absent afterwards; a
+  move's target under the install folder is present afterwards. The last operation on a path
+  wins, so a delete followed by a move onto the same path is a **replacement**, not a loss.
+
+### 9.3 Which files count (the at-risk set)
+
+Java counted every install file except `app\*.jar` no longer on the launcher `.cfg` classpath
+(the previous version's jar, whose deletion is intended). The Rust install has no such files:
+the MSI installs exactly two files, `<display name>.exe` and `LICENSE.txt` (§3.5.2), and neither
+name carries a version, so no upgrade ever leaves an obsolete file to delete. The rule:
+
+- **At risk = the running executable** (`launcher_executable()`), when it exists now and would
+  be absent after the replay. That is the one file whose loss means the launcher cannot start.
+- `LICENSE.txt` and any other file in the folder are **not** counted: losing them does not stop
+  the launcher, and the fix needs a UAC prompt, which a missing licence text does not justify.
+- **A queued replacement is not flagged.** The rule is the final state after the replay: a
+  queued move onto the exe path counts as present, whatever was queued for that path before it,
+  so a new version waiting to be moved over the exe at boot is never reported. Only an
+  operation sequence that leaves the exe path empty (a delete, or a move of the exe elsewhere,
+  with nothing moved back onto it) is reported. The Windows update helper (§8.5) queues nothing
+  itself: it waits for the launcher to exit before running msiexec, and accepts exit 3010
+  (reboot required), which is the case where Windows Installer may have queued boot-time
+  operations of its own; whatever it queued is judged by the same final-state rule.
+
+### 9.4 Prompt and fix
+
+- At risk: `log.installGuard.threatened` (count and the list) as a warning, a `startup.log` line,
+  then the question on the main window: `dialog.installGuard.title` / `.header` / `.body` (with
+  the count; shown multi-line so its paragraph break stays), buttons `.button.fix` (Fix Now)
+  and `.button.later` (Not Now). Not Now records the postponement in `startup.log` and does
+  nothing else; the next launch asks again.
+- Fix Now, off the GUI thread: a new folder `%TEMP%\mmcl-pfro-<random>` gets `paths.txt` (the
+  at-risk paths, UTF-8, one per line) and `remove-pending-deletes.ps1` (Java's script). A
+  windowless (`CREATE_NO_WINDOW`) `powershell.exe`, its command passed as `-EncodedCommand` so
+  no command-line quoting is involved, starts the script elevated (`Start-Process -Verb RunAs
+  -Wait -PassThru -WindowStyle Hidden`, exit code passed back; a refused UAC prompt is 1223) and
+  is waited for at most five minutes. The script appends both values to `backup.txt` beside
+  itself first, then drops only delete pairs (empty target) whose source, markers and prefix
+  removed, is in the list, and writes each value back (or deletes it when nothing is left).
+  `log.installGuard.fixExit` logs the exit code; then the scan runs again.
+- Nothing left at risk: the notification `dialog.installGuard.fixed.title` / `.fixed.body`.
+  Otherwise (or on any error) the error dialog `dialog.installGuard.failed.body` with
+  `exit <code>, <n> still queued` or the error text. The outcome goes to `startup.log` either way.
+
+### 9.5 Where it lives
+
+| Java | Rust |
+|---|---|
+| `decodeMultiString`, `parse`, `stripPrefix`, `threatenedFiles`, `removalScript` | `mmcl_platform::pending_reboot` (portable, unit-tested on every OS) |
+| `readRawMultiString`, `runElevatedRemoval` | `mmcl_platform::win::pending_reboot` |
+| `findThreatenedFiles`, `installDir` | `mmcl_platform::pending_reboot::{find_threatened, threatened_exe, install_exe}` |
+| `isNeeded`, `classpathJars` | none (§9.3: the running exe is the whole set) |
+| `checkOnceAsync`, `promptAndFix` | `mmcl-app/src/dialogs/install_guard.rs` `check_once` |
+| call in `MCLauncherMainGui` | `mmcl-app` `gui::install_hooks` screen-shown hook |

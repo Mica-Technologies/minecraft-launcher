@@ -30,6 +30,7 @@ pub mod add_mod;
 pub mod consent;
 pub mod detail;
 pub mod import_confirm;
+pub mod install_guard;
 pub mod launcher_update;
 pub mod mod_conflict;
 pub mod quick_start;

@@ -239,6 +239,9 @@ fn install_hooks(cx: &mut App, engine: &Engine) {
         }
         // A window shows: a swapped-in AppImage update worked (once per process).
         mmcl_update::appimage::confirm_started_once(mmcl_core::build::info().version);
+        // Windows: warn (once per process) if a queued boot-time delete would remove the
+        // launcher executable (packaging-ci §9).
+        crate::dialogs::install_guard::check_once(cx);
     });
 
     mmcl_running_games::set_dock_room_provider(cx, |window_height, _window, cx| {

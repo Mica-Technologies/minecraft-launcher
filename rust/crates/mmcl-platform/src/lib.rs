@@ -34,6 +34,7 @@ pub mod icon;
 pub mod menus;
 pub mod notify;
 pub mod open;
+pub mod pending_reboot;
 pub mod power;
 pub mod progress;
 pub mod recents;
