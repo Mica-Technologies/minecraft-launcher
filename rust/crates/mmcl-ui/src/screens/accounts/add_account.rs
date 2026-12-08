@@ -19,6 +19,7 @@ use gpui::{
 };
 use gpui_component::{Root, TitleBar};
 use mmcl_i18n::t;
+use mmcl_ui_kit::drag_scroll::{DragScrollExt as _, DragScrollHandle};
 use mmcl_ui_kit::theme::{ThemeExt as _, hsla};
 use mmcl_ui_kit::windowing::{self, NativeHandle, OwnerLink, SharedOwnerLink};
 
@@ -45,6 +46,8 @@ impl Global for OpenAddAccount {}
 pub struct AddAccountWindow {
     panel: Entity<SignInPanel>,
     link: SharedOwnerLink,
+    /// The sign-in host's scroll, dragged by a finger on a touch screen.
+    drag: DragScrollHandle,
     _panel_events: Subscription,
     _scale: Subscription,
 }
@@ -82,6 +85,7 @@ impl AddAccountWindow {
         AddAccountWindow {
             panel,
             link,
+            drag: DragScrollHandle::new(),
             _panel_events: sub,
             _scale: scale,
         }
@@ -135,11 +139,13 @@ impl Render for AddAccountWindow {
                     .flex_1()
                     .min_h_0()
                     .overflow_y_scroll()
+                    .track_scroll(self.drag.scroll())
                     .flex()
                     .items_center()
                     .justify_center()
                     .p(u(20.0))
-                    .child(self.panel.clone()),
+                    .child(self.panel.clone())
+                    .drag_scroll(&self.drag),
             )
     }
 }
@@ -172,11 +178,12 @@ pub fn show_add_account(owner: Option<AnyWindowHandle>, cx: &mut App) {
     let window_size = size(px(SIZE.0 * scale), px(SIZE.1 * scale));
     let min = windowing::scaled_min_size(base_min_size(), mmcl_ui_kit::scale::percent(cx));
     let options = WindowOptions {
-        window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
-            display,
-            window_size,
+        // Under gamescope it fills the screen (resizable).
+        window_bounds: Some(windowing::gamescope_bounds(
+            WindowBounds::Windowed(Bounds::centered(display, window_size, cx)),
+            true,
             cx,
-        ))),
+        )),
         display_id: display,
         kind: WindowKind::Normal,
         is_resizable: true,
@@ -216,6 +223,7 @@ pub fn show_add_account(owner: Option<AnyWindowHandle>, cx: &mut App) {
     let _ = handle.update(cx, |_, window, cx| {
         window.set_window_title(&t!("account.add.title"));
         crate::theme::install_theme_on(window, cx);
+        windowing::keep_filling_under_gamescope(window, true);
         if let Some(view) = view.clone() {
             // GPUI keeps one close handler per window: it cancels the flow and releases the
             // owner link (re-enabling the owner) before the window goes.

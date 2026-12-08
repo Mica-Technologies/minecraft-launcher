@@ -9,6 +9,10 @@
 //! - [`BoundsMemory`]: a secondary window reopens where and as large as it was when it closed
 //!   (GPUI has no hide, so closing forgets the bounds).
 //! - [`WindowDragExt::window_drag_region`]: a custom title bar / navbar that drags the window.
+//! - [`fit_to_screen`]: a window size that fits a small screen (a Steam Deck's 1280x800).
+//! - [`gamescope_bounds`] / [`keep_filling_under_gamescope`]: under gamescope (Steam's Game
+//!   Mode) every resizable window fills the screen (Java `GamescopeWindows`). Each window opener
+//!   calls both (gui-shell §2.10.2 lists which do).
 //!
 //! The native work is in `mmcl_platform::window`; this module adds the GPUI glue.
 //!
@@ -257,6 +261,89 @@ pub fn recall_or_centered(cx: &App, key: &str, default_size: Size<Pixels>) -> Wi
 }
 
 // ---------------------------------------------------------------------------------------------
+// Small screens and gamescope (gui-shell §2.10)
+// ---------------------------------------------------------------------------------------------
+
+/// Room kept free around a window fitted to a small screen (`ScaledMinSize.SCREEN_MARGIN`, as
+/// `mmcl_ui::placement::SCREEN_MARGIN`).
+pub const SCREEN_MARGIN: f32 = 24.0;
+
+/// A window dimension that fits the space available, leaving [`SCREEN_MARGIN`]: `wanted` when
+/// it fits, else the available size less the margin (at least 1). An unknown (not positive, or
+/// NaN) available size keeps `wanted`. Pure (Java `MCLauncherQuickStartWizard.fitToScreen`).
+pub fn fit_to_screen(wanted: f32, available: f32) -> f32 {
+    if available.is_nan() || available <= 0.0 {
+        return wanted;
+    }
+    wanted.min(available - SCREEN_MARGIN).max(1.0)
+}
+
+/// The usable size (visible bounds: without the taskbar or panel) of `display`, else of the
+/// primary display.
+pub fn usable_size(cx: &App, display: Option<gpui::DisplayId>) -> Option<Size<Pixels>> {
+    display
+        .and_then(|id| cx.find_display(id))
+        .or_else(|| cx.primary_display())
+        .map(|d| d.visible_bounds().size)
+}
+
+/// Whether the launcher's windows are shown by gamescope (the Steam Deck's Game Mode), from
+/// this process's environment. Read once (Java `GamescopeWindows.active`).
+pub fn gamescope_active() -> bool {
+    static ACTIVE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ACTIVE.get_or_init(|| mmcl_core::handheld::under_gamescope(&mmcl_core::handheld::process_env))
+}
+
+/// The bounds a window opens with: `screen` for a resizable window when it is known (under
+/// gamescope), else `normal`. Fixed-size windows keep their size: stretched, their few controls
+/// would sit in a corner of an empty screen. Pure.
+pub fn fill_screen(
+    normal: WindowBounds,
+    resizable: bool,
+    screen: Option<Bounds<Pixels>>,
+) -> WindowBounds {
+    match screen {
+        Some(s) if resizable && s.size.width > px(0.0) && s.size.height > px(0.0) => {
+            WindowBounds::Windowed(s)
+        }
+        _ => normal,
+    }
+}
+
+/// The screen a window fills under gamescope: the primary display's full bounds (Java
+/// `Screen.getPrimary().getBounds()`). `None` when not under gamescope.
+pub fn gamescope_screen(cx: &App) -> Option<Bounds<Pixels>> {
+    if !gamescope_active() {
+        return None;
+    }
+    cx.primary_display().map(|d| d.bounds())
+}
+
+/// The bounds to open a window with: under gamescope a resizable window fills the screen
+/// (gamescope scales each window to the screen keeping its shape, and has no window manager to
+/// maximise it), else `normal`. Use it for every window's `WindowOptions::window_bounds`, and
+/// call [`keep_filling_under_gamescope`] once it is open.
+pub fn gamescope_bounds(normal: WindowBounds, resizable: bool, cx: &App) -> WindowBounds {
+    fill_screen(normal, resizable, gamescope_screen(cx))
+}
+
+/// Under gamescope, sizes an open resizable window to the screen once more on the next frame
+/// (the window may have been resized while it was mapped; Java re-applied on `WINDOW_SHOWN` and
+/// the next pulse). Does nothing elsewhere or for fixed-size windows.
+pub fn keep_filling_under_gamescope(window: &Window, resizable: bool) {
+    if !resizable || !gamescope_active() {
+        return;
+    }
+    window.on_next_frame(|window, cx| {
+        if let Some(screen) = gamescope_screen(cx)
+            && window.bounds().size != screen.size
+        {
+            window.resize(screen.size);
+        }
+    });
+}
+
+// ---------------------------------------------------------------------------------------------
 // Drag region
 // ---------------------------------------------------------------------------------------------
 
@@ -386,6 +473,49 @@ mod tests {
         let max = WindowBounds::Maximized(b(5.0, 5.0, 900.0, 700.0));
         m.set("help", max);
         assert_eq!(m.get("help"), Some(max));
+    }
+
+    // Java `QuickStartWizardFitTest`.
+    #[test]
+    fn a_size_that_fits_is_kept() {
+        assert_eq!(fit_to_screen(620.0, 1280.0), 620.0);
+    }
+
+    #[test]
+    fn a_size_that_does_not_fit_shrinks_to_the_screen_less_its_margin() {
+        // Deck at 150 %: the wizard wants 810 of a 756-high usable area, less the title bar.
+        let available = 756.0 - 48.0;
+        assert_eq!(fit_to_screen(810.0, available), available - SCREEN_MARGIN);
+    }
+
+    #[test]
+    fn an_unknown_screen_keeps_the_designed_size() {
+        assert_eq!(fit_to_screen(540.0, 0.0), 540.0);
+        assert_eq!(fit_to_screen(540.0, f32::NAN), 540.0);
+        assert_eq!(fit_to_screen(540.0, -5.0), 540.0);
+        assert_eq!(fit_to_screen(540.0, 10.0), 1.0, "never below 1");
+    }
+
+    // Java `GamescopeWindows`: resizable windows fill, fixed-size ones keep their size.
+    #[test]
+    fn resizable_windows_fill_the_screen_under_gamescope() {
+        let normal = WindowBounds::Windowed(b(140.0, 100.0, 1000.0, 600.0));
+        let screen = b(0.0, 0.0, 1280.0, 800.0);
+        assert_eq!(
+            fill_screen(normal, true, Some(screen)),
+            WindowBounds::Windowed(screen)
+        );
+        assert_eq!(fill_screen(normal, false, Some(screen)), normal);
+        assert_eq!(
+            fill_screen(normal, true, None),
+            normal,
+            "not under gamescope"
+        );
+        assert_eq!(
+            fill_screen(normal, true, Some(b(0.0, 0.0, 0.0, 0.0))),
+            normal,
+            "an empty screen is ignored"
+        );
     }
 
     #[test]

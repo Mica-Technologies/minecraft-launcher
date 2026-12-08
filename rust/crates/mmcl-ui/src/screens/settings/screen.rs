@@ -37,6 +37,7 @@ use mmcl_engine::{
 use mmcl_i18n::{SUPPORTED, t, tf};
 use mmcl_theme::shape;
 use mmcl_theme::typography::TypeRole;
+use mmcl_ui_kit::drag_scroll::{DragScrollExt as _, DragScrollHandle};
 use mmcl_ui_kit::theme::{ThemeExt as _, TypeStyleExt as _, hsla};
 use mmcl_ui_kit::{
     Avatar, CloseDecision, FileFilter, HelpTopic, OpenDialog, SaveDialog, Screen, ScreenId,
@@ -158,6 +159,10 @@ pub struct SettingsScreen {
     version: SharedString,
     app_name: SharedString,
     root: PathBuf,
+    /// The category list's and the category pane's scrolls (dragged by a finger on a touch
+    /// screen).
+    sidebar_scroll: DragScrollHandle,
+    pane_scroll: DragScrollHandle,
     disposed: bool,
     subs: Vec<Subscription>,
     tasks: Vec<Task<()>>,
@@ -474,6 +479,8 @@ impl SettingsScreen {
             version: build.version.into(),
             app_name: build.display_name.into(),
             root,
+            sidebar_scroll: DragScrollHandle::new(),
+            pane_scroll: DragScrollHandle::new(),
             disposed: false,
             subs,
             tasks: Vec::new(),
@@ -1573,15 +1580,20 @@ impl SettingsScreen {
             }
             col = col.child(g);
         }
+        // An explicit scroll handle (rather than `overflow_y_scrollbar`) so a finger can drag it.
+        let scroll = &self.sidebar_scroll;
         div()
             .id("settings-sidebar")
             .flex_none()
             .w(u(260.0))
             .h_full()
-            .overflow_y_scrollbar()
+            .overflow_y_scroll()
+            .track_scroll(scroll.scroll())
             .border_r_1()
             .border_color(hsla(t.color_border))
             .child(col)
+            .vertical_scrollbar(scroll.scroll())
+            .drag_scroll(scroll)
             .into_any_element()
     }
 
@@ -1768,7 +1780,8 @@ impl SettingsScreen {
                         None,
                         div()
                             .w(u(160.0))
-                            .child(NumberInput::new(&self.inputs.min_ram)),
+                            .child(NumberInput::new(&self.inputs.min_ram))
+                            .keep_own_drag(),
                         cx,
                     ),
                     labeled_row(
@@ -1780,7 +1793,8 @@ impl SettingsScreen {
                         self.sys_ram.clone(),
                         div()
                             .w(u(160.0))
-                            .child(NumberInput::new(&self.inputs.max_ram)),
+                            .child(NumberInput::new(&self.inputs.max_ram))
+                            .keep_own_drag(),
                         cx,
                     ),
                 ],
@@ -2054,7 +2068,8 @@ impl SettingsScreen {
                 None,
                 div()
                     .w(u(140.0))
-                    .child(NumberInput::new(&self.inputs.backup_count)),
+                    .child(NumberInput::new(&self.inputs.backup_count))
+                    .keep_own_drag(),
                 cx,
             ),
             labeled_row(
@@ -2062,7 +2077,8 @@ impl SettingsScreen {
                 some_label("settings.fxml.backupCountAgeHint"),
                 div()
                     .w(u(140.0))
-                    .child(NumberInput::new(&self.inputs.backup_age)),
+                    .child(NumberInput::new(&self.inputs.backup_age))
+                    .keep_own_drag(),
                 cx,
             ),
         ];
@@ -2099,7 +2115,8 @@ impl SettingsScreen {
                 .child(
                     div()
                         .flex_1()
-                        .child(Input::new(&self.inputs.curseforge).mask_toggle()),
+                        .child(Input::new(&self.inputs.curseforge).mask_toggle())
+                        .keep_own_drag(),
                 )
                 .child(
                     Button::new("cf-save")
@@ -2167,7 +2184,10 @@ impl SettingsScreen {
                         "tooltip.settings.proxyHost",
                     ),
                     None,
-                    div().w(u(260.0)).child(Input::new(&self.inputs.proxy_host)),
+                    div()
+                        .w(u(260.0))
+                        .child(Input::new(&self.inputs.proxy_host))
+                        .keep_own_drag(),
                     cx,
                 ),
                 labeled_row(
@@ -2179,7 +2199,8 @@ impl SettingsScreen {
                     None,
                     div()
                         .w(u(160.0))
-                        .child(NumberInput::new(&self.inputs.proxy_port)),
+                        .child(NumberInput::new(&self.inputs.proxy_port))
+                        .keep_own_drag(),
                     cx,
                 ),
             ],
@@ -2938,12 +2959,15 @@ impl SettingsScreen {
             category::RGB => self.render_rgb(cx),
             _ => self.render_about(cx),
         };
+        // An explicit scroll handle (rather than `overflow_y_scrollbar`) so a finger can drag it.
+        let scroll = &self.pane_scroll;
         div()
             .id(("settings-pane", self.category))
             .flex_1()
             .min_w_0()
             .h_full()
-            .overflow_y_scrollbar()
+            .overflow_y_scroll()
+            .track_scroll(scroll.scroll())
             .child(
                 div()
                     .flex()
@@ -2955,6 +2979,8 @@ impl SettingsScreen {
                     .child(category_header(label(c.title_key), cx))
                     .children(body),
             )
+            .vertical_scrollbar(scroll.scroll())
+            .drag_scroll(scroll)
             .with_animation(
                 ("settings-pane-fade", self.category),
                 gpui::Animation::new(

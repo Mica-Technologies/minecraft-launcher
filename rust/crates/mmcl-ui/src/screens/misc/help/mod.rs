@@ -382,7 +382,12 @@ fn options(cx: &App, launcher: Option<Bounds<Pixels>>) -> WindowOptions {
     let bounds = initial_bounds(launcher, percent, cx);
     let (background, _) = help_background(&cx.launcher_theme());
     WindowOptions {
-        window_bounds: Some(WindowBounds::Windowed(bounds)),
+        // Under gamescope it fills the screen (resizable).
+        window_bounds: Some(windowing::gamescope_bounds(
+            WindowBounds::Windowed(bounds),
+            true,
+            cx,
+        )),
         window_min_size: Some(min_size_at(percent)),
         kind: WindowKind::Normal,
         window_background: background,
@@ -452,6 +457,7 @@ pub fn show(topic: HelpTopic, cx: &mut App) {
         Ok(handle) => {
             let _ = handle.update(cx, |_, window, _| {
                 window.set_window_title(&t!("window.help.title"));
+                windowing::keep_filling_under_gamescope(window, true);
             });
             let state = cx.global_mut::<HelpState>();
             state.window = Some(handle);

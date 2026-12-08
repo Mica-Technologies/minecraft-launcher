@@ -52,6 +52,7 @@ use mmcl_engine::{
 use mmcl_i18n::{t, tf};
 use mmcl_ui::screens::home_browse::{self as hb, backend::backend, controls, cycle, visuals};
 use mmcl_ui_kit::dialogs::{ButtonRole, DialogButton, DialogLevel, DialogSpec};
+use mmcl_ui_kit::drag_scroll::{DragScrollExt as _, DragScrollHandle};
 use mmcl_ui_kit::focus::nav_scope;
 use mmcl_ui_kit::scale::{scaled_px, u};
 use mmcl_ui_kit::{FileFilter, SaveDialog};
@@ -166,6 +167,8 @@ pub struct DetailModal {
     news_marked: bool,
     /// The one scroll area (hero, chips, tab bar, body).
     scroll: ScrollHandle,
+    /// Touch drag-to-scroll over `scroll` on a Steam Deck or under gamescope (gui-shell §2.10).
+    drag: DragScrollHandle,
     /// The tab bar's place in the content when last rendered, to keep a pinned body steady when
     /// it moves.
     pin_at: f32,
@@ -177,6 +180,8 @@ impl DetailModal {
         let id = summary.id.clone();
         let account_override = engine.config().account_override_for_pack(id.as_str());
         let accounts = engine.accounts();
+        let scroll = ScrollHandle::new();
+        let drag = DragScrollHandle::for_scroll(&scroll);
         let mut this = DetailModal {
             engine,
             id,
@@ -201,7 +206,8 @@ impl DetailModal {
             hero_offset: 0,
             overlay: None,
             news_marked: false,
-            scroll: ScrollHandle::new(),
+            scroll,
+            drag,
             pin_at: 0.0,
             _cycle: cycle::subscribe(cx),
         };
@@ -2452,7 +2458,8 @@ impl Render for DetailModal {
             .child(header)
             .child(div().w_full().when(pinned, |el| el.invisible()).child(bar))
             .child(body)
-            .vertical_scrollbar(&self.scroll);
+            .vertical_scrollbar(&self.scroll)
+            .drag_scroll(&self.drag);
         // Pinned: a copy of the tab bar over the top of the scroll area, on the card's surface
         // with a shadow. It takes clicks but lets the wheel through to the area under it. The
         // surface tokens are translucent in the Mica themes, so it is laid over the card's

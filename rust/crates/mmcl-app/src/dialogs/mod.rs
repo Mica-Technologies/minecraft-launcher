@@ -226,7 +226,12 @@ pub fn open_secondary_window(
     let window_size = size(px(spec.size.0 * scale), px(spec.size.1 * scale));
     let min_base = spec.min_size.map(|(w, h)| size(px(w), px(h)));
     let options = WindowOptions {
-        window_bounds: Some(opening_bounds(spec.bounds_key, display, window_size, cx)),
+        // Under gamescope (Steam Game Mode) a resizable window fills the screen (gui-shell §2.10).
+        window_bounds: Some(windowing::gamescope_bounds(
+            opening_bounds(spec.bounds_key, display, window_size, cx),
+            spec.resizable,
+            cx,
+        )),
         display_id: display,
         kind: WindowKind::Normal,
         is_resizable: spec.resizable,
@@ -254,10 +259,11 @@ pub fn open_secondary_window(
     match opened {
         Ok(handle) => {
             let title = spec.title;
-            let (modal, bounds_key) = (spec.modal, spec.bounds_key);
+            let (modal, bounds_key, resizable) = (spec.modal, spec.bounds_key, spec.resizable);
             let _ = handle.update(cx, |_, window, cx| {
                 window.set_window_title(&title);
                 mmcl_ui::theme::install_theme_on(window, cx);
+                windowing::keep_filling_under_gamescope(window, resizable);
                 if let Some(owner) = owner_native {
                     let link = OwnerLink::attach(window, owner, modal).shared();
                     register_link(window.window_handle().window_id(), link, cx);

@@ -5,7 +5,15 @@
 //! A 620 x 540 window over the launcher with five steps (Welcome, Theme, RAM, Preferences,
 //! Done) and a navigation bar: "Step n of 5", Skip, Back, Next / Get Started. Every step keeps
 //! its state when the user goes Back. Settings are written as the user changes them, so closing
-//! mid-way keeps what was chosen; finishing, skipping and closing all set `quickStartCompleted`.
+//! mid-way keeps what was chosen.
+//!
+//! The wizard counts as seen (`quickStartCompleted`) as soon as it opens, not only on Finish or
+//! Skip: a launcher that froze or was closed mid-way would otherwise reopen it on every start.
+//! Everything in it can be changed in Settings.
+//!
+//! Small screens (gui-shell §2.10.1): the window fits the usable area of the launcher's display
+//! (a Steam Deck is 1280x800), is resizable, and its steps scroll (dragged by a finger on a
+//! touch screen) above the pinned navigation bar.
 //!
 //! Fixed from Java: the RAM step writes `maxRam` only when the user moves the slider (Java once
 //! wrote it while building the step, overwriting the saved RAM just by opening the wizard).
@@ -19,14 +27,17 @@ use gpui_component::Root;
 use gpui_component::slider::{Slider, SliderEvent, SliderState, SliderValue};
 use mmcl_engine::{Engine, Setting};
 use mmcl_i18n::{t, tf};
+use mmcl_ui_kit::drag_scroll::{DragScrollExt as _, DragScrollHandle};
 use mmcl_ui_kit::focus::nav_scope;
 use mmcl_ui_kit::scale::u;
 use mmcl_ui_kit::{Switch, ThemeExt as _, hsla};
 
 use super::widgets::{Pill, Tone, body, heading, hint, spacer, subtitle};
 
-/// The wizard window size (px at 100 %).
+/// The wizard window's designed size (px at 100 %); smaller on a screen it doesn't fit.
 pub const SIZE: (f32, f32) = (620.0, 540.0);
+/// The wizard window's minimum size (px), never more than the size it opened at.
+pub const MIN_SIZE: (f32, f32) = (360.0, 300.0);
 /// The number of steps.
 pub const STEP_COUNT: usize = 5;
 /// The recommendation never goes above this (GB).
@@ -261,6 +272,8 @@ pub struct QuickStartWizard {
     state: WizardState,
     slider: Entity<SliderState>,
     _slider_events: Subscription,
+    /// The steps' scroll (dragged by a finger on a touch screen).
+    steps_scroll: DragScrollHandle,
     finished: bool,
 }
 
@@ -291,6 +304,7 @@ impl QuickStartWizard {
             state,
             slider,
             _slider_events: sub,
+            steps_scroll: DragScrollHandle::new(),
             finished: false,
         }
     }
@@ -558,7 +572,9 @@ impl Render for QuickStartWizard {
                     .flex_1()
                     .min_h_0()
                     .overflow_y_scroll()
-                    .child(self.render_step(window, cx)),
+                    .track_scroll(self.steps_scroll.scroll())
+                    .child(self.render_step(window, cx))
+                    .drag_scroll(&self.steps_scroll),
             )
             .child(
                 div()
@@ -646,6 +662,19 @@ pub fn show_quick_start_if_needed(engine: Engine, owner: impl Into<super::Owner>
     }
 }
 
+/// The window's size and minimum size, both in px at 100 % (the window code scales them by
+/// `scale`), so that at `scale` the window is [`SIZE`] fitted to the `usable` area of its
+/// display (`fit_to_screen`) and its minimum is [`MIN_SIZE`] capped to that. Pure.
+pub fn fitted_size(scale: f32, usable: Option<(f32, f32)>) -> ((f32, f32), (f32, f32)) {
+    let (aw, ah) = usable.unwrap_or((0.0, 0.0));
+    let w = mmcl_ui_kit::windowing::fit_to_screen(SIZE.0 * scale, aw);
+    let h = mmcl_ui_kit::windowing::fit_to_screen(SIZE.1 * scale, ah);
+    (
+        (w / scale, h / scale),
+        (MIN_SIZE.0.min(w) / scale, MIN_SIZE.1.min(h) / scale),
+    )
+}
+
 fn open_window(engine: Engine, total_gb: Option<f64>, owner: super::Owner, cx: &mut App) {
     let s = engine.settings();
     let state = WizardState::new(
@@ -656,13 +685,28 @@ fn open_window(engine: Engine, total_gb: Option<f64>, owner: super::Owner, cx: &
         s.discord_rpc,
         s.launcher_update_check,
     );
+    // Counted as seen once it opens, not only on Finish or Skip: if the launcher froze or was
+    // closed mid-way, every later start would open the wizard again (and could freeze the same
+    // way). Everything in it can be changed in Settings.
+    if let Err(e) = engine.set(Setting::QuickStartCompleted(true)) {
+        tracing::warn!("{}", tf!("log.quickStart.saveFailed", e.message()));
+    }
+    // Fit the usable area of the owner's display (a Steam Deck's 1280x800 less its panel), as a
+    // resizable window whose steps scroll.
+    let (_, display) = owner.resolve(cx);
+    let scale = mmcl_ui::scale::factor(cx).max(0.01);
+    let usable = mmcl_ui_kit::windowing::usable_size(cx, display);
+    let (size, min_size) = fitted_size(
+        scale,
+        usable.map(|s| (f32::from(s.width), f32::from(s.height))),
+    );
     let mut view = None;
     let opened = super::open_secondary_window(
         super::WindowSpec {
             title: t!("window.welcome.title").into_owned(),
-            size: SIZE,
-            min_size: None,
-            resizable: false,
+            size,
+            min_size: Some(min_size),
+            resizable: true,
             modal: true,
             bounds_key: None,
         },
@@ -809,5 +853,37 @@ mod tests {
                 "{id}"
             );
         }
+    }
+
+    // Java `QuickStartWizardFitTest`, through the window's sizes at 100 %.
+    #[test]
+    fn the_wizard_keeps_its_size_where_it_fits() {
+        assert_eq!(
+            fitted_size(1.0, Some((1920.0, 1040.0))),
+            ((620.0, 540.0), (360.0, 300.0))
+        );
+        assert_eq!(
+            fitted_size(1.0, None),
+            ((620.0, 540.0), (360.0, 300.0)),
+            "an unknown screen keeps the designed size"
+        );
+    }
+
+    #[test]
+    fn the_wizard_shrinks_to_a_steam_deck_at_150_percent() {
+        // 810 px wanted of a 756 px high usable area: 756 - 24 = 732 px, so 488 at 100 %.
+        let ((w, h), (min_w, min_h)) = fitted_size(1.5, Some((1280.0, 756.0)));
+        assert_eq!(w, 620.0);
+        assert!((h - 488.0).abs() < 1e-3, "{h}");
+        // The minimum is 360 x 300 real pixels.
+        assert!((min_w * 1.5 - 360.0).abs() < 1e-3);
+        assert!((min_h * 1.5 - 300.0).abs() < 1e-3);
+    }
+
+    #[test]
+    fn the_minimum_never_exceeds_a_tiny_screen() {
+        let ((w, h), (min_w, min_h)) = fitted_size(1.0, Some((300.0, 250.0)));
+        assert_eq!((w, h), (276.0, 226.0));
+        assert_eq!((min_w, min_h), (276.0, 226.0));
     }
 }

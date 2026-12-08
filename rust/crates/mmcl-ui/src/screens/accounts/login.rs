@@ -12,6 +12,7 @@ use gpui::{
 };
 use mmcl_engine::SignInKind;
 use mmcl_i18n::t;
+use mmcl_ui_kit::drag_scroll::{DragScrollExt as _, DragScrollHandle};
 use mmcl_ui_kit::{AnnouncementBanner, CloseDecision, HelpTopic, Screen, ScreenId, ScreenRegistry};
 use parking_lot::Mutex;
 
@@ -100,6 +101,8 @@ pub struct LoginScreen {
     panel: Entity<SignInPanel>,
     latch: LoginHandle,
     announcement: Option<SharedString>,
+    /// The sign-in host's scroll, dragged by a finger on a touch screen.
+    drag: DragScrollHandle,
     _panel_events: Subscription,
 }
 
@@ -126,6 +129,7 @@ impl LoginScreen {
             panel,
             latch,
             announcement,
+            drag: DragScrollHandle::new(),
             _panel_events: sub,
         }
     }
@@ -221,13 +225,15 @@ impl Render for LoginScreen {
                     .flex_1()
                     .min_h_0()
                     .overflow_y_scroll()
+                    .track_scroll(self.drag.scroll())
                     .flex()
                     .items_center()
                     .justify_center()
                     .pt(u(28.0))
                     .px(u(32.0))
                     .pb(u(32.0))
-                    .child(self.panel.clone()),
+                    .child(self.panel.clone())
+                    .drag_scroll(&self.drag),
             )
     }
 }

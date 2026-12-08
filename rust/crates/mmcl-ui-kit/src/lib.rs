@@ -21,7 +21,8 @@
 //! | [`scale`] | `UiScale`, `SmoothScroll` | rem scaling, eased wheel scrolling |
 //! | [`dialogs`] | `GUIUtilities` dialogs | async, queued, themed dialogs |
 //! | [`file_dialog`] | `FileChooser` | native open / save dialogs with titles and type filters |
-//! | [`windowing`] | `Stage` owner / modality / min size | owned and modal windows, runtime minimum size, bounds memory, drag regions |
+//! | [`windowing`] | `Stage` owner / modality / min size, `GamescopeWindows` | owned and modal windows, runtime minimum size, bounds memory, drag regions, fit to small screens, fill the screen under gamescope |
+//! | [`drag_scroll`] | `DragScroll` | drag to scroll on a touch screen (Steam Deck, gamescope) |
 //! | [`notify`] | `NotificationManager` | OS notifications |
 //! | [`sys`] | `GUIUtilities` helpers | open URL / folder, redaction, light chrome |
 //! | [`screen`] | `MCLauncherAbstractGui`, `HelpTopic` | `Screen` trait, `ScreenRegistry`, `Navigator` |
@@ -33,6 +34,7 @@
 pub mod assets;
 pub mod controls;
 pub mod dialogs;
+pub mod drag_scroll;
 pub mod file_dialog;
 pub mod focus;
 pub mod fonts;
@@ -56,6 +58,7 @@ pub use controls::{
     AnnouncementBanner, FilterChip, IconButton, OfflineChip, SearchField, empty_state_badge,
 };
 pub use dialogs::{Answer, ButtonRole, DialogButton, DialogLevel, DialogSpec};
+pub use drag_scroll::{DragScrollExt, DragScrollHandle};
 pub use file_dialog::{FileFilter, OpenDialog, SaveDialog};
 pub use fonts::register_fonts;
 pub use icons::Icon;

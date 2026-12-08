@@ -232,8 +232,14 @@ pub fn main_window_options(cx: &App) -> (WindowOptions, BoundsTracker) {
         px(placement::clamp_min(placement::MIN_SIZE.0, scale, aw) as f32),
         px(placement::clamp_min(placement::MIN_SIZE.1, scale, ah) as f32),
     );
-    let saved = backend.window_bounds();
-    let restore = placement::restore(&saved, &screens, primary);
+    // Under gamescope (Steam's Game Mode) the window fills the screen instead, and its saved
+    // bounds are neither restored nor written (`MainWindow`), so Desktop Mode keeps its own size.
+    let gamescope = mmcl_ui_kit::windowing::gamescope_screen(cx);
+    let restore = if gamescope.is_some() {
+        Restore::None
+    } else {
+        placement::restore(&backend.window_bounds(), &screens, primary)
+    };
     match restore {
         Restore::MovedOnScreen { .. } => {
             tracing::info!("{}", t!("log.guiWindow.boundsMovedOnScreen"))
@@ -241,6 +247,20 @@ pub fn main_window_options(cx: &App) -> (WindowOptions, BoundsTracker) {
         Restore::OffScreen => tracing::debug!("{}", t!("log.guiWindow.boundsOffScreen")),
         _ => {}
     }
+    if let Some(screen) = gamescope {
+        tracing::info!(
+            "{}",
+            tf!(
+                "log.guiWindow.gamescopeFill",
+                // As text: a number argument would get locale grouping ("1,280").
+                (f32::from(screen.size.width).round() as i64).to_string(),
+                (f32::from(screen.size.height).round() as i64).to_string()
+            )
+        );
+    }
+    // A first run (nothing usable saved) opens at the designed size shrunk to the usable area
+    // (`clamp_min`, the Java `fitToScreen` rule): a Steam Deck's 1280x800 less its panel is
+    // shorter than 800.
     let (bounds, tracker) = match restore.placement() {
         Some((r, maximized)) => {
             let b = Bounds {
@@ -268,6 +288,7 @@ pub fn main_window_options(cx: &App) -> (WindowOptions, BoundsTracker) {
             )
         }
     };
+    let bounds = mmcl_ui_kit::windowing::fill_screen(bounds, true, gamescope);
     let theme = cx.launcher_theme();
     let options = WindowOptions {
         window_bounds: Some(bounds),
@@ -315,6 +336,7 @@ pub fn start_gui(cx: &mut App) -> Result<AnyWindowHandle, ShellError> {
     let _ = handle.update(cx, |_, window, cx| {
         crate::theme::probe_mica(window, cx);
         crate::theme::apply_main(window, cx, true);
+        mmcl_ui_kit::windowing::keep_filling_under_gamescope(window, true);
         window.on_window_should_close(cx, |window, cx| {
             on_close_requested(window, cx);
             false

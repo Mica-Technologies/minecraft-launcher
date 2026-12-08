@@ -1105,11 +1105,16 @@ fn open_window(view: Entity<RunningGamesView>, cx: &mut App) {
     let title: SharedString = t!("session.window.title").into_owned().into();
     let identity = mmcl_core::AppIdentity::current();
     let options = WindowOptions {
-        // Where and as large as it was when it last closed, else centred at the default size.
-        window_bounds: Some(windowing::recall_or_centered(
+        // Where and as large as it was when it last closed, else centred at the default size;
+        // under gamescope it fills the screen (resizable).
+        window_bounds: Some(windowing::gamescope_bounds(
+            windowing::recall_or_centered(
+                cx,
+                BOUNDS_KEY,
+                size(px(WINDOW_SIZE.0 * f), px(WINDOW_SIZE.1 * f)),
+            ),
+            true,
             cx,
-            BOUNDS_KEY,
-            size(px(WINDOW_SIZE.0 * f), px(WINDOW_SIZE.1 * f)),
         )),
         titlebar: Some(TitlebarOptions {
             title: Some(title),
@@ -1159,6 +1164,7 @@ fn open_window(view: Entity<RunningGamesView>, cx: &mut App) {
             let _ = any.update(cx, |_, window, cx| {
                 mmcl_platform::chrome::apply_title_bar_dark_mode(window, dark);
                 windowing::apply_scaled_min_size(window, window_min_base(), cx);
+                windowing::keep_filling_under_gamescope(window, true);
                 window.activate_window();
                 // Ctrl+Tab works at once, before anything inside was clicked.
                 focus.focus(window, cx);

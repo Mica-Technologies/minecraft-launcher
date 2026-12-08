@@ -31,6 +31,7 @@ use mmcl_i18n::{t, tf};
 use mmcl_manifest::document::FileList;
 use mmcl_theme::typography::TypeRole;
 use mmcl_ui_kit::dialogs::{self, Answer, ButtonRole, DialogButton, DialogLevel, DialogSpec};
+use mmcl_ui_kit::drag_scroll::{DragScrollExt as _, DragScrollHandle};
 use mmcl_ui_kit::scale::u;
 use mmcl_ui_kit::{
     AnnouncementBanner, CloseDecision, FileFilter, HelpTopic, Icon, IconButton, Navigator,
@@ -237,6 +238,8 @@ pub struct ModpackEditor {
     cell_input: Entity<InputState>,
     editing: Option<CellEdit>,
     scrolls: Vec<UniformListScrollHandle>,
+    /// The metadata tab's scroll (dragged by a finger on a touch screen).
+    metadata_scroll: DragScrollHandle,
     /// Per list: the user's column order and widths.
     layouts: Vec<ColumnLayout>,
     /// The shown table's header cells as last laid out (window px), for resize starts.
@@ -361,6 +364,7 @@ impl ModpackEditor {
                 .iter()
                 .map(|_| UniformListScrollHandle::new())
                 .collect(),
+            metadata_scroll: DragScrollHandle::new(),
             layouts: FileList::ALL
                 .iter()
                 .map(|l| ColumnLayout::new(*l))
@@ -1538,6 +1542,8 @@ impl ModpackEditor {
                     .child(t!(label_key).into_owned()),
             )
             .child(field)
+            // A drag on a text field selects; it doesn't scroll the page.
+            .keep_own_drag()
     }
 
     fn render_metadata(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -1717,7 +1723,11 @@ impl ModpackEditor {
                             .flex_col()
                             .gap(u(8.0))
                             .w(u(400.0))
-                            .child(Textarea::new(&i.logo_urls).h(u(58.0)))
+                            .child(
+                                div()
+                                    .child(Textarea::new(&i.logo_urls).h(u(58.0)))
+                                    .keep_own_drag(),
+                            )
                             .child(Self::field(
                                 "editor.field.logoSha1",
                                 cx,
@@ -1744,7 +1754,11 @@ impl ModpackEditor {
                             .flex_col()
                             .gap(u(8.0))
                             .w(u(400.0))
-                            .child(Textarea::new(&i.bg_urls).h(u(58.0)))
+                            .child(
+                                div()
+                                    .child(Textarea::new(&i.bg_urls).h(u(58.0)))
+                                    .keep_own_drag(),
+                            )
                             .child(Self::field(
                                 "editor.field.backgroundSha1",
                                 cx,
@@ -1764,12 +1778,14 @@ impl ModpackEditor {
         let scan = div()
             .w(u(500.0))
             .max_w_full()
-            .child(Textarea::new(&i.scan).h(u(80.0)));
+            .child(Textarea::new(&i.scan).h(u(80.0)))
+            .keep_own_drag();
 
         div()
             .id("editor-metadata")
             .size_full()
             .overflow_y_scroll()
+            .track_scroll(self.metadata_scroll.scroll())
             .child(
                 div()
                     .flex()
@@ -1783,6 +1799,7 @@ impl ModpackEditor {
                     .child(Self::section("editor.section.images", cx, images))
                     .child(Self::section("editor.section.scanExclusions", cx, scan)),
             )
+            .drag_scroll(&self.metadata_scroll)
     }
 
     fn render_table(&self, list: FileList, cx: &mut Context<Self>) -> impl IntoElement {

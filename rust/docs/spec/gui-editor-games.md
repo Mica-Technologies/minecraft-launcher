@@ -1853,8 +1853,8 @@ source; add a Rust output target to it rather than hand-editing.
 ### 11.1 Quick-start wizard (`MCLauncherQuickStartWizard`)
 
 Shown once on first launch (config `quickStartCompleted`, default false). Window-modal to the
-main window, title `window.welcome.title`, unified/borderless-title style, **620×540**, not
-resizable, launcher icon, current theme, title-bar chrome.
+main window, title `window.welcome.title`, unified/borderless-title style, **620×540**, fitted to the usable
+area of its screen and resizable, steps scrolling above the navigation bar (gui-shell §2.10.1), launcher icon, current theme, title-bar chrome.
 
 Navigation bar (padding 12/18/14/18, spacing 8): progress `t!("quickStart.progressIndicator",
 step+1, 5)` ("Step {0} of {1}"), spacer, `Skip` (`quickStart.skipBtn`, link style), `Back`
@@ -1862,7 +1862,8 @@ step+1, 5)` ("Step {0} of {1}"), spacer, `Skip` (`quickStart.skipBtn`, link styl
 `quickStart.nextBtn.getStarted`, which finishes). All steps are built up front and toggled, so
 Back keeps each step's state. Step panel: padding 28/36/24/36, spacing 12.
 
-`finish()` (Get Started or Skip) and closing the window both set `quickStartCompleted = true`.
+`quickStartCompleted = true` is set as soon as the wizard opens (Java b4a22a4e), so a launcher
+that froze or closed mid-way doesn't reopen it on every start.
 Settings are written as the user changes them, so closing mid-way keeps partial choices.
 
 1. **Welcome**: `quickStart.welcome.{heading,subtitle}`, 18 px gap, `quickStart.welcome.hint`.

@@ -782,6 +782,129 @@ parser, so a `tools/theme-roles` regeneration flows into Rust).
 | `-md-icon-grey` | #C2C6D5 | #D3D4D8 | #BFC7D9 | #DABED9 | #BDCAB9 | #C1C6D9 | #D4D4D4 |
 | `-md-on-icon-grey` | #2B303C | #393C3F | #29313F | #3D2A3F | #283327 | #2A303F | #3A3C3C |
 
+### 2.10 Small screens, Steam Game Mode and touch scrolling (Java 2026.11)
+
+Three Java changes for the Steam Deck (1280x800 screen, touch, Game Mode under gamescope).
+Java: `MCLauncherQuickStartWizard.fitToScreen`, `GamescopeWindows`, `DragScroll` (+ `SmoothScroll`
+hooks), described in `../docs/PLATFORM_INTEGRATION.md`. Tests: `QuickStartWizardFitTest`,
+`SteamProcessGamescopeTest`, `DragScrollTest`.
+
+#### 2.10.1 Fit to small screens
+
+`fit_to_screen(wanted, available)` (pure, `mmcl_ui_kit::windowing`, Java `fitToScreen`):
+`available` not > 0 (unknown, NaN) → `wanted`; else `max(1, min(wanted, available - 24))`
+(`SCREEN_MARGIN`, as `ScaledMinSize`).
+
+- **Quick start**: opens at `fit_to_screen(620 * scale, usable width)` x
+  `fit_to_screen(540 * scale, usable height)` of the owner's display (its visible bounds, so
+  without the taskbar / panel), is **resizable**, with minimum `min(360, w)` x `min(300, h)`. Its
+  steps scroll above the pinned Skip / Back / Next bar (Rust already had that).
+  Deviation: Java took another 48 px (`TITLE_BAR_ALLOWANCE`) off the height for the native title
+  bar. Rust windows draw their own title bar inside the window, so there is nothing to allow for.
+- **First-run main window** (no usable saved bounds): `PREF_SIZE` scaled and capped to the
+  primary display's visible bounds less the margin. Rust already did this through
+  `placement::clamp_min` (the same rule but `max(0, ..)`), so nothing changed; the 48 px
+  allowance is left out for the same reason.
+- **Seen on open**: the wizard sets `quickStartCompleted = true` as soon as it opens (before the
+  window is shown), not only on Finish / Skip / close, so a launcher that froze or was killed
+  mid-way never reopens it on every start. Everything in it is also in Settings.
+
+#### 2.10.2 Fill the screen under gamescope
+
+gamescope (Game Mode) shows one window at a time, scaled to the screen with its shape kept, and
+has no window manager to maximise anything: a window of another shape gets black bars.
+`mmcl_core::handheld::under_gamescope(env)` (Game Mode `XDG_CURRENT_DESKTOP=gamescope`, or a
+non-blank `GAMESCOPE_WAYLAND_DISPLAY`; port of `SteamProcessGamescopeTest`) is read once per
+process by `windowing::gamescope_active()`.
+
+While it holds:
+- The **main window** opens at the primary display's full `bounds()` (not `visible_bounds()`),
+  and its saved bounds are **neither restored nor written** (`MainWindow::flush_bounds` and the
+  bounds observer do nothing), so Desktop Mode keeps the size the player left there. One
+  `log.guiWindow.gamescopeFill {0}x{1}` info line is logged (Java `StartupDiagnostics.record`).
+- Every **resizable** window opened afterwards opens at the same bounds
+  (`windowing::gamescope_bounds(normal, resizable, cx)` for its `WindowOptions`), and
+  `windowing::keep_filling_under_gamescope(window, resizable)` re-asserts the size on the next
+  frame (Java re-applied on `WINDOW_SHOWN` and the next pulse). GPUI has no API to move an open
+  window; under gamescope only the size matters.
+- **Fixed-size** windows (MCP consent, import confirm) keep their size: stretched, their few
+  controls would sit in a corner of an empty screen.
+
+Windows that fill: main, Running Games, Help and Add Account (each calls both helpers itself),
+and Add Mod and the quick start (now resizable), which open through
+`dialogs::open_secondary_window`: that function must wrap its `window_bounds` in
+`gamescope_bounds(.., spec.resizable, cx)` and call `keep_filling_under_gamescope(window,
+spec.resizable)` once open. It does both.
+The Microsoft sign-in
+web view is a separate helper process (tao/wry) and is not covered.
+
+#### 2.10.3 Drag to scroll on a touch screen
+
+On a Steam Deck (`handheld::is_steam_deck()`) or under gamescope, read once
+(`drag_scroll::enabled()`), the content panes scroll with a finger: put it down, slide it and the
+page follows; let go mid-slide and it carries on, easing out. Elsewhere a mouse drag does what it
+always did. The touch screen reaches the launcher as a mouse (X11 pointer emulation; gamescope
+emulates a mouse in Game Mode).
+
+Pure gesture (`mmcl_ui_kit::drag_scroll`, port exactly; `DragScrollTest`):
+```
+START_DISTANCE = 10 (px)   FLING_MS = 300   MAX_FLING_SPEED = 5 (px/ms)   FLING_IDLE_MS = 80
+starts_scroll(dx, dy)          = |dy| >= 10 && |dy| > |dx|
+scrolled_after_drag(s, dy, max) = clamp(s - dy, 0, max)        // finger up (dy < 0) scrolls down
+fling_distance(speed, idle_ms) = idle_ms >= 80 ? 0 : -clamp(speed, -5, 5) * 300
+Gesture: press(x, y) arms; moved(x, y, now_ms, scrolled, max):
+  armed and !starts_scroll → nothing; starts_scroll and max <= 0 → disarm;
+  else start scrolling, measuring from here (no jump by the start distance), speed 0;
+  while scrolling: scrolled = scrolled_after_drag(start, y - start_y, max),
+  speed = 0.6 * (dy / dt) + 0.4 * speed (only when dt > 0)
+release(now_ms) → Pass (was not scrolling: the click goes through) or
+  Swallow { fling: fling_distance(speed, now - last_move) }
+```
+Java used a 0..1 scroll value; Rust works in pixels (`ScrollHandle` offsets), same results.
+
+GPUI glue: `DragScrollHandle` (a `ScrollHandle` + the gesture and glide state) and
+`DragScrollExt::drag_scroll(&handle)` on the scroll element, which must also
+`.track_scroll(handle.scroll())`. When disabled it adds nothing.
+- **Arming**: the pane's own bubble-phase `on_mouse_down(Left)`. It runs after its children, so
+  controls that keep their drags and stop the press first are left alone: gpui-component's scroll
+  bar and slider thumb. A slider track drag (a GPUI drag) disarms on the next move
+  (`cx.has_active_drag()`). Nested panes: the innermost one arms and claims the press; outer ones
+  then skip it. `keep_own_drag()` marks an element that claims the press too: text fields in the
+  editor and Settings (gpui-component inputs do not stop the press).
+- **Scrolling**: a zero-size, absolutely placed `canvas` appended as the pane's **last** child
+  registers window mouse listeners after the children, so in the bubble phase they run first.
+  Once scrolling, moves are consumed (a text selection or hover drag does not follow), the offset
+  is set on the `ScrollHandle` and the view notified.
+- **Swallowing the click**: the release is stopped in the bubble phase before any child's click
+  listener runs (GPUI fires clicks on mouse-up in the bubble phase). The children's capture-phase
+  clean-up still runs, so no stale pending press is left that could click later. So lifting the
+  finger off a Play button after a scroll does not start a game.
+- **Fling**: the glide is `scale::SmoothScroll` (eased chase), driven from the canvas's prepaint
+  each frame; a new scroll, a wheel scroll over the pane or an outside offset change stops it.
+
+Tests: the gesture cases in `drag_scroll.rs` (the eight `DragScrollTest` cases plus the state
+machine), and `tests/drag_scroll_clicks.rs`, which drives a real GPUI test window (forced on
+with `drag_scroll::force_enabled`): a tap clicks, a drag scrolls and its release does not click.
+
+Panes covered: Home grid, Browse grid, Settings sidebar and category pane, Runtime list, editor
+metadata, quick-start steps, login and Add Account hosts (Java's `SmoothScroll.install(ScrollPane)`
+sites, plus Runtime and the sign-in hosts). The pack detail modal body
+(`mmcl-app/src/dialogs/detail/mod.rs`, "detail-scroll", the pane with the Play button) is covered
+too, through `DragScrollHandle::for_scroll(&self.scroll)`. Left out, as in
+Java: the help page (a `TextView`; Java's was a WebView without drag scroll), help topic list,
+virtualised lists (editor file tables, search dialog), Running Games panes and the small
+dialogs. Settings panes moved from `overflow_y_scrollbar()` (hidden handle) to
+`overflow_y_scroll().track_scroll(..)` + `vertical_scrollbar(..)`, as the detail modal does.
+
+Gaps (GPUI 0.3.11):
+- The pressed look of a button the scroll started on stays until the finger lifts (Java disarmed
+  it at once); GPUI's `clicked_state` is private.
+- Controls that act on the **press** (not the click) still act when a scroll starts on them.
+- A vertical drag that starts on a text field not marked `keep_own_drag` scrolls the page.
+- GPUI's Wayland backend has no `wl_touch`: in Desktop Mode under a Wayland session a finger only
+  works where the compositor emulates a pointer. Under gamescope (X11) it does.
+- Not yet run on a Deck.
+
 
 ---
 

@@ -12,8 +12,8 @@ use std::time::Duration;
 
 use gpui::{
     App, AppContext as _, AsyncWindowContext, ClickEvent, Context, Entity, FocusHandle, Focusable,
-    InteractiveElement, IntoElement, ParentElement, Pixels, Render, ScrollHandle, SharedString,
-    Size, StatefulInteractiveElement, Styled, Subscription, Task, WeakEntity, Window, div,
+    InteractiveElement, IntoElement, ParentElement, Pixels, Render, SharedString, Size,
+    StatefulInteractiveElement, Styled, Subscription, Task, WeakEntity, Window, div,
     prelude::FluentBuilder as _, px, size,
 };
 use gpui_component::Disableable as _;
@@ -25,6 +25,7 @@ use mmcl_engine::{
 };
 use mmcl_i18n::{t, tf};
 use mmcl_theme::typography::TypeRole;
+use mmcl_ui_kit::drag_scroll::{DragScrollExt as _, DragScrollHandle};
 use mmcl_ui_kit::theme::{ThemeExt as _, TypeStyleExt as _, hsla};
 use mmcl_ui_kit::{
     AnnouncementBanner, FileFilter, HelpTopic, Icon, IconButton, LoadingIndicator, OfflineChip,
@@ -164,7 +165,8 @@ pub struct BrowseScreen {
     debounce: Option<Task<()>>,
     rebuild_task: Option<Task<()>>,
     loading_timer: Option<Task<()>>,
-    scroll: ScrollHandle,
+    /// The grid's scroll, dragged by a finger on a touch screen.
+    scroll: DragScrollHandle,
     cycle_sub: Option<CycleSubscription>,
     subs: Vec<Subscription>,
     tasks: Vec<Task<()>>,
@@ -216,7 +218,7 @@ impl BrowseScreen {
             debounce: None,
             rebuild_task: None,
             loading_timer: None,
-            scroll: ScrollHandle::new(),
+            scroll: DragScrollHandle::new(),
             cycle_sub: None,
             subs: Vec::new(),
             tasks: Vec::new(),
@@ -1486,7 +1488,7 @@ impl Render for BrowseScreen {
                     .flex_1()
                     .min_h_0()
                     .overflow_y_scroll()
-                    .track_scroll(&self.scroll)
+                    .track_scroll(self.scroll.scroll())
                     .pt(u(20.0))
                     .px(u(28.0))
                     .pb(u(28.0))
@@ -1495,7 +1497,8 @@ impl Render for BrowseScreen {
                     .content_start()
                     .justify_center()
                     .gap(u(16.0))
-                    .children(cards),
+                    .children(cards)
+                    .drag_scroll(&self.scroll),
             )
             .child(self.render_actions(cx))
     }

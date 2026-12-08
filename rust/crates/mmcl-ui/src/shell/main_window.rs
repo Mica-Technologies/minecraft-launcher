@@ -63,6 +63,12 @@ pub(crate) fn rect_of(b: gpui::Bounds<Pixels>) -> Rect {
     )
 }
 
+/// Whether the main window's bounds are restored and saved: not under gamescope (Steam's Game
+/// Mode), where the window fills the screen (gui-shell §2.10.2).
+pub(crate) fn persists_bounds() -> bool {
+    !mmcl_ui_kit::windowing::gamescope_active()
+}
+
 pub(crate) fn screens(cx: &App) -> (Vec<Rect>, Option<Rect>) {
     let all = cx
         .displays()
@@ -255,7 +261,9 @@ impl MainWindow {
             WindowBounds::Maximized(b) => BoundsState::Maximized(rect_of(b)),
             WindowBounds::Fullscreen(b) => BoundsState::Fullscreen(rect_of(b)),
         };
-        if self.tracker.observe(state) {
+        // Under gamescope the window fills the screen; that size is never saved (Desktop Mode
+        // keeps its own).
+        if persists_bounds() && self.tracker.observe(state) {
             let timer = cx.background_executor().timer(BOUNDS_DEBOUNCE);
             self.persist = Some(cx.spawn(async move |this, cx| {
                 timer.await;
@@ -300,8 +308,12 @@ impl MainWindow {
         }
     }
 
-    /// Writes the last normal bounds + maximized flag now (skipped before any were seen).
+    /// Writes the last normal bounds + maximized flag now (skipped before any were seen, and
+    /// under gamescope, where the window fills the screen and Desktop Mode keeps its own size).
     pub fn flush_bounds(&mut self, cx: &mut App) {
+        if !persists_bounds() {
+            return;
+        }
         if let Some(saved) = self.tracker.to_saved() {
             services::backend(cx).set_window_bounds(saved);
         }

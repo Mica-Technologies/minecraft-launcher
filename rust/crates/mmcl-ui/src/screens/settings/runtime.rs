@@ -22,6 +22,7 @@ use mmcl_engine::{EngineEvent, RuntimeView};
 use mmcl_i18n::{t, tf};
 use mmcl_theme::shape;
 use mmcl_theme::typography::TypeRole;
+use mmcl_ui_kit::drag_scroll::{DragScrollExt as _, DragScrollHandle};
 use mmcl_ui_kit::theme::{ThemeExt as _, TypeStyleExt as _, hsla};
 use mmcl_ui_kit::{HelpTopic, Icon, Screen, ScreenId, ScreenRequest, empty_state_badge};
 
@@ -47,6 +48,8 @@ pub struct RuntimeScreen {
     status: SharedString,
     busy: bool,
     announcement: Option<SharedString>,
+    /// The list's scroll (dragged by a finger on a touch screen).
+    scroll: DragScrollHandle,
     disposed: bool,
     _events: Option<Subscription>,
     _load: Option<Task<()>>,
@@ -71,6 +74,7 @@ impl RuntimeScreen {
             status: t!("runtime.status.selectAPrompt").into_owned().into(),
             busy: false,
             announcement: announcement(cx),
+            scroll: DragScrollHandle::new(),
             disposed: false,
             _events: events,
             _load: None,
@@ -372,12 +376,18 @@ impl Render for RuntimeScreen {
                 .enumerate()
                 .map(|(i, r)| self.render_row(i, r, n, cx).into_any_element())
                 .collect();
+            // An explicit scroll handle (rather than `overflow_y_scrollbar`) so a finger can
+            // drag it.
+            let scroll = &self.scroll;
             div()
                 .id("runtime-list")
                 .flex_1()
                 .min_h_0()
-                .overflow_y_scrollbar()
+                .overflow_y_scroll()
+                .track_scroll(scroll.scroll())
                 .child(div().flex().flex_col().w_full().children(rows))
+                .vertical_scrollbar(scroll.scroll())
+                .drag_scroll(scroll)
                 .into_any_element()
         };
         let announcement = self.announcement.clone();

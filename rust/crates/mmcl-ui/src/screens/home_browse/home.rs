@@ -11,9 +11,9 @@ use std::time::Duration;
 
 use gpui::{
     Animation, AnimationExt as _, App, AppContext as _, ClickEvent, Context, Entity, FocusHandle,
-    Focusable, InteractiveElement, IntoElement, ParentElement, Pixels, Render, ScrollHandle,
-    SharedString, Size, StatefulInteractiveElement, Styled, Subscription, Task, WeakEntity, Window,
-    div, prelude::FluentBuilder as _, px, size,
+    Focusable, InteractiveElement, IntoElement, ParentElement, Pixels, Render, SharedString, Size,
+    StatefulInteractiveElement, Styled, Subscription, Task, WeakEntity, Window, div,
+    prelude::FluentBuilder as _, px, size,
 };
 use gpui_component::Disableable as _;
 use gpui_component::button::{Button, ButtonVariants as _};
@@ -21,6 +21,7 @@ use gpui_component::input::{InputEvent, InputState};
 use mmcl_engine::{AccountStatus, AccountView, EngineEvent, PackId, Setting};
 use mmcl_i18n::{t, tf};
 use mmcl_theme::typography::TypeRole;
+use mmcl_ui_kit::drag_scroll::{DragScrollExt as _, DragScrollHandle};
 use mmcl_ui_kit::theme::{ThemeExt as _, TypeStyleExt as _, hsla};
 use mmcl_ui_kit::{
     AnnouncementBanner, Avatar, CloseDecision, FilterChip, HelpTopic, Icon, IconButton,
@@ -94,7 +95,8 @@ pub struct HomeScreen {
     pending_click: Option<Task<()>>,
     debounce: Option<Task<()>>,
     focused_pack: Option<PackId>,
-    scroll: ScrollHandle,
+    /// The grid's scroll, dragged by a finger on a touch screen.
+    scroll: DragScrollHandle,
     cycle_sub: Option<CycleSubscription>,
     fade_in: bool,
     select_after_setup: Option<String>,
@@ -144,7 +146,7 @@ impl HomeScreen {
             pending_click: None,
             debounce: None,
             focused_pack: None,
-            scroll: ScrollHandle::new(),
+            scroll: DragScrollHandle::new(),
             cycle_sub: None,
             fade_in: false,
             select_after_setup: select,
@@ -356,7 +358,7 @@ impl HomeScreen {
         let in_page = index - self.bounds.start;
         // Bounds are stale in this pass: scroll on the next frame.
         cx.on_next_frame(window, move |this, _, cx| {
-            this.scroll.scroll_to_item(in_page);
+            this.scroll.scroll().scroll_to_item(in_page);
             cx.notify();
         });
     }
@@ -1156,7 +1158,7 @@ impl Render for HomeScreen {
                     .flex_1()
                     .min_h_0()
                     .overflow_y_scroll()
-                    .track_scroll(&self.scroll)
+                    .track_scroll(self.scroll.scroll())
                     .pt(u(24.0))
                     .px(u(32.0))
                     .pb(u(32.0))
@@ -1165,7 +1167,8 @@ impl Render for HomeScreen {
                     .content_start()
                     .justify_center()
                     .gap(u(20.0))
-                    .children(cards),
+                    .children(cards)
+                    .drag_scroll(&self.scroll),
             )
             .child(self.render_status(cx));
         let root = div()
