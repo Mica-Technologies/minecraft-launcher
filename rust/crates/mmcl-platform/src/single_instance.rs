@@ -12,6 +12,9 @@
 //! the holder: it sends `token\npayload\n`, where the token is 32 random bytes in lowercase hex
 //! that the holder wrote to `<client config>/single-instance.token` (owner-only). The holder
 //! answers `OK WINDOW`, `OK NOWINDOW` or `REJECTED`. Older launchers hang up without replying.
+//! While its UI thread has stopped answering (the app's watchdog, through
+//! [`set_unresponsive_probe`]) it answers `OK HUNG <pid>` instead and acts on nothing, so the
+//! second launch can offer to end it (utilities-platform §6.17).
 //!
 //! **Guard (issue #92):** a second launch whose request was not delivered must tell the user
 //! why ([`ForwardResult::user_message_key`]) instead of exiting silently.
@@ -43,6 +46,27 @@ const REPLY_OK: &str = "OK";
 const REPLY_WINDOW: &str = "WINDOW";
 const REPLY_NO_WINDOW: &str = "NOWINDOW";
 const REPLY_REJECTED: &str = "REJECTED";
+/// Second word of the reply: the holder's windows have stopped responding. A third word gives
+/// its process id. Launchers from before this word read the three-word reply as unconfirmed.
+const REPLY_HUNG: &str = "HUNG";
+
+/// Whether the UI is frozen, as the holder reports it to a second launch.
+pub type UnresponsiveProbe = Arc<dyn Fn() -> bool + Send + Sync>;
+
+/// The process-wide probe, installed by the app's UI watchdog.
+static UNRESPONSIVE_PROBE: parking_lot::RwLock<Option<UnresponsiveProbe>> =
+    parking_lot::RwLock::new(None);
+
+/// Installs the process-wide probe the holder asks before answering a second launch. It must
+/// answer at once from any thread (read atomics, never wait on the UI thread).
+pub fn set_unresponsive_probe(probe: fn() -> bool) {
+    let probe: UnresponsiveProbe = Arc::new(probe);
+    *UNRESPONSIVE_PROBE.write() = Some(probe);
+}
+
+fn global_probe() -> Option<UnresponsiveProbe> {
+    UNRESPONSIVE_PROBE.read().clone()
+}
 
 /// How the accept loop polls for shutdown.
 const ACCEPT_POLL: Duration = Duration::from_millis(50);
@@ -62,6 +86,9 @@ pub enum ForwardResult {
     Unreachable,
     /// The holder refused the token (a stale token file).
     Rejected,
+    /// The holder took the connection, but its windows have stopped responding, so it cannot
+    /// act on the request. Carries its process id when the reply named a valid one.
+    HolderNotResponding(Option<u32>),
 }
 
 impl ForwardResult {
@@ -71,7 +98,8 @@ impl ForwardResult {
     }
 
     /// The localization key of the message a second launch shows for a result that was not
-    /// delivered, or `None` when it was.
+    /// delivered, or `None` when it was. For a frozen holder this is the message shown when it
+    /// could not be ended (the question that offers to end it comes first).
     pub fn user_message_key(self) -> Option<&'static str> {
         match self {
             ForwardResult::Delivered | ForwardResult::Unconfirmed => None,
@@ -79,8 +107,20 @@ impl ForwardResult {
             ForwardResult::NoToken | ForwardResult::Unreachable | ForwardResult::Rejected => {
                 Some("startup.alreadyRunning.unreachable")
             }
+            ForwardResult::HolderNotResponding(_) => Some("startup.alreadyRunning.couldNotEnd"),
         }
     }
+}
+
+/// The process id in an `OK HUNG <pid>` reply: `None` when the reply is not a well-formed hung
+/// reply or the id is not a positive integer that fits in `u32`.
+pub fn parse_hung_pid(reply: Option<&str>) -> Option<u32> {
+    let words: Vec<&str> = reply?.trim().split(' ').collect();
+    if words.len() != 3 || words[0] != REPLY_OK || words[1] != REPLY_HUNG {
+        return None;
+    }
+    let pid: i64 = words[2].parse().ok()?;
+    u32::try_from(pid).ok().filter(|p| *p > 0)
 }
 
 /// Interprets the holder's one-line reply (`None` = hang-up without a reply).
@@ -91,6 +131,9 @@ pub fn parse_reply(reply: Option<&str>) -> ForwardResult {
     let words: Vec<&str> = reply.trim().split(' ').collect();
     if words.len() == 1 && words[0] == REPLY_REJECTED {
         return ForwardResult::Rejected;
+    }
+    if words.len() == 3 && words[0] == REPLY_OK && words[1] == REPLY_HUNG {
+        return ForwardResult::HolderNotResponding(parse_hung_pid(Some(reply)));
     }
     if words.len() == 2 && words[0] == REPLY_OK {
         return if words[1] == REPLY_NO_WINDOW {
@@ -139,6 +182,7 @@ pub struct SingleInstance {
     port: u16,
     token_file: PathBuf,
     host_override: Option<Arc<dyn PlatformHost>>,
+    probe_override: Option<UnresponsiveProbe>,
     held: Mutex<Option<Held>>,
     last_failure: Mutex<Option<io::Error>>,
 }
@@ -150,6 +194,7 @@ impl SingleInstance {
             port,
             token_file: token_file.into(),
             host_override: None,
+            probe_override: None,
             held: Mutex::new(None),
             last_failure: Mutex::new(None),
         }
@@ -158,6 +203,13 @@ impl SingleInstance {
     /// Uses `host` for incoming requests instead of the global [`host::host`].
     pub fn with_host(mut self, host: Arc<dyn PlatformHost>) -> Self {
         self.host_override = Some(host);
+        self
+    }
+
+    /// Asks `probe` whether the UI is frozen instead of the probe installed with
+    /// [`set_unresponsive_probe`].
+    pub fn with_unresponsive_probe(mut self, probe: UnresponsiveProbe) -> Self {
+        self.probe_override = Some(probe);
         self
     }
 
@@ -213,9 +265,10 @@ impl SingleInstance {
             let stop = stop.clone();
             let token = token.clone();
             let host_override = self.host_override.clone();
+            let probe_override = self.probe_override.clone();
             std::thread::Builder::new()
                 .name("single-instance-ipc".into())
-                .spawn(move || accept_loop(listener, stop, token, host_override))
+                .spawn(move || accept_loop(listener, stop, token, host_override, probe_override))
         };
         let accept = match accept {
             Ok(h) => Some(h),
@@ -331,14 +384,23 @@ fn accept_loop(
     stop: Arc<AtomicBool>,
     token: Arc<str>,
     host_override: Option<Arc<dyn PlatformHost>>,
+    probe_override: Option<UnresponsiveProbe>,
 ) {
     while !stop.load(Ordering::SeqCst) {
         match listener.accept() {
             Ok((stream, _)) => {
                 let token = token.clone();
                 let host = host_override.clone();
+                let probe = probe_override.clone();
                 mmcl_util::tasks::spawn(move || {
-                    crate::guard(|| handle_incoming(stream, &token, host.or_else(host::host)))
+                    crate::guard(|| {
+                        handle_incoming(
+                            stream,
+                            &token,
+                            host.or_else(host::host),
+                            probe.or_else(global_probe),
+                        )
+                    })
                 });
             }
             Err(e) if e.kind() == io::ErrorKind::WouldBlock => std::thread::sleep(ACCEPT_POLL),
@@ -349,7 +411,12 @@ fn accept_loop(
     // Dropping the listener closes the port.
 }
 
-fn handle_incoming(stream: TcpStream, expected: &str, host: Option<Arc<dyn PlatformHost>>) {
+fn handle_incoming(
+    stream: TcpStream,
+    expected: &str,
+    host: Option<Arc<dyn PlatformHost>>,
+    unresponsive: Option<UnresponsiveProbe>,
+) {
     let _ = stream.set_nonblocking(false);
     let _ = stream.set_read_timeout(Some(IPC_TIMEOUT));
     let Ok(read_half) = stream.try_clone() else {
@@ -373,6 +440,17 @@ fn handle_incoming(stream: TcpStream, expected: &str, host: Option<Arc<dyn Platf
     };
     let line = line.trim();
     if line.is_empty() {
+        return;
+    }
+
+    // A frozen launcher can't bring a window forward or act on a deep link. Say so, with this
+    // process's id, so the second launch can offer to end it rather than exit silently and
+    // leave the user with a launcher that never opens.
+    if unresponsive.as_ref().is_some_and(|probe| probe()) {
+        reply(
+            &mut writer,
+            &format!("{REPLY_OK} {REPLY_HUNG} {}", std::process::id()),
+        );
         return;
     }
 
@@ -521,6 +599,39 @@ mod tests {
             assert!(mmcl_i18n::contains(key), "{key}");
         }
         assert_eq!(Delivered.user_message_key(), None);
+        assert!(!HolderNotResponding(Some(1)).delivered());
+        assert!(!HolderNotResponding(None).delivered());
+        let key = HolderNotResponding(Some(1)).user_message_key().unwrap();
+        assert!(mmcl_i18n::contains(key), "{key}");
+    }
+
+    #[test]
+    fn a_frozen_holder_is_reported_with_its_process_id() {
+        // Exiting quietly into a frozen launcher left every later start doing nothing.
+        assert_eq!(
+            parse_reply(Some("OK HUNG 4242")),
+            HolderNotResponding(Some(4242))
+        );
+        assert_eq!(parse_hung_pid(Some("OK HUNG 4242\r")), Some(4242));
+        assert_eq!(
+            parse_reply(Some("OK HUNG 4242\r\n")),
+            HolderNotResponding(Some(4242))
+        );
+    }
+
+    #[test]
+    fn a_malformed_hung_reply_names_no_process() {
+        assert_eq!(parse_hung_pid(Some("OK HUNG")), None);
+        assert_eq!(parse_hung_pid(Some("OK HUNG abc")), None);
+        assert_eq!(parse_hung_pid(Some("OK HUNG -5")), None);
+        assert_eq!(parse_hung_pid(Some("OK HUNG 0")), None);
+        assert_eq!(parse_hung_pid(Some("OK HUNG 99999999999")), None);
+        assert_eq!(parse_hung_pid(Some("OK WINDOW")), None);
+        assert_eq!(parse_hung_pid(None), None);
+        // Still a frozen holder: the user is told, not left with a silent exit.
+        assert_eq!(parse_reply(Some("OK HUNG abc")), HolderNotResponding(None));
+        // Two words stay what they were.
+        assert_eq!(parse_reply(Some("OK HUNG")), Delivered);
     }
 
     // ---- SingleInstanceLockSlowEqualsTest ----
@@ -639,6 +750,37 @@ mod tests {
         assert!(lock.try_acquire());
         let fwd = SingleInstance::new(lock.port(), lock.token_file().to_path_buf());
         assert_eq!(fwd.forward(Some(OPEN_PAYLOAD)), DeliveredNoWindow);
+        lock.release();
+    }
+
+    #[test]
+    fn a_frozen_holder_replies_hung_with_its_pid_and_runs_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let rec = Arc::new(Recorder {
+            window: true,
+            ..Default::default()
+        });
+        let hung = Arc::new(AtomicBool::new(true));
+        let probe = {
+            let hung = hung.clone();
+            Arc::new(move || hung.load(Ordering::SeqCst)) as UnresponsiveProbe
+        };
+        let lock = SingleInstance::new(0, dir.path().join("t.token"))
+            .with_host(rec.clone())
+            .with_unresponsive_probe(probe);
+        assert!(lock.try_acquire());
+        let fwd = SingleInstance::new(lock.port(), lock.token_file().to_path_buf());
+        assert_eq!(
+            fwd.forward(Some("mmcl://play?name=Pack")),
+            HolderNotResponding(Some(std::process::id()))
+        );
+        std::thread::sleep(Duration::from_millis(100));
+        assert!(rec.links.lock().is_empty());
+        assert!(!rec.focused.load(Ordering::SeqCst));
+
+        // Once it answers again, requests go through as before.
+        hung.store(false, Ordering::SeqCst);
+        assert_eq!(fwd.forward(Some("mmcl://open")), Delivered);
         lock.release();
     }
 

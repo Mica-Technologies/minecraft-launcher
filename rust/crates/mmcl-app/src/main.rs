@@ -11,7 +11,8 @@
 //! 3. `--msa-signin` (the web-view sign-in helper) and `--diag-manifest`.
 //! 4. Platform hardening, the TUI flag, the console attach for terminal modes, the console
 //!    logger.
-//! 5. The single-instance lock; a second launch hands its deep link to the first and exits.
+//! 5. The single-instance lock; a second launch hands its deep link to the first and exits,
+//!    unless the first has frozen and the user chose to end it: then it starts in its place.
 //! 6. The session: argument grammar, game mode, the engine, the locale, the session log file,
 //!    then the GUI, the terminal UI or the headless server.
 
@@ -32,6 +33,7 @@ mod signals;
 mod startup_guard;
 mod steam_play;
 mod ui_sink;
+mod watchdog;
 
 #[cfg(test)]
 mod smoke_test;
@@ -101,9 +103,13 @@ fn run() -> i32 {
     // turned it away whenever the GUI was open (it was handed over as a plain "open" and the
     // server never started), and it would also stop two servers in different folders.
     let explicit_server = cl.session.mode_action == ModeAction::Server;
+    // A second launch that ended a frozen copy holds the lock now and starts in its place.
     if !explicit_server && !mmcl_platform::single_instance::try_acquire() {
         let headless = mmcl_core::mode::is_headless(&|k| std::env::var(k).ok());
-        return second_launch::run(&cl.raw, cl.tui, headless || !cl.likely_client());
+        match second_launch::run(&cl.raw, cl.tui, headless || !cl.likely_client()) {
+            second_launch::Outcome::Exit(code) => return code,
+            second_launch::Outcome::TakeOver => {}
+        }
     }
 
     // 6. The session.
@@ -250,6 +256,10 @@ mod tests {
             "tui.alreadyRunning",
             "startup.alreadyRunning.noWindow",
             "startup.alreadyRunning.unreachable",
+            "startup.alreadyRunning.notResponding",
+            "startup.alreadyRunning.endAndStart",
+            "startup.alreadyRunning.cancel",
+            "startup.alreadyRunning.couldNotEnd",
             "startup.portUnavailable",
             "log.update.installedOnExit",
             "log.update.installFailed",

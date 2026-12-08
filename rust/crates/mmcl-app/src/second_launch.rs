@@ -4,11 +4,26 @@
 //!
 //! When the lock is held by another launcher, this process forwards its deep link (or
 //! `mmcl://open`) to it and exits. A TUI start never forwards: it prints `tui.alreadyRunning`.
+//!
+//! When the holder's windows have frozen it answers `OK HUNG <pid>` (utilities-platform §6.17):
+//! this launch asks whether to end it, ends that process by its id, takes the lock and carries
+//! on starting in its place ([`Outcome::TakeOver`]). Every path that exits writes its own
+//! `startup.log` line; a takeover returns to `main`, so the startup guard covers the rest of
+//! its start exactly as it covers a first start.
 
 use mmcl_core::args::first_launcher_uri;
-use mmcl_platform::single_instance::{ForwardResult, OPEN_PAYLOAD};
+use mmcl_platform::single_instance::{ForwardResult, OPEN_PAYLOAD, SingleInstance};
 
 use crate::startup_guard::{self, DialogLevel};
+
+/// How a second launch ends.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Outcome {
+    /// Exit the process with this code.
+    Exit(i32),
+    /// The frozen launcher was ended and this process now holds the lock: start as usual.
+    TakeOver,
+}
 
 /// What a second launch does, decided before any I/O.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -37,32 +52,93 @@ pub fn failure_message(result: ForwardResult, port: u16, bind_error: &str) -> St
             mmcl_i18n::t!("startup.alreadyRunning.noWindow").into_owned()
         }
         ForwardResult::Rejected => mmcl_i18n::t!("startup.alreadyRunning.unreachable").into_owned(),
+        ForwardResult::HolderNotResponding(_) => {
+            mmcl_i18n::t!("startup.alreadyRunning.couldNotEnd").into_owned()
+        }
         _ => mmcl_i18n::tf!("startup.portUnavailable", port.to_string(), bind_error),
     }
 }
 
-/// Runs the hand-off and returns the process exit code.
-pub fn run(args: &[String], tui: bool, headless: bool) -> i32 {
-    let lock = mmcl_platform::single_instance::SingleInstance::global();
+/// The frozen holder's id, when this launch may offer to end it: a dialog can be shown (not
+/// `--cli`, not headless) and the reply named a process other than this one.
+pub fn offer_to_end(result: ForwardResult, no_dialog: bool) -> Option<u32> {
+    match result {
+        ForwardResult::HolderNotResponding(Some(pid))
+            if !no_dialog && crate::watchdog::may_end(pid) =>
+        {
+            Some(pid)
+        }
+        _ => None,
+    }
+}
+
+/// Runs the hand-off: exit with a code, or (a frozen launcher was ended) carry on starting.
+pub fn run(args: &[String], tui: bool, headless: bool) -> Outcome {
+    let lock = SingleInstance::global();
     match plan(args, tui) {
         Plan::TuiAlreadyRunning => {
             startup_guard::record("Second launch in TUI mode; another launcher is running");
             println!("{}", mmcl_i18n::t!("tui.alreadyRunning"));
-            0
+            Outcome::Exit(0)
         }
         Plan::Forward(payload) => {
             let result = lock.forward(Some(&payload));
             startup_guard::record(&format!("Second launch hand-off: {result:?}"));
             if result.delivered() {
-                return 0;
+                return Outcome::Exit(0);
+            }
+            let no_dialog = tui || headless;
+            let title = mmcl_core::AppIdentity::current().display_name;
+            // The running copy's windows are frozen: it can never come forward, and before this
+            // reply existed every later launch exited silently into it. Offer to end it.
+            if let Some(pid) = offer_to_end(result, no_dialog)
+                && let Some(outcome) = end_frozen_launcher(lock, pid, title)
+            {
+                return outcome;
             }
             let bind_error = lock.last_acquire_failure().unwrap_or_default();
             let body = failure_message(result, lock.port(), &bind_error);
-            let title = mmcl_core::AppIdentity::current().display_name;
-            startup_guard::show_native_dialog(DialogLevel::Warning, title, &body, tui || headless);
-            1
+            startup_guard::show_native_dialog(DialogLevel::Warning, title, &body, no_dialog);
+            Outcome::Exit(1)
         }
     }
+}
+
+/// Asks whether to end the frozen launcher `pid` and does it. `None` when it could not be
+/// ended or no question could be shown (the caller then says how to end it by hand);
+/// `Some(Exit(1))` when the user chose not to.
+fn end_frozen_launcher(lock: &SingleInstance, pid: u32, title: &str) -> Option<Outcome> {
+    let answer = startup_guard::confirm_native_dialog(
+        title,
+        &mmcl_i18n::t!("startup.alreadyRunning.notResponding"),
+        &mmcl_i18n::t!("startup.alreadyRunning.endAndStart"),
+        &mmcl_i18n::t!("startup.alreadyRunning.cancel"),
+        false,
+    );
+    match answer {
+        Some(true) => {}
+        Some(false) => {
+            startup_guard::record(&format!(
+                "Left the frozen launcher (pid {pid}) running; this launch exits"
+            ));
+            return Some(Outcome::Exit(1));
+        }
+        None => {
+            // No way to ask: end nothing, and say how to end it by hand.
+            startup_guard::record(&format!(
+                "Could not ask whether to end the frozen launcher (pid {pid})"
+            ));
+            return None;
+        }
+    }
+    if crate::watchdog::end_process_and_take_lock(pid, || lock.try_acquire()) {
+        startup_guard::record(&format!(
+            "Ended the frozen launcher (pid {pid}); starting in its place"
+        ));
+        return Some(Outcome::TakeOver);
+    }
+    startup_guard::record(&format!("Could not end the frozen launcher (pid {pid})"));
+    None
 }
 
 #[cfg(test)]
@@ -97,6 +173,35 @@ mod tests {
             plan(&argv(&["--tui", "mmcl://open"]), true),
             Plan::Forward("mmcl://open".into())
         );
+    }
+
+    #[test]
+    fn only_a_frozen_holder_with_a_pid_and_a_dialog_is_offered_to_end() {
+        let hung = ForwardResult::HolderNotResponding(Some(4242));
+        assert_eq!(offer_to_end(hung, false), Some(4242));
+        assert_eq!(offer_to_end(hung, true), None, "--cli or headless");
+        assert_eq!(
+            offer_to_end(ForwardResult::HolderNotResponding(None), false),
+            None
+        );
+        let me = ForwardResult::HolderNotResponding(Some(std::process::id()));
+        assert_eq!(offer_to_end(me, false), None, "never this process");
+        assert_eq!(offer_to_end(ForwardResult::DeliveredNoWindow, false), None);
+    }
+
+    #[test]
+    fn a_frozen_holder_that_was_not_ended_is_explained() {
+        // Never a silent exit (issue #92): without a dialog, a pid, or after a failed end.
+        let msg = failure_message(ForwardResult::HolderNotResponding(None), 47831, "x");
+        assert_eq!(msg, mmcl_i18n::t!("startup.alreadyRunning.couldNotEnd"));
+        for k in [
+            "startup.alreadyRunning.notResponding",
+            "startup.alreadyRunning.endAndStart",
+            "startup.alreadyRunning.cancel",
+            "startup.alreadyRunning.couldNotEnd",
+        ] {
+            assert!(mmcl_i18n::contains(k), "{k}");
+        }
     }
 
     #[test]

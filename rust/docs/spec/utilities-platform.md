@@ -909,6 +909,7 @@ are no stale lock files.
   if the payload is an `mmcl://` URI log `log.singleInstance.dispatchDeepLink` and call
   `deeplink::handle(payload)`; otherwise log `log.singleInstance.unrecognizedPayload`. Reply
   write errors are ignored: an older sender hangs up early, and its request must still run.
+  While the UI is frozen the reply is `OK HUNG <pid>` instead, and nothing runs (§6.17).
 - **`forward_to_running_instance(payload) -> ForwardResult`**:
   - no payload gives `Unreachable`; no or blank token file gives `NoToken`;
   - replace `\n` and `\r` in the payload with spaces;
@@ -1675,14 +1676,128 @@ It (1) feeds `handheld::detect_with_hardware`, so a Deck counts as a handheld (d
 sign-in first) even when Steam did not start the launcher, reconciling Java's `SteamDeck` with
 the Rust env-based detection; (2) sets the 4 GB max RAM default (core-config-i18n §7.6).
 
-**Not ported here:** `GamescopeWindows` (fill the screen under gamescope), `DragScroll` (touch
-drag scrolling) and `ExitWatchdog` (halt a hanging quit) belong to the same Java release but are
-separate features.
+**Elsewhere:** `GamescopeWindows` (fill the screen under gamescope) and `DragScroll` (touch
+drag scrolling) belong to the same Java release and are ported in gui-shell §2.10. `ExitWatchdog`
+(halt a hanging quit) is §6.17.
 
 **Tests ported:** `BinaryVdfTest`, `SteamShortcutsTest`, `SteamLocatorTest`, `SteamLibraryTest`,
 `SteamDeckTest`, `SteamProcessGamescopeTest`, `SteamPlaySessionTest`, `RuntimeConfigDefaultsTest`,
 `LauncherArgsTest`'s `--steam` cases; plus Rust-only tests for the owner rule, non-UTF-8
 round trip and the first-run default. None touches a real Steam folder.
+
+### 6.17 UI-hang watchdog, frozen-copy takeover and exit watchdog (`FxWatchdog`, `ExitWatchdog`)
+
+Java c6423922, f6922644, e9d00a4f. A frozen window left no trace in any log, and every later
+start handed its request to the frozen copy (whose IPC thread still answered `OK WINDOW`) and
+exited without a word. On a Steam Deck there is no terminal to take a thread dump either. Code:
+`mmcl-app/src/watchdog.rs` (watchdogs, reports, ending a process), `single_instance.rs` (the
+`HUNG` reply), `second_launch.rs` (the takeover), `startup_guard.rs` (the yes/no dialog).
+
+**UI watchdog** (`watchdog::start_ui`, thread `ui-watchdog`). Started by `gui::run` once the
+GPUI app is up; idempotent. Every `PING_MS = 1000` ms it looks at the outstanding ping:
+
+- answered (or none yet): `missed = 0`, post a new ping. The ping goes over the app's own
+  unbounded channel to a task spawned on the GPUI foreground executor (`cx.spawn`), which clears
+  the pending flag. A failed send means the app is gone: `missed = 0`, the thread ends.
+- still pending: `missed += 1`.
+- **Counted in ticks, never measured with a clock** (f6922644): a computer waking from sleep has
+  a clock that moved while nothing ran, which read as a stall: a false report, and a second
+  launch offering to end a launcher that was fine.
+- `stalled_for(missed, threshold_ms) = missed * PING_MS >= threshold_ms`.
+  `UNRESPONSIVE_MS = 5000` (the hand-off says `HUNG`), `STALL_MS = 10000` (write a report).
+- One report per stall (a stall that clears and comes back gets another), at most
+  `MAX_REPORTS = 5` per process so a launcher stuck for hours does not fill the disk.
+- `pause_ui()` returns a guard; while one is alive the watchdog counts nothing. Taken by
+  `startup_guard::show_native_dialog`, which blocks its thread (sometimes the GPUI thread) on
+  purpose.
+- `stop_ui()` before the GUI tears down (`gui::shutdown_and`) and after the run loop returns:
+  a dead drain must never read as a hang and get a healthy launcher killed.
+
+**Hang report** (`logs/ui-hang-<yyyyMMdd-HHmmss>.log` in the client folder, English, like
+`startup.log`). Rust cannot walk other threads' stacks portably, so the report records what is
+known, written in this order (each step never fails the next):
+
+1. The text file: the heading `UI thread unanswered for <ms> ms` (ticks x `PING_MS`), build,
+   OS, architecture and pid, the GUI's state read without the UI thread (window open, the
+   screen showing), the live child processes (pid and name), and on Linux every
+   thread's name and scheduler state from `/proc/self/task/*/{comm,stat}`. No stacks elsewhere.
+2. A `startup.log` line: `The UI thread has not answered for <ms> ms; report in <file>` (or
+   `..., and the report could not be written: <error>`).
+3. **Windows only:** a minidump of this process next to the log (`<same stem>.dmp`,
+   `MiniDumpWriteDump` from `dbghelp.dll` with `MiniDumpWithThreadInfo`), which has every
+   thread's stack for WinDbg or Visual Studio. Written last: an in-process dump suspends the
+   other threads and can deadlock on a heap lock one of them holds. A note line in
+   `startup.log` names it or gives the error.
+
+**`HUNG` hand-off reply** (§6.2 addition, byte-compatible with Java). The holder, after the
+token and a non-blank payload, asks the unresponsive probe; when it says yes it replies
+`OK HUNG <pid>\n` (this process's id) and returns: no focus, no deep-link dispatch. The probe
+is `single_instance::set_unresponsive_probe(fn() -> bool)` (the app installs
+`watchdog::is_unresponsive`, which reads atomics only, so it answers even if the watchdog
+thread itself is stuck); a lock built with `SingleInstance::with_unresponsive_probe` uses its
+own (tests). The sender: `parse_reply` maps three words `OK HUNG <x>` to
+`ForwardResult::HolderNotResponding(parse_hung_pid(reply))`, where `parse_hung_pid` gives the
+id only for a well-formed reply with a positive integer that fits in `u32`. Launchers from
+before this word read the three-word reply as `Unconfirmed` and exit as they always did.
+`HolderNotResponding` is not `delivered()`.
+
+**Takeover** (`second_launch::run` returns `Outcome::Exit(code)` or `Outcome::TakeOver`):
+
+- `HolderNotResponding` with a dialog possible (not `--cli`, not headless) and a pid: ask
+  `startup.alreadyRunning.notResponding` with buttons `startup.alreadyRunning.endAndStart` /
+  `startup.alreadyRunning.cancel` (`startup_guard::confirm_native_dialog`, always on top).
+  Cancel: record it, exit 1. No dialog backend could ask: record it and fall through to
+  `couldNotEnd` below (never a silent exit). Confirm:
+  `watchdog::end_process_and_take_lock(pid, || lock.try_acquire())`:
+  - refuses pid 0 and this process's own id;
+  - ends that process **by that id only**, forced at once (`TerminateProcess` / `SIGKILL`; a
+    frozen launcher cannot run its shutdown). The id came from the holder over the
+    token-checked hand-off, so it is a launcher of this user's;
+  - waits up to 5 s for it to go, then tries `try_acquire` 20 times 250 ms apart (the port
+    can take a moment to free);
+  - success: record `Ended the frozen launcher (pid N); starting in its place` and return
+    `TakeOver`: `main` carries on into the session holding the lock. Failure: record it, show
+    `startup.alreadyRunning.couldNotEnd`, exit 1.
+- `HolderNotResponding` without a dialog, or without a usable pid: print / show
+  `startup.alreadyRunning.couldNotEnd` and exit 1 (Java falls through to the port message there,
+  or exits silently when the pid is malformed; issue #92 forbids the silent exit).
+- **Outcome reporting** (f6922644): Java's starter handshake was told the outcome up front, so a
+  launch that ended a frozen copy and then crashed went unreported; it now reports only on the
+  paths that exit. Rust has no separate starter (packaging-ci §3.7): the in-process guard (panic
+  hook, `startup.log`, AppImage rollback) is installed before step 5 of `main` and stays in
+  place, and every exit path of the hand-off writes its own `startup.log` line. A takeover
+  returns to `main` instead of exiting, so it stays covered by the same guard as a first start.
+
+**Yes/no dialog** (`startup_guard::confirm_native_dialog`): Windows: `TaskDialogIndirect` with
+the two labelled buttons, resolved at run time from `comctl32.dll` (only Common Controls v6 has
+it; an exe without that manifest, such as a test binary, would not load with a static import),
+topmost; falls back to `MessageBoxW` with `MB_YESNO | MB_TOPMOST` (OS-labelled Yes/No).
+macOS: `osascript` `display alert ... buttons {cancel, confirm}`, confirmed when it prints
+`button returned:<confirm>`. Linux: `zenity --question --ok-label --cancel-label`, then
+`kdialog --yesno --yes-label --no-label` (exit 0 = yes, 1 = no, anything else = no answer).
+Returns `Option<bool>`: `None` when headless or no backend could show it (end nothing).
+
+**Exit watchdog** (`watchdog::arm_exit(status)`, thread `exit-watchdog`). Armed by a plain GUI
+quit (`gui::shutdown_and` without a relaunch; first call wins), at once, or with a launcher
+update staged only after the back-end cleanup (which installs it) returned: an install is never
+halted half-way. Not on a relaunch: the AppImage supervisor waits up to 30 s and a failed
+relaunch shows a blocking dialog. Not on the signal path (Java's shutdown hooks are not
+watched either). Inert in unit tests. If the process is
+still alive `EXIT_DEADLINE = 20 s` later (a cleanup step or a destructor hung: a windowless
+process, which in Steam's Game Mode is a black screen until the player aborts the "game"), it
+writes `logs/exit-hang-<time>.log` (heading `Launcher still running 20000 ms after it was asked
+to quit`, plus the report body above, **with every live child process**, which is what usually
+keeps a quit from ending), a `startup.log` line naming the file and the child processes (no
+minidump here: an in-process dump can deadlock, and the halt must happen), then **halts**: `TerminateProcess(GetCurrentProcess(), status)` on Windows,
+`libc::_exit(status)` on Unix. Never `std::process::exit`: it runs the exit handlers that hang.
+
+**Tests** (`FxWatchdogTest`, `SingleInstanceLockReplyTest` additions, plus Rust-only): tick
+thresholds (4 vs 5 unanswered ticks for `UNRESPONSIVE_MS`, 9 vs 10 for `STALL_MS`), the hand-off
+threshold below the report threshold, not started is never unresponsive, one report per stall,
+the cap, a reset on answer, pause; the report text (heading, pid, child list); `OK HUNG 4242`
+parses with its pid, malformed ones (`OK HUNG`, `abc`, `-5`, `OK WINDOW`, none) give none; a
+loopback holder whose probe says hung replies `OK HUNG <its pid>` and dispatches nothing; the
+takeover refuses pid 0 and its own pid.
 
 ---
 

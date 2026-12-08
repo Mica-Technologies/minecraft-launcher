@@ -125,7 +125,10 @@ pub fn run(engine: Engine, args: LauncherArgs, initial_error: Option<String>) ->
         setup_os(cx, &engine_in, &mcp);
         *shared_in.lock() = Some(mcp);
         start_session(cx, initial_error);
+        start_ui_watchdog(cx);
     });
+    // The pings die with the app: they must not read as a hang from here on.
+    crate::watchdog::stop_ui();
     // The run loop returned (Windows, Linux): make sure the back end is cleaned up. A restart
     // claimed the cleanup already, so reaching it here is a quit.
     lifecycle::install_staged_update_on_cleanup();
@@ -133,6 +136,38 @@ pub fn run(engine: Engine, args: LauncherArgs, initial_error: Option<String>) ->
     lifecycle::cleanup(Some(&engine), mcp.as_ref());
     mmcl_log::std(&t!("SEE_YOU_SOON_TEXT"));
     0
+}
+
+/// Starts the UI watchdog (utilities-platform §6.17): it pings the GPUI thread over a channel
+/// of its own, drained by a foreground task that lives as long as the app, so a frozen window
+/// leaves a report in the logs and a second launch can offer to end it. Once per process (an
+/// in-process restart keeps the app and the task).
+fn start_ui_watchdog(cx: &mut App) {
+    use futures::StreamExt as _;
+    let (ping, mut pings) = futures::channel::mpsc::unbounded::<()>();
+    cx.spawn(async move |_| {
+        while pings.next().await.is_some() {
+            crate::watchdog::answer_ping();
+        }
+    })
+    .detach();
+    let gui = mmcl_ui::gui_handle(cx);
+    crate::watchdog::start_ui(
+        move || ping.unbounded_send(()).is_ok(),
+        move || describe_gui(gui.as_ref()),
+    );
+}
+
+/// The GUI's state for a hang report, read without the UI thread.
+fn describe_gui(gui: Option<&GuiHandle>) -> String {
+    let Some(gui) = gui else {
+        return "no GUI controller".into();
+    };
+    format!(
+        "main window {}, screen {}",
+        if gui.is_started() { "open" } else { "not open" },
+        gui.current_screen().map_or("none", |s| s.as_str())
+    )
 }
 
 /// Everything inside GPUI: the UI crates, screens, key bindings, hooks, the dialogs, the menu
@@ -461,8 +496,19 @@ fn supervise_appimage_update() {
 /// Tears the GUI down, runs the back-end cleanup off the GPUI thread, then (optionally starts
 /// `relaunch` and) quits.
 fn shutdown_and(cx: &mut App, relaunch: Option<Relaunch>) {
+    // The windows and the ping drain go now: from here a quiet UI thread is not a hang.
+    crate::watchdog::stop_ui();
+    // A quit that hangs leaves a windowless process behind, which in the Steam Deck's Game Mode
+    // is a black screen until the player aborts the "game", so a plain quit arms the exit
+    // watchdog. Not on a relaunch: the AppImage supervisor waits longer than the deadline, and
+    // a failed relaunch shows a dialog. With an update staged, only once the cleanup (which
+    // installs it) is done: an install must never be halted half-way.
+    let arm_after_cleanup = relaunch.is_none();
     if relaunch.is_none() {
         lifecycle::install_staged_update_on_cleanup();
+        if mmcl_update::UpdateStager::standard().staged().is_none() {
+            crate::watchdog::arm_exit(0);
+        }
     }
     let st = state(cx);
     mmcl_log::clear_ui_sink();
@@ -478,6 +524,10 @@ fn shutdown_and(cx: &mut App, relaunch: Option<Relaunch>) {
         .name("Launcher-Close".into())
         .spawn(move || {
             lifecycle::cleanup(Some(&st.engine), Some(&st.mcp));
+            if arm_after_cleanup {
+                // Already armed unless an update was staged; only the first call counts.
+                crate::watchdog::arm_exit(0);
+            }
             if let Some(Relaunch::AppImageUpdate) = relaunch {
                 supervise_appimage_update();
             } else if let Some(Relaunch::Exe(exe)) = relaunch
