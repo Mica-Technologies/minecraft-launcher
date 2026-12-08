@@ -24,3 +24,5 @@ The launcher installs and is added to Steam from Desktop Mode. After that you ca
 7. **Back to Game Mode.** Double-click **Return to Gaming Mode** on the desktop. The launcher and any modpacks you added are in your library under **Non-Steam**.
 
 Adding to Steam only works from Desktop Mode, because Steam has to close while games are added.
+
+If the Java launcher is installed too, add a modpack to Steam from one launcher only. The Java launcher sees a modpack that the Rust launcher added as its own: adding or removing that modpack from the Java launcher changes or removes the Rust launcher's Steam entry.

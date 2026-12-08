@@ -1630,8 +1630,14 @@ installed executable has the same file name as Java's (`Mica Minecraft Launcher.
 full path is compared, not the file name. Consequences: the Rust launcher's own entry is titled
 with its display name (`Mica Minecraft Launcher (Rust)`), its pack entries run the Rust program
 and get their own app IDs and art, and a moved Rust install (for example a moved AppImage) no
-longer recognises its old entries (a new one is added beside the stale one). Java's own matcher
-can still see Rust pack entries with the same options; that is on the Java side.
+longer recognises its old entries (a new one is added beside the stale one).
+
+**Known preview limit (accepted).** Java's matcher does not compare `Exe`, so the Java
+launcher still treats a Rust pack entry with the same options as its own: adding that pack
+from Java rewrites the Rust entry to run the Java program, and removing it from Java deletes
+the Rust entry. The Java launcher is deliberately left unchanged for this; the limit lasts only
+while both builds are installed side by side, and goes away once the identities merge. The
+pre-release notes (`packaging/release-notes/install.md`) say so.
 
 **Accounts.** Every non-Flatpak installation's accounts, the most recent first (Steam's
 `MostRecent` mark, then the latest `Timestamp`). One account: used directly; several: a
