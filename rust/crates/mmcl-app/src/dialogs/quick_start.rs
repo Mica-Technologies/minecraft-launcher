@@ -37,6 +37,9 @@ pub const RAM_SLIDER_MIN_GB: u32 = 2;
 pub const RAM_SLIDER_MAX_GB: u32 = 64;
 /// The config default of `maxRam` (MB): a value still at it means "never chosen".
 pub const MAX_RAM_DEFAULT_MB: i64 = 2048;
+/// The Steam Deck's first-run `maxRam` (MB), as `mmcl_config::keys::default_max_ram_mb(true)`:
+/// its 16 GB is shared with the GPU, so the half-of-memory rule would starve graphics.
+pub const MAX_RAM_DEFAULT_STEAM_DECK_MB: i64 = 4096;
 /// The system RAM assumed when detection fails (GB).
 pub const FALLBACK_SYSTEM_GB: u64 = 8;
 /// Tick labels every this many GB, starting at the slider minimum.
@@ -83,16 +86,25 @@ pub fn system_ram_gb(total_gb: Option<f64>) -> u64 {
     }
 }
 
-/// `max(2, min(16, system / 2))`.
-pub fn recommended_ram_gb(system_gb: u64) -> u32 {
+/// `max(2, min(16, system / 2))`; on a Steam Deck its own 4 GB default instead.
+pub fn recommended_ram_gb(system_gb: u64, steam_deck: bool) -> u32 {
+    if steam_deck {
+        return (MAX_RAM_DEFAULT_STEAM_DECK_MB / 1024) as u32;
+    }
     let half = (system_gb / 2).min(u64::from(RAM_RECOMMENDATION_MAX_GB)) as u32;
     half.max(RAM_SLIDER_MIN_GB)
 }
 
-/// The slider's start: the recommendation while `maxRam` is still the 2048 MB default, else the
-/// saved value clamped to the slider.
-pub fn initial_ram_gb(max_ram_mb: i64, recommended_gb: u32) -> u32 {
-    if max_ram_mb == MAX_RAM_DEFAULT_MB {
+/// The slider's start: the recommendation while `maxRam` is still this machine's first-run
+/// default (4096 MB on a Steam Deck, 2048 MB elsewhere), else the saved value clamped to the
+/// slider.
+pub fn initial_ram_gb(max_ram_mb: i64, recommended_gb: u32, steam_deck: bool) -> u32 {
+    let first_run = if steam_deck {
+        MAX_RAM_DEFAULT_STEAM_DECK_MB
+    } else {
+        MAX_RAM_DEFAULT_MB
+    };
+    if max_ram_mb == first_run {
         return recommended_gb;
     }
     let gb = (max_ram_mb / 1024).clamp(i64::from(RAM_SLIDER_MIN_GB), i64::from(RAM_SLIDER_MAX_GB));
@@ -130,6 +142,8 @@ pub struct WizardState {
     /// The selected theme id (config value).
     pub theme: String,
     pub system_gb: u64,
+    /// This is a Steam Deck (its own recommendation and wording).
+    pub steam_deck: bool,
     pub recommended_gb: u32,
     pub ram_gb: u32,
     /// The user moved the RAM slider (only then is `maxRam` written).
@@ -144,17 +158,19 @@ impl WizardState {
         theme: &str,
         max_ram_mb: i64,
         total_gb: Option<f64>,
+        steam_deck: bool,
         discord: bool,
         updates: bool,
     ) -> Self {
         let system_gb = system_ram_gb(total_gb);
-        let recommended_gb = recommended_ram_gb(system_gb);
+        let recommended_gb = recommended_ram_gb(system_gb, steam_deck);
         WizardState {
             step: 0,
             theme: theme.to_string(),
             system_gb,
+            steam_deck,
             recommended_gb,
-            ram_gb: initial_ram_gb(max_ram_mb, recommended_gb),
+            ram_gb: initial_ram_gb(max_ram_mb, recommended_gb, steam_deck),
             ram_touched: false,
             discord,
             updates,
@@ -443,12 +459,19 @@ impl QuickStartWizard {
             .child(subtitle(t!("quickStart.ram.subtitle").into_owned(), cx))
             .child(spacer(8.0))
             .child(body(
-                tf!(
-                    "quickStart.ram.recommendation",
-                    self.state.system_gb as i64,
-                    self.state.recommended_gb as i64,
-                    RAM_RECOMMENDATION_MAX_GB as i64
-                ),
+                if self.state.steam_deck {
+                    tf!(
+                        "quickStart.ram.recommendation.steamDeck",
+                        self.state.recommended_gb as i64
+                    )
+                } else {
+                    tf!(
+                        "quickStart.ram.recommendation",
+                        self.state.system_gb as i64,
+                        self.state.recommended_gb as i64,
+                        RAM_RECOMMENDATION_MAX_GB as i64
+                    )
+                },
                 cx,
             ))
             .child(spacer(8.0))
@@ -629,6 +652,7 @@ fn open_window(engine: Engine, total_gb: Option<f64>, owner: super::Owner, cx: &
         &s.theme,
         s.max_ram_mb,
         total_gb,
+        mmcl_core::handheld::is_steam_deck(),
         s.discord_rpc,
         s.launcher_update_check,
     );
@@ -672,12 +696,12 @@ mod tests {
 
     #[test]
     fn recommendation_is_half_capped_and_floored() {
-        assert_eq!(recommended_ram_gb(1), 2);
-        assert_eq!(recommended_ram_gb(4), 2);
-        assert_eq!(recommended_ram_gb(8), 4);
-        assert_eq!(recommended_ram_gb(15), 7);
-        assert_eq!(recommended_ram_gb(32), 16);
-        assert_eq!(recommended_ram_gb(128), 16);
+        assert_eq!(recommended_ram_gb(1, false), 2);
+        assert_eq!(recommended_ram_gb(4, false), 2);
+        assert_eq!(recommended_ram_gb(8, false), 4);
+        assert_eq!(recommended_ram_gb(15, false), 7);
+        assert_eq!(recommended_ram_gb(32, false), 16);
+        assert_eq!(recommended_ram_gb(128, false), 16);
     }
 
     #[test]
@@ -691,15 +715,26 @@ mod tests {
 
     #[test]
     fn initial_ram_uses_the_recommendation_only_for_the_default() {
-        assert_eq!(initial_ram_gb(2048, 8), 8);
-        assert_eq!(initial_ram_gb(6144, 8), 6);
-        assert_eq!(initial_ram_gb(1024, 8), RAM_SLIDER_MIN_GB);
-        assert_eq!(initial_ram_gb(200 * 1024, 8), RAM_SLIDER_MAX_GB);
+        assert_eq!(initial_ram_gb(2048, 8, false), 8);
+        assert_eq!(initial_ram_gb(6144, 8, false), 6);
+        assert_eq!(initial_ram_gb(1024, 8, false), RAM_SLIDER_MIN_GB);
+        assert_eq!(initial_ram_gb(200 * 1024, 8, false), RAM_SLIDER_MAX_GB);
+    }
+
+    #[test]
+    fn a_steam_deck_keeps_its_own_default() {
+        // 16 GB shared with the GPU: the Deck default, not half of system memory.
+        assert_eq!(recommended_ram_gb(16, true), 4);
+        // Its first-run 4096 MB counts as untouched; 2048 there was chosen by the player.
+        assert_eq!(initial_ram_gb(4096, 4, true), 4);
+        assert_eq!(initial_ram_gb(2048, 4, true), 2);
+        let s = WizardState::new("Dark", 4096, Some(16.0), true, true, true);
+        assert_eq!((s.recommended_gb, s.ram_gb), (4, 4));
     }
 
     #[test]
     fn navigation_walks_five_steps_and_finishes() {
-        let mut s = WizardState::new("Dark", 2048, Some(16.0), true, true);
+        let mut s = WizardState::new("Dark", 2048, Some(16.0), false, true, true);
         assert_eq!(s.step(), Step::Welcome);
         assert!(!s.can_go_back());
         assert!(!s.back());
@@ -718,7 +753,7 @@ mod tests {
 
     #[test]
     fn back_keeps_choices() {
-        let mut s = WizardState::new("Dark", 2048, Some(16.0), false, true);
+        let mut s = WizardState::new("Dark", 2048, Some(16.0), false, false, true);
         s.next();
         assert!(s.pick_theme("Creeper"));
         s.next();
@@ -733,7 +768,7 @@ mod tests {
 
     #[test]
     fn the_selected_theme_cannot_be_deselected() {
-        let mut s = WizardState::new("Native (Mica)", 2048, None, true, true);
+        let mut s = WizardState::new("Native (Mica)", 2048, None, false, true, true);
         assert!(!s.pick_theme("native (mica)"));
         assert!(s.is_theme("Native (Mica)"));
         assert!(s.pick_theme("Light"));
@@ -743,7 +778,7 @@ mod tests {
     /// Guards the Java bug: opening the wizard never writes RAM; moving the slider does.
     #[test]
     fn ram_is_saved_only_when_moved() {
-        let mut s = WizardState::new("Dark", 2048, Some(16.0), true, true);
+        let mut s = WizardState::new("Dark", 2048, Some(16.0), false, true, true);
         assert_eq!(s.ram_gb, 8);
         assert!(!s.ram_touched);
         assert_eq!(s.move_ram(8.2), Some(8 * 1024));
