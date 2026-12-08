@@ -200,11 +200,64 @@ impl Engine {
             Ok(r) => Ok(r.map(|r| UpdateInfo {
                 version: r.version,
                 url: r.url,
-                notes: None,
+                notes: r.notes,
             })),
             Err(_) if mmcl_net::is_offline() => Err(EngineError::Offline),
             Err(e) => Err(EngineError::Other(e.to_string())),
         }
+    }
+
+    /// [`Engine::launcher_update_plan`].
+    pub(super) async fn launcher_update_plan_impl(
+        &self,
+    ) -> EngineResult<Option<mmcl_update::updater::UpdatePlan>> {
+        let installed = self.build_info().version;
+        match mmcl_net::update::check_for_update(self.paths(), installed).await {
+            Ok(r) => Ok(r.map(mmcl_update::updater::plan_current)),
+            Err(_) if mmcl_net::is_offline() => Err(EngineError::Offline),
+            Err(e) => Err(EngineError::Other(e.to_string())),
+        }
+    }
+
+    /// [`Engine::stage_launcher_update`].
+    pub(super) async fn stage_launcher_update_impl(
+        &self,
+        plan: mmcl_update::updater::UpdatePlan,
+        tracker: std::sync::Arc<mmcl_net::DownloadTracker>,
+        cancel: CancelToken,
+    ) -> Result<mmcl_update::StagedUpdate, mmcl_update::UpdateError> {
+        let Some(asset) = plan.asset else {
+            return Err(mmcl_update::UpdateError::NotApplicable(
+                "update.error.wrongKind",
+                plan.kind.java_name().to_string(),
+            ));
+        };
+        mmcl_update::UpdateStager::standard()
+            .stage(
+                &mmcl_update::stager::NetDownloader,
+                &plan.release.version,
+                plan.kind,
+                &asset,
+                tracker,
+                cancel,
+            )
+            .await
+    }
+
+    /// [`Engine::install_launcher_update`]: the install itself is blocking file work, run off
+    /// the runtime's worker threads.
+    pub(super) async fn install_launcher_update_impl(
+        &self,
+        staged: mmcl_update::StagedUpdate,
+    ) -> Result<mmcl_update::AfterInstall, mmcl_update::UpdateError> {
+        let version = self.build_info().version.to_string();
+        tokio::task::spawn_blocking(move || mmcl_update::updater::install(&staged, true, &version))
+            .await
+            .unwrap_or_else(|e| {
+                Err(mmcl_update::UpdateError::Io(std::io::Error::other(
+                    e.to_string(),
+                )))
+            })
     }
 
     /// [`Engine::scan_folder`]: Nekodetector stage 1 + 2, then the supplemental scanner.

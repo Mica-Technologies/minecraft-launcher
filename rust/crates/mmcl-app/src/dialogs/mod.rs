@@ -11,6 +11,7 @@
 //! | [`account_prompt`] | `LauncherCore.resolveLaunchUser` | [`account_prompt::resolve_launch_account`], [`account_prompt::play`] |
 //! | [`consent`] | `FxConsentPrompt` | [`consent::GpuiConsentPresenter::prompt`] |
 //! | [`add_mod`] | `ModrinthAddModDialog` | [`add_mod::show_add_mod`] |
+//! | [`launcher_update`] | `MCLauncherUpdateDialog` | [`launcher_update::open`] |
 //!
 //! [`install`] connects them to the hooks `mmcl-ui`'s Home and Browse screens expose (quick
 //! start, detail modal, import confirm, Play).
@@ -29,6 +30,7 @@ pub mod add_mod;
 pub mod consent;
 pub mod detail;
 pub mod import_confirm;
+pub mod launcher_update;
 pub mod mod_conflict;
 pub mod quick_start;
 pub mod widgets;
@@ -346,6 +348,10 @@ pub fn install(cx: &mut App, engine: &Engine) {
     let e = engine.clone();
     hb::set_play_handler(cx, move |id, cx| {
         account_prompt::start_play(e.clone(), id, mmcl_engine::LaunchOptions::default(), cx);
+    });
+    let e = engine.clone();
+    hb::set_launcher_update_handler(cx, move |_version, page_url, cx| {
+        launcher_update::open(e.clone(), page_url, cx);
     });
 }
 

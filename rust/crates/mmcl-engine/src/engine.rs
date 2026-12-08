@@ -20,6 +20,7 @@ pub mod net_hooks;
 pub mod official_export;
 mod operations;
 mod optional_mods;
+pub mod steam;
 
 pub use net_hooks::OfflineHttp;
 
@@ -2254,6 +2255,34 @@ impl Engine {
     /// Checks GitHub for a newer launcher release.
     pub async fn check_launcher_update(&self) -> EngineResult<Option<UpdateInfo>> {
         self.check_launcher_update_impl().await
+    }
+
+    /// The newer launcher release, if any, with how it reaches this install: the release
+    /// file for this install kind and the route (in-app, software store, release page).
+    pub async fn launcher_update_plan(
+        &self,
+    ) -> EngineResult<Option<mmcl_update::updater::UpdatePlan>> {
+        self.launcher_update_plan_impl().await
+    }
+
+    /// Downloads and verifies the plan's release file into the updates folder
+    /// (`staged-update.properties`), reporting to `tracker`; `cancel` stops it.
+    pub async fn stage_launcher_update(
+        &self,
+        plan: mmcl_update::updater::UpdatePlan,
+        tracker: Arc<mmcl_net::DownloadTracker>,
+        cancel: mmcl_net::CancelToken,
+    ) -> Result<mmcl_update::StagedUpdate, mmcl_update::UpdateError> {
+        self.stage_launcher_update_impl(plan, tracker, cancel).await
+    }
+
+    /// Installs a staged launcher update (the update dialog's Restart); the caller then
+    /// relaunches or quits as the result says. Refuse it while games run.
+    pub async fn install_launcher_update(
+        &self,
+        staged: mmcl_update::StagedUpdate,
+    ) -> Result<mmcl_update::AfterInstall, mmcl_update::UpdateError> {
+        self.install_launcher_update_impl(staged).await
     }
 
     /// Scans a folder for malware (Settings → Security), reporting [`EngineEvent::Progress`]

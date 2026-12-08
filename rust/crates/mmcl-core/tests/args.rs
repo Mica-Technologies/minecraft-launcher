@@ -292,6 +292,48 @@ fn rust_only_flags_do_not_break_the_positional_grammar() {
 #[test]
 fn usage_names_the_binary() {
     let usage = args::usage_synopsis("mica");
-    assert!(usage.starts_with("mica [ -s [modpack_name] | -c [modpack_name] | modpack_name ]"));
+    assert!(usage.starts_with(
+        "mica [ -s [modpack_name] | -c [modpack_name] | --steam [modpack_name] | modpack_name ]"
+    ));
     assert!(usage.contains("--gamepad"));
+}
+
+// `LauncherArgsTest`: the `--steam` form.
+#[test]
+fn steam_alone_opens_the_launcher_in_client_mode() {
+    let a = parse(&["--steam"], NO_TUI);
+    assert_eq!(a.mode_action, ModeAction::Client);
+    assert_eq!(a.modpack_selection, "");
+    assert!(a.steam);
+    assert!(!a.invalid);
+    assert!(parse(&["--STEAM"], NO_TUI).steam);
+}
+
+#[test]
+fn steam_with_a_pack_names_the_pack() {
+    let a = parse(&["--steam", "Skyward Isles"], NO_TUI);
+    assert_eq!(a.mode_action, ModeAction::Client);
+    assert_eq!(a.modpack_selection, "Skyward Isles");
+    assert!(a.steam);
+}
+
+#[test]
+fn steam_with_more_than_one_pack_is_invalid() {
+    let a = parse(&["--steam", "a", "b"], NO_TUI);
+    assert!(a.invalid);
+    assert!(!a.steam);
+}
+
+#[test]
+fn other_forms_are_not_steam_launches() {
+    assert!(!parse(&["-c", "pack"], NO_TUI).steam);
+    assert!(!parse(&[], NO_TUI).steam);
+    assert!(
+        !parse(&["--steam", "mmcl://open"], NO_TUI).steam,
+        "a deep link wins"
+    );
+    assert!(!parse(&["--steam", "pack"], NO_TUI).for_restart().steam);
+    let cl = CommandLine::parse(&v(&["--steam", "Pack", "--gamepad"]));
+    assert!(cl.session.steam);
+    assert_eq!(cl.session.modpack_selection, "Pack");
 }

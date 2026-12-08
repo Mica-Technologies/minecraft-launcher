@@ -1,0 +1,22 @@
+[package]
+name = "mmcl-steam"
+description = "Steam library integration: binary VDF, shortcuts.vdf entries, Steam locator, library artwork, Steam process control"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+
+[dependencies]
+mmcl-core.workspace = true
+mmcl-i18n.workspace = true
+thiserror.workspace = true
+dirs.workspace = true
+# Steam's shortcut app IDs are CRC-32 (already in the lock file through flate2 / zip).
+crc32fast = "1"
+# Library artwork from the pack's images.
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "bmp", "webp"] }
+# Whether a Steam client is running.
+sysinfo = { version = "0.31", default-features = false, features = ["system"] }
+
+[dev-dependencies]
+tempfile.workspace = true

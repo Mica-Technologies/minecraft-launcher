@@ -157,10 +157,13 @@ impl Config {
         self.store.set_value(MIN_RAM_KEY, Value::from(mb));
     }
 
-    /// `maxRAM` in MB (`-Xmx`).
+    /// `maxRAM` in MB (`-Xmx`). Unset, it starts at [`default_max_ram_mb`] (4 GB on a Steam
+    /// Deck, else 2 GB).
     pub fn max_ram_mb(&self) -> i64 {
-        self.store
-            .get_or_init_i64(MAX_RAM_KEY, MAX_RAM_MEGABYTES_DEFAULT)
+        self.store.get_or_init_i64(
+            MAX_RAM_KEY,
+            default_max_ram_mb(mmcl_core::handheld::is_steam_deck()),
+        )
     }
 
     /// `maxRAM / 1024.0`.

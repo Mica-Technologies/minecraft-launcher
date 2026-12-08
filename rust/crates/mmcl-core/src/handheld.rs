@@ -119,9 +119,82 @@ pub fn detect(env: &dyn Fn(&str) -> Option<String>) -> Option<HandheldKind> {
     None
 }
 
-/// [`detect`] over this process's environment.
+/// [`detect`], falling back to the hardware: a Steam Deck ([`is_steam_deck`]) counts as one even
+/// when Steam did not start the launcher (Desktop Mode), as Java's `SteamDeck.isSteamDeck()`
+/// makes the sign-in start with a code there. Pure over `env` and `steam_deck`.
+pub fn detect_with_hardware(
+    env: &dyn Fn(&str) -> Option<String>,
+    steam_deck: bool,
+) -> Option<HandheldKind> {
+    detect(env).or(steam_deck.then_some(HandheldKind::SteamDeck))
+}
+
+/// [`detect_with_hardware`] over this process's environment and this computer.
 pub fn detect_from_process_env() -> Option<HandheldKind> {
-    detect(&|name| std::env::var_os(name).map(|v| v.to_string_lossy().into_owned()))
+    detect_with_hardware(&process_env, is_steam_deck())
+}
+
+/// Reads one variable of this process's environment (lossy), the `env` the pure functions take.
+pub fn process_env(name: &str) -> Option<String> {
+    std::env::var_os(name).map(|v| v.to_string_lossy().into_owned())
+}
+
+// ---------------------------------------------------------------------------------------------
+// Steam Deck hardware and Steam's Game Mode (Java `SteamDeck`, `SteamProcess.inGameMode` /
+// `underGamescope`)
+
+/// Whether DMI vendor and product name are a Steam Deck's: vendor `Valve`, product `Jupiter`
+/// (LCD model) or `Galileo` (OLED model), ignoring case and surrounding whitespace (sysfs values
+/// end in a newline). Pure (Java `SteamDeck.matches`).
+pub fn steam_deck_dmi_matches(vendor: Option<&str>, product: Option<&str>) -> bool {
+    let (Some(vendor), Some(product)) = (vendor, product) else {
+        return false;
+    };
+    if !vendor.trim().eq_ignore_ascii_case("Valve") {
+        return false;
+    }
+    let name = product.trim();
+    name.eq_ignore_ascii_case("Jupiter") || name.eq_ignore_ascii_case("Galileo")
+}
+
+/// Whether this computer is a Steam Deck, from the firmware's DMI fields
+/// (`/sys/devices/virtual/dmi/id/{sys_vendor,product_name}`). Read once; `false` off Linux and
+/// whenever the files can't be read.
+pub fn is_steam_deck() -> bool {
+    static CACHED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *CACHED.get_or_init(read_steam_deck)
+}
+
+#[cfg(target_os = "linux")]
+fn read_steam_deck() -> bool {
+    let read = |field: &str| {
+        std::fs::read_to_string(std::path::Path::new("/sys/devices/virtual/dmi/id").join(field))
+            .ok()
+    };
+    steam_deck_dmi_matches(
+        read("sys_vendor").as_deref(),
+        read("product_name").as_deref(),
+    )
+}
+
+#[cfg(not(target_os = "linux"))]
+fn read_steam_deck() -> bool {
+    false
+}
+
+/// Whether this is the Steam Deck's Game Mode (`XDG_CURRENT_DESKTOP=gamescope`), where Steam is
+/// the whole interface and can't be closed, and gamescope shows only the most recently mapped
+/// window. Pure over `env` (Java `SteamProcess.inGameMode`).
+pub fn in_steam_game_mode(env: &dyn Fn(&str) -> Option<String>) -> bool {
+    env("XDG_CURRENT_DESKTOP").is_some_and(|d| d.eq_ignore_ascii_case("gamescope"))
+}
+
+/// Whether the launcher's windows are shown by gamescope: Game Mode, or a gamescope session
+/// started some other way (`GAMESCOPE_WAYLAND_DISPLAY` set and not blank). Pure over `env`
+/// (Java `SteamProcess.underGamescope`).
+pub fn under_gamescope(env: &dyn Fn(&str) -> Option<String>) -> bool {
+    in_steam_game_mode(env)
+        || env("GAMESCOPE_WAYLAND_DISPLAY").is_some_and(|v| !v.trim().is_empty())
 }
 
 /// The `--gamepad` / `--no-gamepad` switch of this process: 0 unset, 1 on, 2 off.
@@ -205,6 +278,86 @@ mod tests {
             detect(&env_of(&[("SteamDeck", "true")])),
             Some(HandheldKind::SteamDeck)
         );
+    }
+
+    // Java `SteamDeckTest`.
+    #[test]
+    fn both_deck_models_are_recognised() {
+        assert!(steam_deck_dmi_matches(Some("Valve\n"), Some("Jupiter\n")));
+        assert!(steam_deck_dmi_matches(Some("Valve"), Some("Galileo")));
+    }
+
+    #[test]
+    fn other_machines_are_not_decks() {
+        assert!(!steam_deck_dmi_matches(
+            Some("Valve"),
+            Some("Some Future Device")
+        ));
+        assert!(!steam_deck_dmi_matches(
+            Some("Other Vendor"),
+            Some("Jupiter")
+        ));
+        assert!(!steam_deck_dmi_matches(None, Some("Jupiter")));
+        assert!(!steam_deck_dmi_matches(Some("Valve"), None));
+    }
+
+    #[test]
+    fn deck_detection_never_fails_off_a_deck() {
+        // The test machines are not Decks; missing sysfs files must just say so.
+        if !cfg!(target_os = "linux") {
+            assert!(!is_steam_deck());
+        }
+    }
+
+    #[test]
+    fn a_deck_counts_as_a_handheld_without_steams_variables() {
+        assert_eq!(
+            detect_with_hardware(&env_of(&[]), true),
+            Some(HandheldKind::SteamDeck)
+        );
+        assert_eq!(detect_with_hardware(&env_of(&[]), false), None);
+        assert_eq!(
+            detect_with_hardware(&env_of(&[("SteamGamepadUI", "1")]), true),
+            Some(HandheldKind::SteamGamepadUi)
+        );
+    }
+
+    // Java `SteamLibraryTest.gameModeAlwaysCountsAsRunning` and `SteamProcessGamescopeTest`.
+    #[test]
+    fn game_mode_is_gamescope_as_the_desktop() {
+        assert!(in_steam_game_mode(&env_of(&[(
+            "XDG_CURRENT_DESKTOP",
+            "gamescope"
+        )])));
+        assert!(!in_steam_game_mode(&env_of(&[(
+            "XDG_CURRENT_DESKTOP",
+            "KDE"
+        )])));
+        assert!(!in_steam_game_mode(&env_of(&[])));
+        assert!(under_gamescope(&env_of(&[(
+            "XDG_CURRENT_DESKTOP",
+            "gamescope"
+        )])));
+    }
+
+    #[test]
+    fn a_gamescope_display_is_gamescope_even_outside_game_mode() {
+        let env = env_of(&[
+            ("XDG_CURRENT_DESKTOP", "KDE"),
+            ("GAMESCOPE_WAYLAND_DISPLAY", "gamescope-0"),
+        ]);
+        assert!(under_gamescope(&env));
+        assert!(!in_steam_game_mode(&env), "Steam can still be closed there");
+    }
+
+    #[test]
+    fn a_desktop_is_not_gamescope() {
+        assert!(!under_gamescope(&env_of(&[("XDG_CURRENT_DESKTOP", "KDE")])));
+        assert!(!under_gamescope(&env_of(&[(
+            "GAMESCOPE_WAYLAND_DISPLAY",
+            " "
+        )])));
+        assert!(!under_gamescope(&env_of(&[])));
     }
 
     #[test]

@@ -2082,6 +2082,15 @@ impl SettingsScreen {
             "settings.curseforge.keyNotConfigured"
         };
         let third_party = vec![
+            // Add the launcher itself to the Steam library (`SteamEntryFlow.addLauncher`).
+            stacked_row(
+                Button::new("settings-add-launcher-to-steam")
+                    .label(label("settings.steam.addLauncher"))
+                    .outline()
+                    .on_click(|_: &ClickEvent, _, cx| crate::steam::add_launcher(cx)),
+                some_label("settings.steam.hint"),
+                cx,
+            ),
             hint(label("settings.fxml.curseforgeCoreApi"), cx).into_any_element(),
             div()
                 .flex()

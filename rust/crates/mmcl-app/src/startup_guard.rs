@@ -21,9 +21,31 @@ pub enum DialogLevel {
 /// `Start ...` line to `startup.log`.
 pub fn install(argc: usize, record_launch: bool) {
     mmcl_log::startup_diag::install_panic_hook();
+    install_update_rollback_hook();
     if record_launch {
         mmcl_log::startup_diag::record_launch(argc);
     }
+}
+
+/// Chains the AppImage update rollback onto the panic hook (packaging-ci §8.5): a panic on the
+/// main thread of a swapped-in version that has not shown a window yet puts the previous
+/// AppImage back and starts it. Outside an AppImage, or once the update is confirmed, it does
+/// nothing.
+fn install_update_rollback_hook() {
+    let previous = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        previous(info);
+        if std::thread::current().name() == Some("main")
+            && let Some(restored) =
+                mmcl_update::appimage::rollback_if_unconfirmed(mmcl_core::build::info().version)
+        {
+            record(&mmcl_i18n::tf!(
+                "log.update.appImage.rolledBack",
+                restored.version.as_str(),
+                restored.from.as_str()
+            ));
+        }
+    }));
 }
 
 /// Records an early failure in `startup.log`.

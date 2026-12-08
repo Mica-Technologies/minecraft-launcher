@@ -32,9 +32,14 @@ pub struct MigrationReport {
 
 /// The defaults the "touch every key" step writes when absent, in Java's getter order.
 fn touched_defaults(doc: &mut Map<String, Value>) {
+    touched_defaults_for(doc, mmcl_core::handheld::is_steam_deck());
+}
+
+/// [`touched_defaults`] with the Steam Deck decided by the caller (4 GB max RAM there).
+fn touched_defaults_for(doc: &mut Map<String, Value>, steam_deck: bool) {
     let defaults: [(&str, Value); 18] = [
         (MIN_RAM_KEY, Value::from(MIN_RAM_MEGABYTES_DEFAULT)),
-        (MAX_RAM_KEY, Value::from(MAX_RAM_MEGABYTES_DEFAULT)),
+        (MAX_RAM_KEY, Value::from(default_max_ram_mb(steam_deck))),
         (LOG_DEBUG_ENABLE_KEY, Value::from(LOG_DEBUG_ENABLE_DEFAULT)),
         (
             DISCORD_RPC_ENABLE_KEY,
@@ -207,6 +212,23 @@ mod tests {
 
     fn obj(v: Value) -> Map<String, Value> {
         v.as_object().unwrap().clone()
+    }
+
+    // Java `RuntimeConfigDefaultsTest`, plus the migration's default write.
+    #[test]
+    fn a_steam_deck_starts_with_more_memory() {
+        assert_eq!(default_max_ram_mb(true), 4096);
+        assert_eq!(default_max_ram_mb(false), 2048);
+        let mut deck = obj(json!({}));
+        touched_defaults_for(&mut deck, true);
+        assert_eq!(deck.get(MAX_RAM_KEY), Some(&Value::from(4096)));
+        let mut saved = obj(json!({ "maxRAM": 3072 }));
+        touched_defaults_for(&mut saved, true);
+        assert_eq!(
+            saved.get(MAX_RAM_KEY),
+            Some(&Value::from(3072)),
+            "a saved value wins"
+        );
     }
 
     #[test]

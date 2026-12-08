@@ -36,6 +36,9 @@ mmcl-running-games.workspace = true
 mmcl-modpack.workspace = true
 mmcl-manifest.workspace = true
 mmcl-net.workspace = true
+# In-app launcher updates: the update dialog, the Windows `--apply-update` helper mode, the
+# AppImage rollback and the install on quit (packaging-ci §8).
+mmcl-update.workspace = true
 gilrs.workspace = true
 tokio.workspace = true
 futures.workspace = true

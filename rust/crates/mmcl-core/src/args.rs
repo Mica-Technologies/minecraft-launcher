@@ -39,6 +39,10 @@ pub const ARG_GAMEPAD: &str = "--gamepad";
 pub const ARG_HANDHELD: &str = "--handheld";
 /// Force gamepad/handheld mode off, overriding auto-detection (case-sensitive). Rust only.
 pub const ARG_NO_GAMEPAD: &str = "--no-gamepad";
+/// A Steam library entry the launcher added: `--steam` (the launcher) or `--steam <name>`
+/// (straight into that pack). Must be the first argument (case-insensitive). Also how the
+/// launcher recognises its own entries in Steam's shortcut list (Java `PROGRAM_ARG_STEAM`).
+pub const ARG_STEAM: &str = "--steam";
 
 /// What the session should do about the game mode.
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
@@ -64,6 +68,9 @@ pub struct LauncherArgs {
     pub pending_uri: Option<String>,
     /// The arguments match no accepted form: print usage and exit.
     pub invalid: bool,
+    /// Started from a Steam library entry the launcher added (`--steam [modpack_name]`). With a
+    /// selection, the session goes straight into that pack and quits when the game ends.
+    pub steam: bool,
 }
 
 impl LauncherArgs {
@@ -71,7 +78,8 @@ impl LauncherArgs {
     ///
     /// Precedence: a deep link anywhere wins and implies client mode (only the first one
     /// counts); then TUI mode implies client and takes the last bare token as the selection;
-    /// then the positional grammar.
+    /// then `--steam [name]` (client mode, `steam` set; more arguments are invalid); then the
+    /// positional grammar.
     ///
     /// Deliberate fix over Java: a bare `<name>` infers the mode instead of setting none. Java
     /// left the mode unset there, which crashed the session at logger setup (spec §17.1).
@@ -93,6 +101,20 @@ impl LauncherArgs {
                 .cloned()
                 .unwrap_or_default();
             return LauncherArgs::new(ModeAction::Client, &selection, None, false);
+        }
+
+        // A Steam library entry: client mode, at most one pack name.
+        if args
+            .first()
+            .is_some_and(|a| a.eq_ignore_ascii_case(ARG_STEAM))
+        {
+            let mut parsed = match args {
+                [_] => LauncherArgs::new(ModeAction::Client, "", None, false),
+                [_, name] => LauncherArgs::new(ModeAction::Client, name, None, false),
+                _ => return LauncherArgs::new(ModeAction::None, "", None, true),
+            };
+            parsed.steam = true;
+            return parsed;
         }
 
         let is_client = |s: &str| s.eq_ignore_ascii_case(ARG_CLIENT_MODE);
@@ -118,6 +140,7 @@ impl LauncherArgs {
             modpack_selection: selection.to_string(),
             pending_uri: uri,
             invalid,
+            steam: false,
         }
     }
 
@@ -136,6 +159,9 @@ impl LauncherArgs {
             modpack_selection: String::new(),
             pending_uri: None,
             invalid: self.invalid,
+            // The Steam start went into its pack once; a restarted session is an ordinary one
+            // (it must not quit when some later game ends).
+            steam: false,
         }
     }
 }
@@ -190,11 +216,11 @@ pub fn strip_rust_only_flags(args: &[String]) -> Vec<String> {
 }
 
 /// The usage line printed after `INVALID_ARGS_SPECIFIED_TEXT` and `USAGE_TEXT` (the caller
-/// localizes those): `<bin> [ -s [modpack_name] | -c [modpack_name] | modpack_name ]`, plus the
-/// Rust-only switches.
+/// localizes those): `<bin> [ -s [modpack_name] | -c [modpack_name] | --steam [modpack_name] |
+/// modpack_name ]`, plus the Rust-only switches.
 pub fn usage_synopsis(binary_name: &str) -> String {
     format!(
-        "{binary_name} [ -s [modpack_name] | -c [modpack_name] | modpack_name ] [ --cli | --tui ] [ --gamepad | --no-gamepad ]"
+        "{binary_name} [ -s [modpack_name] | -c [modpack_name] | --steam [modpack_name] | modpack_name ] [ --cli | --tui ] [ --gamepad | --no-gamepad ]"
     )
 }
 

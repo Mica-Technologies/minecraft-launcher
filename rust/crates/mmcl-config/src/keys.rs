@@ -14,6 +14,20 @@ pub const MIN_RAM_KEY: &str = "minRAM";
 pub const MIN_RAM_MEGABYTES_DEFAULT: i64 = 512;
 pub const MAX_RAM_KEY: &str = "maxRAM";
 pub const MAX_RAM_MEGABYTES_DEFAULT: i64 = 2048;
+/// The first-run maximum RAM on a Steam Deck, which has 16 GB shared with its GPU: enough for
+/// most modpacks while leaving room for graphics and SteamOS.
+pub const MAX_RAM_MEGABYTES_DEFAULT_STEAM_DECK: i64 = 4096;
+
+/// The maximum RAM a configuration without a saved `maxRAM` starts with: more on a Steam Deck.
+/// Only ever used before the setting is saved; a saved value is never changed (Java
+/// `RuntimeConfig.defaultMaxRam`).
+pub const fn default_max_ram_mb(steam_deck: bool) -> i64 {
+    if steam_deck {
+        MAX_RAM_MEGABYTES_DEFAULT_STEAM_DECK
+    } else {
+        MAX_RAM_MEGABYTES_DEFAULT
+    }
+}
 pub const JVM_ARGS_KEY: &str = "jvmArgs";
 
 /// The default custom JVM args (Aikar's flags with `ExplicitGCInvokesConcurrent`).

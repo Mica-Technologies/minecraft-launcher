@@ -34,6 +34,7 @@ pub mod scale;
 pub mod screens;
 pub mod services;
 pub mod shell;
+pub mod steam;
 pub mod theme;
 pub mod widgets;
 

@@ -34,7 +34,7 @@ pub const LATEST_URL_KEY: &str = "html_url";
 /// Cap of the release list (bodies of 30 releases).
 pub const RELEASE_LIST_MAX_BYTES: u64 = 2 * 1024 * 1024;
 
-/// The newest release of this product.
+/// The newest release of this product (Java `LauncherRelease`).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ReleaseInfo {
     /// The tag as published.
@@ -43,6 +43,74 @@ pub struct ReleaseInfo {
     pub version: String,
     /// The release page.
     pub url: String,
+    /// The release notes (`body`), when the release has any.
+    pub notes: Option<String>,
+    /// The release's files.
+    pub assets: Vec<ReleaseAsset>,
+}
+
+/// One downloadable file of a release (Java `ReleaseAsset`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ReleaseAsset {
+    /// The file name as GitHub serves it (spaces already turned into dots).
+    pub name: String,
+    /// The direct download URL.
+    pub url: String,
+    /// The size in bytes, when known.
+    pub size: Option<u64>,
+    /// The lowercase hex SHA-256 GitHub computed (`digest`), or `None` when the API gave none:
+    /// such a file may be linked but never installed.
+    pub sha256: Option<String>,
+}
+
+impl ReleaseAsset {
+    /// Whether the name ends with `suffix`, ignoring case.
+    pub fn name_ends_with(&self, suffix: &str) -> bool {
+        self.name
+            .to_ascii_lowercase()
+            .ends_with(&suffix.to_ascii_lowercase())
+    }
+
+    /// Whether the name starts with `prefix`, ignoring case.
+    pub fn name_starts_with(&self, prefix: &str) -> bool {
+        self.name
+            .to_ascii_lowercase()
+            .starts_with(&prefix.to_ascii_lowercase())
+    }
+}
+
+/// The hex part of a GitHub `digest` (`sha256:` and 64 hex digits), lowercased; `None` when
+/// missing or not a SHA-256 (Java `LauncherRelease.sha256Of`).
+pub fn sha256_of(digest: Option<&str>) -> Option<String> {
+    let hex = digest?.strip_prefix("sha256:")?;
+    (hex.len() == 64 && hex.bytes().all(|b| b.is_ascii_hexdigit()))
+        .then(|| hex.to_ascii_lowercase())
+}
+
+/// A release's files: entries without a name or download URL are left out.
+fn assets_of(obj: &Value) -> Vec<ReleaseAsset> {
+    let text = |v: &Value, k: &str| {
+        v.get(k)
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+    };
+    obj.get("assets")
+        .and_then(Value::as_array)
+        .map(|list| {
+            list.iter()
+                .filter_map(|a| {
+                    Some(ReleaseAsset {
+                        name: text(a, "name")?,
+                        url: text(a, "browser_download_url")?,
+                        size: a.get("size").and_then(Value::as_u64),
+                        sha256: sha256_of(a.get("digest").and_then(Value::as_str)),
+                    })
+                })
+                .collect()
+        })
+        .unwrap_or_default()
 }
 
 /// The endpoint for an identity.
@@ -61,7 +129,19 @@ fn release_from(obj: &Value, prefix: &str) -> Option<ReleaseInfo> {
         return None;
     }
     let version = tag.strip_prefix(prefix).unwrap_or(&tag).to_string();
-    Some(ReleaseInfo { tag, version, url })
+    let notes = obj
+        .get("body")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
+    Some(ReleaseInfo {
+        tag,
+        version,
+        url,
+        notes,
+        assets: assets_of(obj),
+    })
 }
 
 /// Picks the release from an API response: the object itself for `releases/latest`, or the
@@ -202,11 +282,47 @@ mod tests {
             ReleaseInfo {
                 tag: "rs-2026.11.2".into(),
                 version: "2026.11.2".into(),
-                url: "https://g/rs".into()
+                url: "https://g/rs".into(),
+                notes: None,
+                assets: Vec::new(),
             }
         );
         assert_eq!(obj["html_url"], "https://g/rs");
         assert!(api_url(&RUST_RELEASE).contains("/releases?"));
+    }
+
+    /// Java `LauncherReleaseTest`.
+    #[test]
+    fn release_keeps_notes_and_assets_with_their_digests() {
+        let hex = "4208A1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e";
+        let j = json!({
+            "tag_name": "2026.11.20",
+            "html_url": "https://github.com/x/releases/2026.11.20",
+            "body": "  Fixes  ",
+            "assets": [
+                {"name": "a-user.msi", "browser_download_url": "https://g/a", "size": 1234,
+                 "digest": format!("sha256:{hex}")},
+                {"name": "b.dmg", "browser_download_url": "https://g/b", "digest": "sha1:abc"},
+                {"name": "c.deb", "browser_download_url": "https://g/c"},
+                {"name": "", "browser_download_url": "https://g/d"},
+                {"name": "e.rpm"},
+                "not an object"
+            ]
+        });
+        let (r, _) = select_release(&j, &JAVA_RELEASE).unwrap();
+        assert_eq!(r.notes.as_deref(), Some("Fixes"));
+        assert_eq!(r.assets.len(), 3);
+        assert_eq!(r.assets[0].size, Some(1234));
+        assert_eq!(
+            r.assets[0].sha256.as_deref(),
+            Some(hex.to_ascii_lowercase().as_str())
+        );
+        assert!(r.assets[0].name_ends_with("-USER.msi"));
+        assert_eq!(r.assets[1].sha256, None);
+        assert_eq!(r.assets[2].sha256, None);
+        assert_eq!(r.assets[2].size, None);
+        assert_eq!(sha256_of(Some("sha256:abc")), None);
+        assert_eq!(sha256_of(None), None);
     }
 
     #[test]

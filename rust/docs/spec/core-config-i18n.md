@@ -227,7 +227,16 @@ Precedence:
 | `[name]` | `(None, name)`: **sets no mode at all** (historical, deliberate; see §17) |
 | `[-c, name]` | `(Client, name)` |
 | `[-s, name]` | `(Server, name)` |
+| `[--steam]` (first arg, case-insensitive) | `(Client, "")`, `steam = true`: a Steam library entry for the launcher; the client GUI opens as usual |
+| `[--steam, name]` | `(Client, name)`, `steam = true`: a pack's Steam library entry; goes straight into the pack and quits when the game ends (utilities-platform §6.16) |
+| `[--steam, a, b, ...]` | `(None, "", None, true)`, `steam = false` |
 | anything else (two bare names, three or more args) | `(None, "", None, true)` |
+
+The `--steam` rows come after the deep-link and TUI checks (so `--steam mmcl://open` is a deep
+link, not a Steam start) and before the positional grammar. The parsed record carries the
+extra `steam` flag (Java `LauncherArgs.steam()`); `for_restart()` clears it, so an in-process
+restart never quits when some later game ends. The usage line includes
+`--steam [modpack_name]`.
 
 `parseLauncherArgs` applies the result:
 - Stash the pending URI.
@@ -502,7 +511,7 @@ Getter kinds: **I** = get-or-init (persists the default on first read), **G** = 
 |---|---|---|---|---|
 | `configVersion` | int | `7` | S | Schema version. |
 | `minRAM` | long (MB) | `512` | I | `-Xms`. |
-| `maxRAM` | long (MB) | `2048` | I | `-Xmx`. `getMaxRamInGb = maxRAM / 1024.0`. |
+| `maxRAM` | long (MB) | `2048`; `4096` on a Steam Deck | I | `-Xmx`. `getMaxRamInGb = maxRAM / 1024.0`. The Steam Deck default (`MAX_RAM_MEGABYTES_DEFAULT_STEAM_DECK`, DMI vendor `Valve`, product `Jupiter`/`Galileo`) applies only while no value is saved: in the getter, the "touch every key" migration step and (a deliberate fix: Java wrote 2048 there unconditionally, so a fresh Deck never got 4 GB) the first-run document. `mmcl_config::keys::default_max_ram_mb(steam_deck)`. |
 | `jvmArgs` | string | `JVM_ARGS_VALUE_DEFAULT` (below) | I | *Facade:* the read returns the default if `!JvmArgsValidator.isClean` (logs `log.configManager.jvmArgsValidationFailed`). The write calls `requireClean`, which errors on any char `< 0x20`, on `0x7F`, or on `${`. `null` is stored as `""`. The setter calls `flushNow` instead of scheduling (bug §7.9(1)). |
 
 **Pack list and selection**

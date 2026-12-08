@@ -4944,6 +4944,7 @@ dependencies = [
  "mmcl-tui",
  "mmcl-ui",
  "mmcl-ui-kit",
+ "mmcl-update",
  "mmcl-util",
  "parking_lot",
  "tempfile",
@@ -5115,6 +5116,8 @@ dependencies = [
  "mmcl-scan",
  "mmcl-secure",
  "mmcl-session",
+ "mmcl-steam",
+ "mmcl-update",
  "mmcl-util",
  "parking_lot",
  "serde",
@@ -5488,6 +5491,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "mmcl-steam"
+version = "0.1.0"
+dependencies = [
+ "crc32fast",
+ "dirs 6.0.0",
+ "image",
+ "mmcl-core",
+ "mmcl-i18n",
+ "sysinfo",
+ "tempfile",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "mmcl-theme"
 version = "0.1.0"
 
@@ -5566,6 +5583,24 @@ dependencies = [
  "tracing",
  "url",
  "wayland-backend",
+]
+
+[[package]]
+name = "mmcl-update"
+version = "0.1.0"
+dependencies = [
+ "chrono",
+ "futures",
+ "mmcl-core",
+ "mmcl-i18n",
+ "mmcl-log",
+ "mmcl-net",
+ "mmcl-util",
+ "parking_lot",
+ "tempfile",
+ "thiserror 2.0.21",
+ "uuid",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

@@ -29,6 +29,9 @@ mmcl-archive.workspace = true
 mmcl-scan.workspace = true
 mmcl-launch.workspace = true
 mmcl-session.workspace = true
+mmcl-steam.workspace = true
+# In-app launcher updates (packaging-ci §8).
+mmcl-update.workspace = true
 tokio.workspace = true
 futures.workspace = true
 anyhow.workspace = true

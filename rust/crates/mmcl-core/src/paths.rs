@@ -82,6 +82,11 @@ pub const MANIFEST_CACHE_FOLDER: &str = "manifest_cache";
 pub const BACKUPS_FOLDER: &str = ".backups";
 /// `startup.log` (always in the *client* logs folder)
 pub const STARTUP_LOG_FILE_NAME: &str = "startup.log";
+/// `updates` (a downloaded launcher update waiting to be installed; always under the *client*
+/// root, Java `LocalPathConstants.UPDATES_FOLDER`)
+pub const UPDATES_FOLDER: &str = "updates";
+/// `update-install.log` (what the update helpers did, in the *client* logs folder)
+pub const UPDATE_INSTALL_LOG_FILE_NAME: &str = "update-install.log";
 /// `.log`
 pub const LOG_FILE_EXTENSION: &str = ".log";
 /// `.jar`
@@ -413,6 +418,18 @@ impl DataPaths {
     /// `<client root>/logs/startup.log`.
     pub fn startup_log_file() -> PathBuf {
         DataPaths::client().logs_dir().join(STARTUP_LOG_FILE_NAME)
+    }
+
+    /// `<client root>/updates` (`getLauncherUpdatesFolderPath`), whatever the mode.
+    pub fn updates_dir() -> PathBuf {
+        DataPaths::client().root.join(UPDATES_FOLDER)
+    }
+
+    /// `<client root>/logs/update-install.log`, where the update helpers note their result.
+    pub fn update_install_log_file() -> PathBuf {
+        DataPaths::client()
+            .logs_dir()
+            .join(UPDATE_INSTALL_LOG_FILE_NAME)
     }
 }
 

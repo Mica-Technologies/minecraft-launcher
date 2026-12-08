@@ -145,12 +145,23 @@ impl fmt::Debug for ConfigStore {
     }
 }
 
-/// The first-run document (`populateFirstRunDefaults`, after `configVersion`).
+/// The first-run document (`populateFirstRunDefaults`, after `configVersion`), with this
+/// computer's max RAM default (4 GB on a Steam Deck).
 pub fn first_run_defaults() -> Document {
+    first_run_defaults_for(mmcl_core::handheld::is_steam_deck())
+}
+
+/// [`first_run_defaults`] with the Steam Deck decided by the caller. Deliberate fix over Java,
+/// whose `populateFirstRunDefaults` wrote 2048 unconditionally, so a fresh Deck never got the
+/// 4 GB its `RuntimeConfig.defaultMaxRam` intended.
+pub fn first_run_defaults_for(steam_deck: bool) -> Document {
     let mut doc = Document::new();
     doc.insert(CONFIG_VERSION_KEY.into(), Value::from(CONFIG_VERSION));
     doc.insert(MIN_RAM_KEY.into(), Value::from(MIN_RAM_MEGABYTES_DEFAULT));
-    doc.insert(MAX_RAM_KEY.into(), Value::from(MAX_RAM_MEGABYTES_DEFAULT));
+    doc.insert(
+        MAX_RAM_KEY.into(),
+        Value::from(default_max_ram_mb(steam_deck)),
+    );
     doc.insert(
         LOG_DEBUG_ENABLE_KEY.into(),
         Value::from(LOG_DEBUG_ENABLE_DEFAULT),
@@ -759,5 +770,18 @@ fn quarantine(file: &Path) -> Option<PathBuf> {
             mmcl_log::warn_silent(&tf!("log.configStore.preserveCorruptFailed", e.to_string()));
             None
         }
+    }
+}
+
+#[cfg(test)]
+mod steam_deck_tests {
+    use super::*;
+
+    #[test]
+    fn a_fresh_steam_deck_config_starts_with_four_gigabytes() {
+        let deck = first_run_defaults_for(true);
+        assert_eq!(deck.get(MAX_RAM_KEY), Some(&Value::from(4096)));
+        let desktop = first_run_defaults_for(false);
+        assert_eq!(desktop.get(MAX_RAM_KEY), Some(&Value::from(2048)));
     }
 }

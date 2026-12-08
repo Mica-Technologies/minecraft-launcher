@@ -30,6 +30,18 @@ pub struct Lifecycle {
 
 static LIFECYCLE: Lifecycle = Lifecycle::new();
 
+/// Whether [`cleanup`] installs a staged launcher update ("Later" in the update dialog). Only
+/// a real GUI quit sets it: a restart would start the old version while the installer (or the
+/// MSI helper, waiting for this process) replaces it, and the terminal UI, the server and a
+/// signal stop are not the GUI's quit.
+static INSTALL_STAGED_UPDATE: AtomicBool = AtomicBool::new(false);
+
+/// The GUI is quitting for good: [`cleanup`] installs a staged update where that needs no
+/// permission prompt (packaging-ci §8.4).
+pub fn install_staged_update_on_cleanup() {
+    INSTALL_STAGED_UPDATE.store(true, Ordering::SeqCst);
+}
+
 impl Lifecycle {
     pub const fn new() -> Lifecycle {
         Lifecycle {
@@ -165,6 +177,24 @@ pub fn cleanup(engine: Option<&Engine>, mcp: Option<&Arc<McpBootstrap>>) {
     run_step("notifications", mmcl_ui_kit::notify::shutdown);
     run_step("tray", mmcl_platform::tray::shutdown);
     run_step("taskbarProgress", mmcl_platform::progress::shutdown);
+    // An update downloaded but not yet installed ("Later") is installed now where that needs no
+    // permission prompt, so it runs from the next start; a stale one is removed. Only on a GUI
+    // quit (see `INSTALL_STAGED_UPDATE`).
+    run_step("pendingUpdate", || {
+        if !INSTALL_STAGED_UPDATE.load(Ordering::SeqCst) {
+            return;
+        }
+        let version = mmcl_core::build::info().version;
+        match mmcl_update::updater::install_staged_on_exit(version) {
+            Ok(Some(installed)) => {
+                mmcl_log::std(&mmcl_i18n::tf!("log.update.installedOnExit", installed))
+            }
+            Ok(None) => {}
+            Err(e) => {
+                mmcl_log::warn_silent(&mmcl_i18n::tf!("log.update.installFailed", e.to_string()))
+            }
+        }
+    });
     run_step("instanceLock", mmcl_platform::single_instance::release);
     mmcl_log::std(&mmcl_i18n::t!("FINISHED_APP_CLEANUP_TEXT"));
     run_step("logging", || {

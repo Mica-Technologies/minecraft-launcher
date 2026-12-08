@@ -407,9 +407,13 @@ impl HomeScreen {
         }
     }
 
-    /// The update glyph (`promptAndOpenUpdate`): "Update now / Later", then the release page
-    /// (http(s) only).
-    fn prompt_update(&mut self, url: String, cx: &mut Context<Self>) {
+    /// The update glyph (`promptAndOpenUpdate`): the launcher update dialog when `mmcl-app`
+    /// installed it, else "Update now / Later", then the release page (http(s) only).
+    fn prompt_update(&mut self, version: String, url: String, cx: &mut Context<Self>) {
+        if let Some(f) = hooks::read(cx).launcher_update {
+            f(version, url, cx);
+            return;
+        }
         cx.spawn(async move |_, cx| {
             let q = Question::new(
                 t!("dialog.update.available.title"),
@@ -700,8 +704,8 @@ impl HomeScreen {
             )
             .compact()
             .on_click(move |_, cx| {
-                let url = u.url.clone();
-                let _ = wu.update(cx, |this, cx| this.prompt_update(url, cx));
+                let (version, url) = (u.version.clone(), u.url.clone());
+                let _ = wu.update(cx, |this, cx| this.prompt_update(version, url, cx));
             })
         });
         let help = IconButton::new(

@@ -108,6 +108,195 @@ pub fn install_kind() -> InstallKind {
     })
 }
 
+/// How a launcher update reaches this install (Java `update.InstallKind`): a refinement of
+/// [`InstallKind`] that tells the installer packages apart. Each kind maps to one release file.
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
+pub enum UpdateKind {
+    /// The per-user MSI, under `%LOCALAPPDATA%`; installs without UAC.
+    WindowsMsiUser,
+    /// The per-machine MSI, under Program Files; installing needs UAC.
+    WindowsMsiSystem,
+    /// A macOS bundle the user can replace (dragged in from the DMG).
+    MacAppDmg,
+    /// A macOS bundle the user cannot replace (installed by the PKG as root).
+    MacAppPkg,
+    /// The Linux AppImage, one file in the home folder.
+    LinuxAppImage,
+    /// The Debian / Ubuntu package under `/opt`.
+    LinuxDeb,
+    /// The RPM package under `/opt`.
+    LinuxRpm,
+    /// A Flatpak: its software store updates it, never the launcher.
+    Flatpak,
+    /// A dev build, a cargo run, a portable copy, or anything not recognised: never updated.
+    Unsupported,
+}
+
+impl UpdateKind {
+    /// Every kind.
+    pub const ALL: [UpdateKind; 9] = [
+        UpdateKind::WindowsMsiUser,
+        UpdateKind::WindowsMsiSystem,
+        UpdateKind::MacAppDmg,
+        UpdateKind::MacAppPkg,
+        UpdateKind::LinuxAppImage,
+        UpdateKind::LinuxDeb,
+        UpdateKind::LinuxRpm,
+        UpdateKind::Flatpak,
+        UpdateKind::Unsupported,
+    ];
+
+    /// The Java enum constant's name, as `staged-update.properties` records it.
+    pub const fn java_name(self) -> &'static str {
+        match self {
+            UpdateKind::WindowsMsiUser => "WINDOWS_MSI_USER",
+            UpdateKind::WindowsMsiSystem => "WINDOWS_MSI_SYSTEM",
+            UpdateKind::MacAppDmg => "MAC_APP_DMG",
+            UpdateKind::MacAppPkg => "MAC_APP_PKG",
+            UpdateKind::LinuxAppImage => "LINUX_APPIMAGE",
+            UpdateKind::LinuxDeb => "LINUX_DEB",
+            UpdateKind::LinuxRpm => "LINUX_RPM",
+            UpdateKind::Flatpak => "FLATPAK",
+            UpdateKind::Unsupported => "UNSUPPORTED",
+        }
+    }
+
+    /// The kind a Java enum name stands for (`JAR`, which the Rust build has no form of, and
+    /// unknown names give `None`).
+    pub fn from_java_name(name: &str) -> Option<UpdateKind> {
+        UpdateKind::ALL.into_iter().find(|k| k.java_name() == name)
+    }
+
+    /// Whether the launcher may download updates for this kind (Java `selfUpdating`).
+    pub const fn self_updating(self) -> bool {
+        !matches!(self, UpdateKind::Flatpak | UpdateKind::Unsupported)
+    }
+}
+
+/// What [`classify_update`] needs to know about the running launcher, so detection is pure and
+/// testable on any OS (Java `InstallKind.Facts`).
+pub struct UpdateFacts<'a> {
+    /// The executable, or `None` when unknown.
+    pub exe: Option<&'a Path>,
+    /// A `std::env::consts::OS` value.
+    pub os: &'a str,
+    /// Environment lookup (`FLATPAK_ID`, `APPIMAGE`, `LOCALAPPDATA`, `ProgramFiles`, ...).
+    pub env: &'a dyn Fn(&str) -> Option<String>,
+    /// Whether this is the dev flavour, which never updates.
+    pub dev: bool,
+    /// Whether a path exists.
+    pub exists: &'a dyn Fn(&Path) -> bool,
+    /// Whether the user can write a path.
+    pub writable: &'a dyn Fn(&Path) -> bool,
+    /// The identity's Linux package name (its dpkg file list tells a `.deb` from an `.rpm`).
+    pub linux_package_name: &'a str,
+}
+
+/// The macOS app bundle containing `exe` (`<name>.app` before `/Contents/`), if any.
+pub fn mac_bundle_of(exe: &Path) -> Option<PathBuf> {
+    let text = exe.to_string_lossy();
+    let end = text.find(".app/Contents/")?;
+    Some(PathBuf::from(&text[..end + ".app".len()]))
+}
+
+/// The dpkg file lists that mark a `.deb` install of `package`.
+pub fn dpkg_lists(package: &str) -> [PathBuf; 3] {
+    let base = Path::new("/var/lib/dpkg/info");
+    [
+        base.join(format!("{package}.list")),
+        base.join(format!("{package}:amd64.list")),
+        base.join(format!("{package}:arm64.list")),
+    ]
+}
+
+/// Works out the update kind (Java `InstallKind.detect`), refining [`classify`].
+pub fn classify_update(facts: &UpdateFacts<'_>) -> UpdateKind {
+    if facts.dev {
+        return UpdateKind::Unsupported;
+    }
+    let base = classify(facts.exe, facts.os, facts.env);
+    if base == InstallKind::DevRun {
+        return UpdateKind::Unsupported;
+    }
+    let present = |k: &str| (facts.env)(k).is_some_and(|v| !v.trim().is_empty());
+    if facts.os == "linux" {
+        // Both wrap an app image, so they are checked before the package layout.
+        if present("FLATPAK_ID") {
+            return UpdateKind::Flatpak;
+        }
+        if present("APPIMAGE") {
+            return UpdateKind::LinuxAppImage;
+        }
+    }
+    let Some(exe) = facts.exe else {
+        return UpdateKind::Unsupported;
+    };
+    match base {
+        InstallKind::WindowsPerUser => UpdateKind::WindowsMsiUser,
+        InstallKind::WindowsPerMachine => UpdateKind::WindowsMsiSystem,
+        InstallKind::MacAppBundle => {
+            let Some(bundle) = mac_bundle_of(exe) else {
+                return UpdateKind::Unsupported;
+            };
+            // Replacing a bundle means writing the folder it sits in, not just the bundle.
+            let parent_writable = bundle.parent().is_some_and(|p| (facts.writable)(p));
+            if (facts.writable)(&bundle) && parent_writable {
+                UpdateKind::MacAppDmg
+            } else {
+                UpdateKind::MacAppPkg
+            }
+        }
+        InstallKind::LinuxSystemPackage if facts.os == "linux" => {
+            if !exe.starts_with("/opt") {
+                return UpdateKind::Unsupported;
+            }
+            if dpkg_lists(facts.linux_package_name)
+                .iter()
+                .any(|l| (facts.exists)(l))
+            {
+                UpdateKind::LinuxDeb
+            } else {
+                UpdateKind::LinuxRpm
+            }
+        }
+        _ => UpdateKind::Unsupported,
+    }
+}
+
+/// Whether this process can create files in `dir` (probed: std has no `access(W_OK)`).
+pub fn is_writable_dir(dir: &Path) -> bool {
+    let probe = dir.join(format!(".mmcl-write-probe-{}", std::process::id()));
+    match std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&probe)
+    {
+        Ok(_) => {
+            let _ = std::fs::remove_file(&probe);
+            true
+        }
+        Err(_) => false,
+    }
+}
+
+/// The update kind of the running launcher.
+pub fn update_kind() -> UpdateKind {
+    let exe = std::env::current_exe().ok();
+    let identity = crate::identity::AppIdentity::current();
+    let env = |name: &str| std::env::var_os(name).map(|v| v.to_string_lossy().into_owned());
+    let exists = |p: &Path| p.exists();
+    let writable = |p: &Path| is_writable_dir(p);
+    classify_update(&UpdateFacts {
+        exe: exe.as_deref(),
+        os: std::env::consts::OS,
+        env: &env,
+        dev: identity.is_dev(),
+        exists: &exists,
+        writable: &writable,
+        linux_package_name: identity.linux_package_name,
+    })
+}
+
 fn starts_with_ignore_case(path: &Path, base: &Path) -> bool {
     let p = path.to_string_lossy().to_lowercase().replace('/', "\\");
     let b = base.to_string_lossy().to_lowercase().replace('/', "\\");
@@ -183,5 +372,146 @@ mod tests {
         );
         let home = Path::new("/home/u/mica/mica-minecraft-launcher");
         assert_eq!(classify(Some(home), "linux", &none), InstallKind::Portable);
+    }
+
+    // ---- UpdateKind (Java InstallKindTest) ----
+
+    fn facts<'a>(
+        exe: Option<&'a Path>,
+        os: &'a str,
+        env: &'a dyn Fn(&str) -> Option<String>,
+        exists: &'a dyn Fn(&Path) -> bool,
+        writable: &'a dyn Fn(&Path) -> bool,
+    ) -> UpdateFacts<'a> {
+        UpdateFacts {
+            exe,
+            os,
+            env,
+            dev: false,
+            exists,
+            writable,
+            linux_package_name: "mica-minecraft-launcher-rs",
+        }
+    }
+
+    #[test]
+    fn update_kind_windows_scopes() {
+        let env = |n: &str| match n {
+            "ProgramFiles" => Some(r"C:\Program Files".to_string()),
+            "LOCALAPPDATA" => Some(r"C:\Users\u\AppData\Local".to_string()),
+            _ => None,
+        };
+        let no = |_: &Path| false;
+        let user = Path::new(r"C:\Users\u\AppData\Local\Programs\Mica\app.exe");
+        let machine = Path::new(r"C:\Program Files\Mica\app.exe");
+        let portable = Path::new(r"D:\Mica\app.exe");
+        assert_eq!(
+            classify_update(&facts(Some(user), "windows", &env, &no, &no)),
+            UpdateKind::WindowsMsiUser
+        );
+        assert_eq!(
+            classify_update(&facts(Some(machine), "windows", &env, &no, &no)),
+            UpdateKind::WindowsMsiSystem
+        );
+        assert_eq!(
+            classify_update(&facts(Some(portable), "windows", &env, &no, &no)),
+            UpdateKind::Unsupported
+        );
+    }
+
+    #[test]
+    fn update_kind_dev_and_unknown_never_update() {
+        let env = |_: &str| None;
+        let no = |_: &Path| false;
+        let mut f = facts(
+            Some(Path::new(r"C:\Program Files\Mica\app.exe")),
+            "windows",
+            &env,
+            &no,
+            &no,
+        );
+        f.dev = true;
+        assert_eq!(classify_update(&f), UpdateKind::Unsupported);
+        assert_eq!(
+            classify_update(&facts(None, "linux", &env, &no, &no)),
+            UpdateKind::Unsupported
+        );
+    }
+
+    #[test]
+    fn update_kind_linux() {
+        let none = |_: &str| None;
+        let flatpak = |n: &str| (n == "FLATPAK_ID").then(|| "com.mica".to_string());
+        let appimage = |n: &str| (n == "APPIMAGE").then(|| "/home/u/Mica.AppImage".to_string());
+        let deb_list =
+            |p: &Path| p == Path::new("/var/lib/dpkg/info/mica-minecraft-launcher-rs.list");
+        let no = |_: &Path| false;
+        let opt = Path::new("/opt/mica-minecraft-launcher-rs/bin/mica-minecraft-launcher-rs");
+        let tmp = Path::new("/tmp/.mount_x/usr/bin/mica");
+        assert_eq!(
+            classify_update(&facts(Some(tmp), "linux", &flatpak, &no, &no)),
+            UpdateKind::Flatpak
+        );
+        assert_eq!(
+            classify_update(&facts(Some(tmp), "linux", &appimage, &no, &no)),
+            UpdateKind::LinuxAppImage
+        );
+        assert_eq!(
+            classify_update(&facts(Some(opt), "linux", &none, &deb_list, &no)),
+            UpdateKind::LinuxDeb
+        );
+        assert_eq!(
+            classify_update(&facts(Some(opt), "linux", &none, &no, &no)),
+            UpdateKind::LinuxRpm
+        );
+        let usr = Path::new("/usr/bin/mica-minecraft-launcher-rs");
+        assert_eq!(
+            classify_update(&facts(Some(usr), "linux", &none, &no, &no)),
+            UpdateKind::Unsupported
+        );
+        let home = Path::new("/home/u/mica/mica");
+        assert_eq!(
+            classify_update(&facts(Some(home), "linux", &none, &no, &no)),
+            UpdateKind::Unsupported
+        );
+    }
+
+    #[test]
+    fn update_kind_mac_depends_on_writability() {
+        let none = |_: &str| None;
+        let no = |_: &Path| false;
+        let yes = |_: &Path| true;
+        let only_bundle = |p: &Path| p.extension().is_some_and(|e| e == "app");
+        let exe = Path::new("/Applications/Mica.app/Contents/MacOS/mica");
+        assert_eq!(
+            classify_update(&facts(Some(exe), "macos", &none, &no, &yes)),
+            UpdateKind::MacAppDmg
+        );
+        assert_eq!(
+            classify_update(&facts(Some(exe), "macos", &none, &no, &only_bundle)),
+            UpdateKind::MacAppPkg
+        );
+        assert_eq!(
+            mac_bundle_of(exe),
+            Some(PathBuf::from("/Applications/Mica.app"))
+        );
+        assert_eq!(mac_bundle_of(Path::new("/usr/bin/x")), None);
+    }
+
+    #[test]
+    fn update_kind_java_names_round_trip() {
+        for k in UpdateKind::ALL {
+            assert_eq!(UpdateKind::from_java_name(k.java_name()), Some(k));
+        }
+        assert_eq!(UpdateKind::from_java_name("JAR"), None);
+        assert!(!UpdateKind::Flatpak.self_updating());
+        assert!(UpdateKind::LinuxAppImage.self_updating());
+    }
+
+    #[test]
+    fn writable_probe() {
+        let dir = tempfile::tempdir().unwrap();
+        assert!(is_writable_dir(dir.path()));
+        assert!(!is_writable_dir(&dir.path().join("missing")));
     }
 }

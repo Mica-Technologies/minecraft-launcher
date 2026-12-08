@@ -1577,6 +1577,107 @@ State machine:
 `Desktop.open(folder)` and `Desktop.browse(uri)` map to the `open` crate (`open::that_detached`).
 Only open URLs that passed `UrlValidation` (http/https).
 
+### 6.16 Steam library and Steam Deck (`steam/`, `SteamEntryFlow`, `SteamPlaySession`)
+
+Java behaviour: `docs/PLATFORM_INTEGRATION.md` ("Steam library and Steam Deck"). **Add to Steam**
+adds a non-Steam game entry with artwork for the launcher (Settings → Third-party integrations)
+or a pack (pack context menu and detail dialog quick actions); **Remove from Steam** removes a
+pack's entry and its art; after an uninstall the launcher offers to remove the pack's entry when
+a library still has one. Entries run the launcher's program with `--steam` or
+`--steam "<pack>"`; the second form goes straight into the pack and quits when the game ends.
+
+**Crates.** A new layer-3 crate `mmcl-steam` (uses `mmcl-core`, `mmcl-i18n`; `image`,
+`crc32fast`, `sysinfo`) holds the file formats and process control. The engine module
+`mmcl-engine::engine::steam` wraps it in async operations (blocking work on
+`spawn_blocking`) and resolves the program through `mmcl_platform::register::launcher_exe_path()`
+(the AppImage file on Linux, `$APPIMAGE`; `None` for a cargo build). The dialogs are
+`mmcl-ui::steam`; the `--steam "<pack>"` follower is `mmcl-app::steam_play`. The Steam Deck
+check and the Game Mode / gamescope predicates are in `mmcl-core::handheld`, because the config
+default and the sign-in default use them too.
+
+| Java | Rust |
+|---|---|
+| `BinaryVdf` | `mmcl_steam::vdf` (`Node`, `Value`, `read`, `write`, `VdfError`) |
+| `SteamLocator.TextVdf` | `mmcl_steam::text_vdf` |
+| `SteamShortcuts` | `mmcl_steam::shortcuts` (`Entry`, `Owner`, `launcher_options`, `pack_options`, `app_id`, `grid_id`, `game_id`, `upsert`, `remove`, `find`) |
+| `SteamLocator` | `mmcl_steam::locator` (`find`, `candidates`, `accounts`, `accounts_from`, `most_recent`, `parse_reg_steam_path`) |
+| `SteamArtwork` | `mmcl_steam::artwork` (`write`, `files`, `capsule`, `fit`, `square`, `read`) |
+| `SteamLibrary` | `mmcl_steam::library` (`targets`, `launcher_request`, `pack_request`, `add`, `remove`, `has`) + `Engine::steam_*` |
+| `SteamProcess` | `mmcl_steam::process` (`is_running`, `is_steam_client`, `shutdown_command`, `start_command`, `shutdown`, `start`); `inGameMode` / `underGamescope` → `mmcl_core::handheld::{in_steam_game_mode, under_gamescope}` |
+| `SteamDeck` | `mmcl_core::handheld::{is_steam_deck, steam_deck_dmi_matches}` |
+| `RuntimeConfig.defaultMaxRam` | `mmcl_config::keys::default_max_ram_mb` |
+| `gui/SteamEntryFlow` | `mmcl_ui::steam` (`add_pack`, `add_launcher`, `remove_pack`, `offer_removal_after_uninstall`) |
+| `gui/SteamPlaySession` | `mmcl_app::steam_play` (`decide`, `start`) |
+| `LauncherArgs` `--steam` | `mmcl_core::args` (`ARG_STEAM`, `LauncherArgs::steam`) |
+
+**Formats (unchanged from Java).** `shortcuts.vdf` is binary KeyValues; keys match ignoring
+case, entries keep their order, and keys and strings are kept as raw bytes so unknown fields and
+non-UTF-8 strings round-trip byte for byte (Java decoded UTF-8; a malformed byte would have been
+rewritten as U+FFFD, a small fix). A damaged file is never overwritten; writes go through
+`shortcuts.vdf.tmp` and keep `shortcuts.vdf.bak`. App ID = CRC-32 of quoted `Exe` + `AppName`
+with the top bit set; grid ID = the unsigned app ID; artwork `<id>p.png` 600×900, `<id>.png`
+920×430, `<id>_hero.png` 1920×620, `<id>_logo.png` + `<id>.json` (Steam's default logo
+placement) only with a logo, `<id>_icon.png` 256×256. A new entry gets every field Steam writes
+(17), is appended under a free key and the list is renumbered `0..n`.
+
+**Own entries and identity (departure).** Java treats an entry as its own when its
+`LaunchOptions` start with `--steam` and equal the wanted options. The side-by-side Rust build
+writes the same options, so that rule would rewrite or delete the Java launcher's entries.
+`shortcuts::Owner` follows `AppIdentity`: under the Java identity it is Java's rule
+(`AnyProgram`); for `RustSideBySide` an entry must also have `Exe` equal to this launcher's
+program (`Program`, compared ignoring case and `/` vs `\` on Windows and macOS). The Rust
+installed executable has the same file name as Java's (`Mica Minecraft Launcher.exe`), so the
+full path is compared, not the file name. Consequences: the Rust launcher's own entry is titled
+with its display name (`Mica Minecraft Launcher (Rust)`), its pack entries run the Rust program
+and get their own app IDs and art, and a moved Rust install (for example a moved AppImage) no
+longer recognises its old entries (a new one is added beside the stale one). Java's own matcher
+can still see Rust pack entries with the same options; that is on the Java side.
+
+**Accounts.** Every non-Flatpak installation's accounts, the most recent first (Steam's
+`MostRecent` mark, then the latest `Timestamp`). One account: used directly; several: a
+filterable picker (`steam.add.account.*`, an unnamed account shows as
+`steam.add.account.unnamed`). Flatpak Steam is left out (its entries would run inside the
+sandbox), as in Java.
+
+**Flow (`SteamEntryFlow.run`).** No program → `steam.add.error.notInstalled`; no target →
+`steam.add.error.noSteam`; pick the account; if Steam runs: Game Mode →
+`steam.add.error.gameMode`, else ask (`steam.add.closeSteam.*`, Close Steam and add / remove,
+Cancel), close it (`steam -shutdown`, `flatpak run … -shutdown`, `osascript -e 'quit app
+"Steam"'`, `steam.exe -shutdown`; wait ≤ 30 s, then 1 s for its last write) or report
+`steam.add.error.closeFailed`; apply; toast `steam.*.done.*`, or log `log.steam.addFailed` and
+show `steam.*.error.failed` with the localized cause (`steam.error.*`, Rust-only keys); start
+Steam again if it was closed (failure logged as `log.steam.restartFailed`). Steam is started
+without the launcher's own environment (`APPIMAGE`, `APPDIR`, `ARGV0`, `OWD`,
+`MMCL_STARTER_*`). Remove first checks which libraries hold the entry (`steam.remove.notFound`
+toast when none). Nothing reads Steam's files before the user picks an action (menus are not
+built from Steam state). Java has no "Remove the launcher from Steam" control; neither has Rust.
+
+**`--steam "<pack>"` (`SteamPlaySession`).** Once the main screen is up, the session flow calls
+`steam_play::start` instead of the plain auto-launch: a pack that isn't installed logs
+`log.steam.packNotInstalled` and leaves the launcher open (no dialog). It subscribes to the
+engine bus before `start_play`, then follows the pack's newest session with the pure
+`decide(phase, game_mode, other_games_running)`: Preparing → nothing; Running → hide the windows
+in Game Mode; Exited / Cancelled → quit (unless another game runs); Crashed / Failed → show the
+windows with the session's tab and stop following. **Departure:** GPUI has no per-window hide and
+gamescope has no window manager to minimise into, so "hide" closes the Running Games view
+(`hide_unless_preparing`) and the main window (`shell::exit`; the app keeps running because
+quitting is explicit), and "show" rebuilds the main window on Home (`gui::reopen_main_window`)
+before revealing the session. Unverified on a Deck.
+
+**Steam Deck.** `is_steam_deck()` reads DMI `sys_vendor` / `product_name` once (Linux only).
+It (1) feeds `handheld::detect_with_hardware`, so a Deck counts as a handheld (device-code
+sign-in first) even when Steam did not start the launcher, reconciling Java's `SteamDeck` with
+the Rust env-based detection; (2) sets the 4 GB max RAM default (core-config-i18n §7.6).
+
+**Not ported here:** `GamescopeWindows` (fill the screen under gamescope), `DragScroll` (touch
+drag scrolling) and `ExitWatchdog` (halt a hanging quit) belong to the same Java release but are
+separate features.
+
+**Tests ported:** `BinaryVdfTest`, `SteamShortcutsTest`, `SteamLocatorTest`, `SteamLibraryTest`,
+`SteamDeckTest`, `SteamProcessGamescopeTest`, `SteamPlaySessionTest`, `RuntimeConfigDefaultsTest`,
+`LauncherArgsTest`'s `--steam` cases; plus Rust-only tests for the owner rule, non-UTF-8
+round trip and the first-run default. None touches a real Steam folder.
+
 ---
 
 ## 7. App-level flows in this slice (implemented in the app crate on top of the traits)

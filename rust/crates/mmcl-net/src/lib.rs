@@ -67,5 +67,5 @@ pub use proxy::{ProxySettings, set_settings_provider as set_proxy_settings_provi
 pub use source::{Source, url_file_name};
 pub use throttle::{ThrottlePolicy, clear_throttle_policy, set_throttle_policy};
 pub use tracker::DownloadTracker;
-pub use update::ReleaseInfo;
+pub use update::{ReleaseAsset, ReleaseInfo};
 pub use verify::ExpectedHash;

@@ -86,6 +86,8 @@ mmcl-ui-kit = { path = "crates/mmcl-ui-kit" }
 mmcl-ui = { path = "crates/mmcl-ui" }
 mmcl-editor = { path = "crates/mmcl-editor" }
 mmcl-running-games = { path = "crates/mmcl-running-games" }
+mmcl-steam = { path = "crates/mmcl-steam" }
+mmcl-update = { path = "crates/mmcl-update" }
 
 [profile.dev]
 # Line tables keep backtraces readable at a fraction of the disk use of full debug info;

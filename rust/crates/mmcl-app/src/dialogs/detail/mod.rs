@@ -1038,6 +1038,14 @@ impl DetailModal {
                         let id = self.id.clone();
                         pill.on_click(move |_, cx| create_shortcut(&id, &name, cx))
                     }
+                    QuickAction::AddToSteam => {
+                        let pack = self.summary.clone();
+                        pill.on_click(move |_, cx| mmcl_ui::steam::add_pack(cx, &pack))
+                    }
+                    QuickAction::RemoveFromSteam => {
+                        let pack = self.summary.clone();
+                        pill.on_click(move |_, cx| mmcl_ui::steam::remove_pack(cx, &pack))
+                    }
                     QuickAction::Export => {
                         let weak = cx.entity().downgrade();
                         pill.disabled(root.is_none()).on_click(move |window, cx| {

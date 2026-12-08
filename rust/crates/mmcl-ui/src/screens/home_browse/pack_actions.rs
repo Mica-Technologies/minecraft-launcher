@@ -82,6 +82,7 @@ pub fn confirm_and_uninstall_modpack(
         return;
     }
     let id = pack.id.clone();
+    let pack_name = pack.name.clone();
     cx.spawn(async move |cx| {
         let q = Question::new(
             t!("dialog.uninstall.modpack.title"),
@@ -107,6 +108,9 @@ pub fn confirm_and_uninstall_modpack(
                 if let Some(done) = on_complete {
                     cx.update(|cx| done(cx));
                 }
+                // A Steam library entry for the pack would now only open the launcher: offer to
+                // remove it too. Asks only when a library actually has one.
+                cx.update(|cx| crate::steam::offer_removal_after_uninstall(cx, pack_name));
             }
             Err(message) => dialogs::error(cx, &message, None).await,
         }
@@ -375,6 +379,18 @@ pub fn build_pack_context_menu(
             ),
         );
     }
+    // Steam library entry (`SteamEntryFlow.addPack` / `removePack`). Always offered, like Java:
+    // whether Steam has the entry is only read once the user asks.
+    let p = pack.clone();
+    menu = menu.item(
+        menu_item(t!("main.contextMenu.addToSteam").into_owned())
+            .on_click(move |_, _, cx| crate::steam::add_pack(cx, &p)),
+    );
+    let p = pack.clone();
+    menu = menu.item(
+        menu_item(t!("main.contextMenu.removeFromSteam").into_owned())
+            .on_click(move |_, _, cx| crate::steam::remove_pack(cx, &p)),
+    );
     let invite = invite_link(pack);
     menu = menu.item(
         menu_item(t!("main.contextMenu.copyInvite").into_owned())

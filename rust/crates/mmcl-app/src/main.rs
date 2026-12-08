@@ -4,7 +4,8 @@
 //!
 //! Order of `main`, each step before anything the next one needs:
 //!
-//! 1. Helper processes whose stdout is a protocol: `--rgb-helper` (vendor RGB SDKs) and
+//! 1. Helper processes: `--apply-update` (the Windows MSI update helper, a temp copy of this
+//!    executable), and those whose stdout is a protocol: `--rgb-helper` (vendor RGB SDKs) and
 //!    `--mcp` (the MCP stdio relay). No logger, no startup record, nothing else on stdout.
 //! 2. The startup guard: panic hook and the `startup.log` launch line.
 //! 3. `--msa-signin` (the web-view sign-in helper) and `--diag-manifest`.
@@ -29,6 +30,7 @@ mod server;
 mod services;
 mod signals;
 mod startup_guard;
+mod steam_play;
 mod ui_sink;
 
 #[cfg(test)]
@@ -48,7 +50,11 @@ fn main() {
 fn run() -> i32 {
     let cl = CommandLine::from_env();
 
-    // 1. Protocol helpers.
+    // 1. Protocol helpers. The Windows update helper is a copy of this executable in the temp
+    // folder; it installs the MSI once the launcher has exited (packaging-ci §8.5).
+    if mmcl_update::windows_msi::helper_requested(&cl.raw) {
+        return mmcl_update::windows_msi::run_helper(&cl.raw);
+    }
     if mmcl_rgb::helper::helper_requested(&cl.raw) {
         return mmcl_rgb::helper::run_helper(&cl.raw);
     }
@@ -181,6 +187,8 @@ fn session(cl: &CommandLine) -> i32 {
         lifecycle::cleanup(Some(&engine), None);
         return code;
     }
+    // A staged update this version already has, and old Windows update helpers, are removed.
+    mmcl_update::updater::startup_housekeeping(mmcl_core::build::info().version);
     gui::run(engine, args, None)
 }
 
@@ -243,6 +251,37 @@ mod tests {
             "startup.alreadyRunning.noWindow",
             "startup.alreadyRunning.unreachable",
             "startup.portUnavailable",
+            "log.update.installedOnExit",
+            "log.update.installFailed",
+            "log.update.planFailed",
+            "log.update.appImage.rolledBack",
+            "update.dialog.title",
+            "update.dialog.available.header",
+            "update.dialog.available.body",
+            "update.dialog.store.body",
+            "update.dialog.notes.header",
+            "update.dialog.downloading.header",
+            "update.dialog.downloading.progress",
+            "update.dialog.downloading.starting",
+            "update.dialog.ready.header",
+            "update.dialog.ready.gamesRunning",
+            "update.dialog.installing",
+            "update.dialog.failed.header",
+            "update.dialog.failed.body",
+            "update.dialog.failed.checksum",
+            "update.dialog.failed.cancelled",
+            "update.dialog.rolledBack.body",
+            "update.dialog.button.later",
+            "update.dialog.button.download",
+            "update.dialog.button.close",
+            "update.dialog.button.releasePage",
+            "update.dialog.button.retry",
+            "dialog.button.cancel",
+            "dialog.update.available.title",
+            "dialog.update.available.header",
+            "dialog.update.available.body",
+            "dialog.update.available.button.now",
+            "dialog.update.available.button.later",
         ] {
             assert!(mmcl_i18n::contains(k), "{k}");
         }

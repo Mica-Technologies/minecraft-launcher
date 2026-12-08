@@ -126,7 +126,9 @@ pub fn run(engine: Engine, args: LauncherArgs, initial_error: Option<String>) ->
         *shared_in.lock() = Some(mcp);
         start_session(cx, initial_error);
     });
-    // The run loop returned (Windows, Linux): make sure the back end is cleaned up.
+    // The run loop returned (Windows, Linux): make sure the back end is cleaned up. A restart
+    // claimed the cleanup already, so reaching it here is a quit.
+    lifecycle::install_staged_update_on_cleanup();
     let mcp = shared.lock().take();
     lifecycle::cleanup(Some(&engine), mcp.as_ref());
     mmcl_log::std(&t!("SEE_YOU_SOON_TEXT"));
@@ -235,6 +237,8 @@ fn install_hooks(cx: &mut App, engine: &Engine) {
         if let Some(e) = mmcl_ui::try_engine(cx) {
             e.set_discord_menu_presence(id.as_str());
         }
+        // A window shows: a swapped-in AppImage update worked (once per process).
+        mmcl_update::appimage::confirm_started_once(mmcl_core::build::info().version);
     });
 
     mmcl_running_games::set_dock_room_provider(cx, |window_height, _window, cx| {
@@ -290,6 +294,17 @@ fn attach_dock(cx: &mut App) {
     if let Some(dock) = mmcl_running_games::dock_host(cx) {
         mmcl_ui::shell::set_bottom_dock(cx, Some(dock.into()));
     }
+}
+
+/// Builds the main window again on the main screen, after a Steam start closed it in Game Mode
+/// for the game (`SteamPlaySession.showWindows`).
+pub(crate) fn reopen_main_window(cx: &mut App) {
+    if let Err(e) = mmcl_ui::shell::start_gui(cx) {
+        tracing::error!("{} ({e})", t!("log.launcherCore.mainGuiLoadFailed"));
+        return;
+    }
+    attach_dock(cx);
+    mmcl_ui::shell::go_to(cx, mmcl_ui::ScreenRequest::new(ScreenId::HOME));
 }
 
 /// The session flow (core-config-i18n §6.2 steps 9-22, GUI branch).
@@ -350,9 +365,12 @@ async fn session_flow(
     Lifecycle::global().end();
     SESSION_READY.store(true, std::sync::atomic::Ordering::Release);
 
-    // Desktop-shortcut auto-launch of a pack named on the command line.
+    // Desktop-shortcut auto-launch of a pack named on the command line. A Steam library entry
+    // (`--steam "<pack>"`) goes into the pack the same way and quits when the game ends.
     let selection = st.args.modpack_selection.trim().to_string();
-    if !selection.is_empty() {
+    if st.args.steam && !selection.is_empty() {
+        cx.update(|cx| crate::steam_play::start(cx, &engine, &selection));
+    } else if !selection.is_empty() {
         match engine.find_installed_by_name(&selection) {
             Some(pack) => cx.update(|cx| mmcl_ui::screens::home_browse::start_play(cx, &pack)),
             None => {
@@ -382,9 +400,67 @@ pub fn close_app(cx: &mut App) {
     shutdown_and(cx, None);
 }
 
-/// Tears the GUI down, runs the back-end cleanup off the GPUI thread, then (optionally spawns
+/// What starts once the back-end cleanup is done.
+enum Relaunch {
+    /// Start this executable.
+    Exe(std::path::PathBuf),
+    /// Start the swapped-in AppImage and roll it back if it does not come up (packaging-ci
+    /// §8.5).
+    AppImageUpdate,
+}
+
+/// `LauncherUpdater.install`'s follow-up, called by the update dialog once the update is
+/// installed: quit for an after-exit helper, or restart into the new version.
+pub fn finish_launcher_update(after: mmcl_update::AfterInstall, cx: &mut App) {
+    use mmcl_update::AfterInstall;
+    if after == AfterInstall::Exit {
+        close_app(cx);
+        return;
+    }
+    if !Lifecycle::global().begin() {
+        return;
+    }
+    let relaunch = match after {
+        AfterInstall::RelaunchAppImage => Some(Relaunch::AppImageUpdate),
+        _ => lifecycle::relaunch_executable().map(Relaunch::Exe),
+    };
+    shutdown_and(cx, relaunch);
+}
+
+/// Starts the swapped-in AppImage and watches its first start; tells the user when it had to
+/// go back to the previous version.
+fn supervise_appimage_update() {
+    use mmcl_update::appimage::{self, Supervised};
+    match appimage::start_and_supervise(&appimage::AppImageInstaller::standard()) {
+        Ok(Supervised::RolledBack(restored)) => crate::startup_guard::show_native_dialog(
+            crate::startup_guard::DialogLevel::Warning,
+            mmcl_core::AppIdentity::current().display_name,
+            &tf!(
+                "update.dialog.rolledBack.body",
+                restored.version.as_str(),
+                restored.from.as_str()
+            ),
+            false,
+        ),
+        Ok(_) => {}
+        Err(e) => {
+            crate::startup_guard::record(&format!("Relaunch failed: {e}"));
+            crate::startup_guard::show_native_dialog(
+                crate::startup_guard::DialogLevel::Warning,
+                mmcl_core::AppIdentity::current().display_name,
+                &t!("settings.resetLauncher.startAgain"),
+                false,
+            );
+        }
+    }
+}
+
+/// Tears the GUI down, runs the back-end cleanup off the GPUI thread, then (optionally starts
 /// `relaunch` and) quits.
-fn shutdown_and(cx: &mut App, relaunch: Option<std::path::PathBuf>) {
+fn shutdown_and(cx: &mut App, relaunch: Option<Relaunch>) {
+    if relaunch.is_none() {
+        lifecycle::install_staged_update_on_cleanup();
+    }
     let st = state(cx);
     mmcl_log::clear_ui_sink();
     mmcl_platform::host::clear_host();
@@ -399,7 +475,9 @@ fn shutdown_and(cx: &mut App, relaunch: Option<std::path::PathBuf>) {
         .name("Launcher-Close".into())
         .spawn(move || {
             lifecycle::cleanup(Some(&st.engine), Some(&st.mcp));
-            if let Some(exe) = relaunch
+            if let Some(Relaunch::AppImageUpdate) = relaunch {
+                supervise_appimage_update();
+            } else if let Some(Relaunch::Exe(exe)) = relaunch
                 && let Err(e) = lifecycle::spawn_relaunch(&exe)
             {
                 crate::startup_guard::record(&format!("Relaunch failed: {e}"));
@@ -442,7 +520,7 @@ pub fn restart_app(cx: &mut App) {
                         exe.display().to_string()
                     )
                 );
-                shutdown_and(cx, Some(exe));
+                shutdown_and(cx, Some(Relaunch::Exe(exe)));
             }
             None => {
                 tracing::info!("{}", t!("log.launcherCore.relaunchUnavailable"));

@@ -47,6 +47,7 @@ type AppFn = Rc<dyn Fn(&mut App)>;
 type ConfirmFn = Rc<dyn Fn(ImportConfirm, &mut App) -> Task<bool>>;
 type PreviewConfirmFn = Rc<dyn Fn(ImportPreview, &mut App) -> Task<bool>>;
 type PackFn = Rc<dyn Fn(PackId, &mut App)>;
+type UpdateFn = Rc<dyn Fn(String, String, &mut App)>;
 
 /// The hook table.
 #[derive(Default, Clone)]
@@ -59,6 +60,7 @@ pub struct LibraryHooks {
     pub(crate) confirm_import: Option<ConfirmFn>,
     pub(crate) confirm_import_preview: Option<PreviewConfirmFn>,
     pub(crate) play: Option<PackFn>,
+    pub(crate) launcher_update: Option<UpdateFn>,
 }
 
 impl Global for LibraryHooks {}
@@ -131,6 +133,13 @@ pub(crate) fn confirm_prepared(preview: ImportPreview, cx: &mut App) -> Option<T
 /// dialog on refusal.
 pub fn set_play_handler(cx: &mut App, f: impl Fn(PackId, &mut App) + 'static) {
     hooks(cx).play = Some(Rc::new(f));
+}
+
+/// The update glyph (`UpdateCheckManager.promptAndOpenUpdate`): the launcher update dialog,
+/// given the available version and its release page. Fallback: "Update now / Later", then the
+/// release page.
+pub fn set_launcher_update_handler(cx: &mut App, f: impl Fn(String, String, &mut App) + 'static) {
+    hooks(cx).launcher_update = Some(Rc::new(f));
 }
 
 #[cfg(test)]

@@ -41,7 +41,9 @@ Lower layers never depend on higher ones. A crate may depend on any crate in a l
 | 3 | `mmcl-discord` | Discord IPC client and presence | utilities-platform |
 | 3 | `mmcl-rgb` | RGB engine, effects, backends (vendor DLL backends isolated in a helper process) | rgb-tui |
 | 3 | `mmcl-platform` | OS integration (theme probe, DWM/Mica, taskbar, jump list, tray, notifications, single-instance IPC, macOS dock/menu, registration helpers) via raw window handles | utilities-platform |
+| 3 | `mmcl-steam` | Steam library: binary VDF, `shortcuts.vdf` entries, Steam locator and accounts, library artwork, Steam process control | utilities-platform §6.16 |
 | 4 | `mmcl-modpack` | pack runtime, fetcher + cache, file sync, install index, manager, sidecars, backups, export, importers (`import` module) | modpack-model |
+| 4 | `mmcl-update` | in-app launcher updates: release file selection, verified download and `staged-update.properties`, per-platform installers (Windows MSI helper, macOS bundle swap / PKG, AppImage swap with rollback, deb / rpm through pkexec) | packaging-ci §8 |
 | 5 | `mmcl-launch` | `ModLoader` trait, Forge/NeoForge/Fabric/vanilla, processors, classpath, arguments, process start | launch-pipeline |
 | 5 | `mmcl-session` | `GameSession`, `GameSessionRegistry`, `GameLog`, `RunningGameFollower` | auth-session-crash |
 | 6 | `mmcl-engine` | the application facade every front end uses (see below) | all |

@@ -1,0 +1,31 @@
+[package]
+name = "mmcl-update"
+description = "In-app launcher updates for the Mica Minecraft Launcher: release file selection, verified download and the staged update, and the per-platform installers (MSI helper, macOS bundle swap / PKG, AppImage swap with rollback, deb / rpm through pkexec)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+
+[dependencies]
+mmcl-core.workspace = true
+mmcl-i18n.workspace = true
+mmcl-log.workspace = true
+mmcl-net.workspace = true
+mmcl-util.workspace = true
+thiserror.workspace = true
+parking_lot.workspace = true
+uuid.workspace = true
+chrono.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = [
+    "Win32_Foundation",
+    "Win32_System_Registry",
+    "Win32_System_Threading",
+    "Win32_UI_Shell",
+    "Win32_UI_WindowsAndMessaging",
+] }
+
+[dev-dependencies]
+tempfile.workspace = true
+futures.workspace = true

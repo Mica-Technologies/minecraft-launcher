@@ -1329,3 +1329,178 @@ Add (pure, fast, no tools needed):
 8. Per-user install folder: confirm where the Java per-user MSI really installs
    (`%LOCALAPPDATA%\Programs\…` per the docs vs jpackage's `LocalAppDataFolder\…`); the Rust MSI
    proposes `%LOCALAPPDATA%\Programs\<AppName>`.
+
+---
+
+## 8. In-app launcher updates
+
+The Java launcher's `update/` package (see `docs/PLATFORM_INTEGRATION.md`, "Launcher updates")
+downloads, verifies and installs its own updates. The Rust build does the same, in the new crate
+`mmcl-update` (layer 4: `mmcl-core`, `mmcl-net`, `mmcl-i18n`, `mmcl-log`, `mmcl-util`). Updates are
+**not signed**: the SHA-256 GitHub reports for each release file (`digest`) catches a corrupt or
+truncated download, not a tampered release.
+
+### 8.1 Feed and file names follow the identity
+
+- **Feed.** `mmcl_net::update` already picks the feed from `AppIdentity`: with
+  `releases_are_prereleases` (the Rust side-by-side identity) it lists `/releases` and takes the
+  newest non-draft release whose tag has `release_tag_prefix` (`rs-`); with the Java identity it
+  reads `/releases/latest`. `ReleaseInfo` now also keeps the release notes (`body`) and every asset
+  (`name`, `browser_download_url`, `size`, `digest` → lowercase hex SHA-256, or none). An asset
+  without a usable `sha256:` digest is never installed (page link only), as in Java.
+- **Which file** (`mmcl_update::selector`, Java `UpdateAssetSelector`): matched on the end of the
+  name, with the identity deciding the rest:
+
+  | Install kind | Java identity | Rust identity |
+  |---|---|---|
+  | Windows per-user MSI | `-user.msi` | `-user.msi` |
+  | Windows per-machine MSI | `-system.msi` | `-system.msi` |
+  | macOS bundle from the DMG | `-arm64.dmg` / `-intel.dmg` | same |
+  | macOS bundle from the PKG | `-arm64.pkg` / `-intel.pkg` | same |
+  | AppImage | `-x86_64.AppImage` | `<pkg>-…-x86_64.AppImage` (or `-aarch64`) |
+  | `.deb` | `_amd64.deb` | `<pkg>_…_amd64.deb` (or `_arm64`) |
+  | `.rpm` | `.x86_64.rpm` | `<pkg>-…-1.x86_64.rpm` (or `.aarch64`) |
+
+  `<pkg>` is `AppIdentity::linux_package_name` (`mica-minecraft-launcher-rs`), so a Rust Linux
+  install never picks a file of another package. These are the names `cargo xtask dist`
+  writes (§5.3); GitHub turns spaces into dots, which the suffixes do not contain. One x64 MSI
+  serves Windows on Arm (emulated), as in Java.
+- **Never updates:** the dev flavour, cargo build outputs (`is_cargo_build_output`), the portable
+  zip and tarball (no installer to upgrade: they get the release page), and anything not
+  recognised.
+
+### 8.2 Install kind
+
+`mmcl_core::install::UpdateKind` extends the existing `InstallKind` (`classify`) instead of
+detecting again. `classify_update(UpdateFacts)` is pure (environment, existence and writability
+are closures) and refines the base kind exactly like Java's `InstallKind.detect`: dev or cargo run
+→ `Unsupported`; on Linux `FLATPAK_ID` → `Flatpak`, `APPIMAGE` → `LinuxAppImage`; per-user /
+per-machine Windows → `WindowsMsiUser` / `WindowsMsiSystem`; a macOS bundle the user can write,
+together with its folder → `MacAppDmg`, else `MacAppPkg`; a Linux package under `/opt/` →
+`LinuxDeb` when dpkg's file list for the identity's package exists, else `LinuxRpm`. Writability
+is probed by creating and deleting a file (std has no `access(W_OK)`). Each kind writes Java's
+enum name (`WINDOWS_MSI_USER`, …) into the staged-update record.
+
+### 8.3 Download and the staged update
+
+`UpdateStager` (Java `UpdateStager`): the folder is `DataPaths::updates_dir()` =
+`<client root>/updates` (Java `getLauncherUpdatesFolderPath`, always the client root). It
+downloads with the shared `mmcl-net` downloader (retries, stall watchdog, cancel token, progress
+tracker, SHA-256 checked before the atomic publish), hashes the file again, and writes
+`staged-update.properties` in Java's exact format: `version=`, `kind=`, `file=` (a bare name in
+the folder), `sha256=`, LF line ends, written to `.tmp` and renamed. At most one update is kept;
+an intact matching one is reused. `clear()` deletes the marker first and never the AppImage's
+`applied-update.properties`.
+
+### 8.4 Routes, restart and quit
+
+`updater::route_for` (Java `LauncherUpdater.routeFor`): `InApp` for the kinds with an installer
+here, `SoftwareStore` for a Flatpak (a notice: its store updates it), `ReleasePage` otherwise.
+The dialog (§8.6) offers Restart once staged; Restart is disabled while games run
+(`Engine::has_active_sessions`, re-checked every half second and again on press). "Later" keeps
+the update staged; `lifecycle::cleanup` (the `pendingUpdate` step, after the config flush and
+before the instance lock is released, as in Java) installs it on quit for kinds that need no
+permission prompt (`installs_on_quit`: AppImage, per-user MSI, DMG bundle), with `relaunch` off.
+A staged update not newer than the running version is removed then, and at startup.
+
+### 8.5 Installing, per platform
+
+Helpers note their result in `logs/update-install.log` (Java's file), one timestamped line each.
+
+- **Windows MSI** (`windows_msi`, Java `WindowsMsiInstaller`). A running executable cannot
+  replace itself and the MSI refuses to upgrade a running launcher, so the launcher copies its
+  own executable to `%TEMP%\mmcl-update-helper-<uuid>.exe` and starts it detached as
+  `--apply-update --msi <file> --wait-pid <pid> --elevate 0|1 --log <file> [--relaunch <exe>]`.
+  `main` dispatches that form first, before the logger, the startup record and the instance lock
+  (like `--rgb-helper`). The helper waits up to five minutes for the launcher to exit, runs
+  `msiexec /i <msi> /passive /norestart` (through UAC with `ShellExecuteExW` + `runas` only for
+  the per-machine MSI; it never switches scope), maps the exit code (0 and 3010 installed, 1602
+  or a declined UAC prompt cancelled), and starts the launcher again. Departures: no PowerShell
+  script (the copied launcher is the helper, so nothing is spliced into a script); there is no
+  separate starter process to wait for, only the launcher's own process; a helper copy cannot
+  delete itself, so each start sweeps old `mmcl-update-helper-*.exe` copies from the temp
+  folder.
+- **macOS** (`mac`, Java `MacUpdateInstaller`): the same `/bin/sh` helper text and arguments. A
+  DMG install mounts the image (`hdiutil attach -nobrowse -readonly -noautoopen -mountpoint`),
+  copies the app with `ditto` to the hidden sibling `.<name>.app.new`, detaches, and starts the
+  helper in `swap` mode, which waits for the launcher, swaps the bundles with two renames
+  (putting the old one back on failure) and reopens it. A PKG install starts the helper in `pkg`
+  mode, which opens the package in Installer once the launcher has exited.
+- **`.deb` / `.rpm`** (`linux_pkg`, Java `LinuxPackageInstaller`): `pkexec` with `apt-get install
+  -y` / `dnf install -y`, else `dpkg -i` / `rpm -U`; exit 126/127 is a dismissed prompt. The
+  launcher keeps running and relaunches.
+- **AppImage** (`appimage`, Java `AppImageUpdateInstaller`): the swap is Java's: the staged file
+  is copied to `<file>.new`, made executable, the current file kept as `<file>.previous` (hard
+  link, else copy), the swap recorded in `applied-update.properties` (`version`, `from`,
+  `appimage`, `previous`), and `<file>.new` renamed over the file. The new version deletes the
+  record and `.previous` once its main window shows (`confirm_started`, run from the first
+  screen-shown hook).
+
+#### AppImage rollback without the C starter
+
+Java relied on `starter_unix.c`, which stays the parent of the JVM and restores `.previous` when
+the new version exits with an error before its window. The Rust build has no starter process,
+so the old process supervises the first start itself:
+
+1. Restart after an AppImage install runs the normal close (windows removed, back-end cleanup,
+   instance lock released), then, on the close thread, starts the new AppImage as a child and
+   waits up to **30 s** (`ROLLBACK_WAIT`), polling every 250 ms.
+2. The record disappearing means the new version showed a window: the old process exits.
+3. The child exiting first with a failure (non-zero code or a signal), or the wait running out
+   with no confirmation (the child is then killed through its own handle), means it never came
+   up: the old process renames `.previous` back over the AppImage, deletes the record, starts the
+   restored AppImage, and logs `log.update.appImage.rolledBack`. A child that exits with code 0
+   before confirming (it handed off and quit on purpose) is left alone.
+4. **A crash on a later start**, before the window: the panic hook installed by the startup
+   guard checks for an unconfirmed record that names the running version and, on the main
+   thread only, restores `.previous`, deletes the record and starts the previous AppImage. Native
+   crashes (no panic) on later starts are not caught; that needs the supervisor mode of §3.7.
+   The same hook also fires on the *first* start: then it rolls back before the old process
+   does, the record is gone, and the supervisor takes that for a confirmation. Only the one
+   restored copy runs; the old process just does not show the rolled-back dialog (the rollback
+   is still in `update-install.log` and `startup.log`).
+
+A staged update installed on quit (§8.4, "Later") runs only on a real GUI quit, never on a
+restart (the MSI helper would install over the restarted process), the terminal UI, the server
+or a signal stop (`lifecycle::install_staged_update_on_cleanup`).
+
+`applied-update.properties` keeps Java's format, so a Java starter after the switch-over reads
+records written here and the other way round.
+
+### 8.6 UI
+
+`mmcl-app/src/dialogs/launcher_update.rs` (Java `MCLauncherUpdateDialog`): an in-window dialog
+on the main window, opened from the Home screen's update glyph through the new
+`home_browse::set_launcher_update_handler` hook (without the hook, the glyph keeps the old
+"Update now / Later → release page" prompt, which is also the `ReleasePage` route). States:
+available (version header, the release notes as a scrollable text, Download / Later),
+downloading (progress bar, `{0} of {1} MB`, Cancel, which cancels the download), ready (body text
+by kind, Restart now / Close and install, Later; Restart disabled with the games-running note
+while games run), installing, failed (message, Try again, Open the release page, Close). A
+Flatpak gets the software-store notice; the release page opens only for `http(s)` URLs. Every
+string reuses Java's `update.dialog.*` keys; Rust-only strings live in `rust/i18n`.
+
+Engine operations (`mmcl-engine`, `engine/maintenance.rs`): `launcher_update_plan()` (release,
+kind, chosen file, route), `stage_launcher_update(tracker, cancel)`, `install_launcher_update()`
+(returns `Relaunch`, `RelaunchAppImage` or `Exit`).
+
+### 8.7 Java → Rust map
+
+| Java | Rust |
+|---|---|
+| `InstallKind` | `mmcl_core::install::{UpdateKind, UpdateFacts, classify_update, update_kind}` |
+| `LauncherRelease`, `ReleaseAsset` | `mmcl_net::update::{ReleaseInfo, ReleaseAsset, sha256_of}` |
+| `UpdateCheckUtilities`, `UpdateCheckConstants` | `mmcl_net::update` (unchanged feed logic) |
+| `UpdateAssetSelector` | `mmcl_update::selector` |
+| `UpdateStager`, `StagedUpdate` | `mmcl_update::stager` |
+| `LauncherUpdater` | `mmcl_update::updater` |
+| `AppImageUpdateInstaller` + starter rollback | `mmcl_update::appimage` (+ supervisor, panic-hook rollback) |
+| `MacUpdateInstaller` | `mmcl_update::mac` |
+| `WindowsMsiInstaller` (PowerShell helper) | `mmcl_update::windows_msi` (`--apply-update` helper mode) |
+| `LinuxPackageInstaller` | `mmcl_update::linux_pkg` |
+| `ProcessRunner` | `mmcl_update::process::ProcessRunner` |
+| `UpdateCancelledException` | `UpdateError::PermissionDeclined` |
+| `MCLauncherUpdateDialog` | `mmcl-app/src/dialogs/launcher_update.rs` |
+| `UpdateCheckManager.promptAndOpenUpdate` routing | `launcher_update::open` |
+| `LauncherCore` `pendingUpdate` cleanup step | `mmcl-app` `lifecycle::cleanup` |
+| `MCLauncherGuiWindow` → `confirmStartedOnce` | `mmcl-app` `gui::install_hooks` screen-shown hook |

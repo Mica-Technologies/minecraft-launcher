@@ -640,6 +640,8 @@ pub enum QuickAction {
     ResourcePacks,
     Shaders,
     DesktopShortcut,
+    AddToSteam,
+    RemoveFromSteam,
     Export,
     CopyInvite,
 }
@@ -655,6 +657,8 @@ impl QuickAction {
             QuickAction::ResourcePacks => "modal.quickAction.resourcePacks",
             QuickAction::Shaders => "modal.quickAction.shaders",
             QuickAction::DesktopShortcut => "modal.quickAction.desktopShortcut",
+            QuickAction::AddToSteam => "modal.quickAction.addToSteam",
+            QuickAction::RemoveFromSteam => "modal.quickAction.removeFromSteam",
             QuickAction::Export => "detailModal.exportPack.label",
             QuickAction::CopyInvite => "modal.quickAction.copyInvite",
         }
@@ -686,6 +690,8 @@ pub fn quick_actions(is_vanilla: bool) -> Vec<QuickAction> {
         QuickAction::ResourcePacks,
         QuickAction::Shaders,
         QuickAction::DesktopShortcut,
+        QuickAction::AddToSteam,
+        QuickAction::RemoveFromSteam,
         QuickAction::Export,
         QuickAction::CopyInvite,
     ]);
@@ -1255,7 +1261,15 @@ pub(crate) mod tests {
     #[test]
     fn quick_actions_skip_mods_for_vanilla() {
         assert!(!quick_actions(true).contains(&QuickAction::Mods));
-        assert_eq!(quick_actions(false).len(), 9);
+        assert_eq!(quick_actions(false).len(), 11);
+        assert_eq!(quick_actions(true).len(), 9);
+        let steam = quick_actions(false);
+        let at = steam
+            .iter()
+            .position(|a| *a == QuickAction::AddToSteam)
+            .unwrap();
+        assert_eq!(steam[at - 1], QuickAction::DesktopShortcut);
+        assert_eq!(steam[at + 1], QuickAction::RemoveFromSteam);
         assert_eq!(QuickAction::OpenFolder.folder(), Some(""));
         assert_eq!(QuickAction::Export.folder(), None);
     }
