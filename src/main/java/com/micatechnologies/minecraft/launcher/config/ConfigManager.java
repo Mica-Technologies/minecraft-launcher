@@ -780,7 +780,7 @@ public class ConfigManager
     static void populateFirstRunDefaults() {
         configObject = ConfigStore.peek();
         setMinRam( ConfigConstants.MIN_RAM_MEGABYTES_DEFAULT );
-        setMaxRam( ConfigConstants.MAX_RAM_MEGABYTES_DEFAULT );
+        setMaxRam( RuntimeConfig.firstRunMaxRam() );
         setDebugLogging( ConfigConstants.LOG_DEBUG_ENABLE_DEFAULT );
         setDiscordRpcEnable( ConfigConstants.DISCORD_RPC_ENABLE_DEFAULT );
         setResizableWindows( ConfigConstants.RESIZE_WINDOWS_ENABLE_DEFAULT );

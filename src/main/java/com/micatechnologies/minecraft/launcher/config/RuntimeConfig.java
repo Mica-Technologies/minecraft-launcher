@@ -70,8 +70,20 @@ public final class RuntimeConfig
 
     /** Maximum heap size in megabytes (the {@code -Xmx} value). */
     public static synchronized long getMaxRam() {
-        return ConfigStore.getOrInitLong( ConfigConstants.MAX_RAM_KEY, defaultMaxRam(
-                com.micatechnologies.minecraft.launcher.steam.SteamDeck.isSteamDeck() ) );
+        return ConfigStore.getOrInitLong( ConfigConstants.MAX_RAM_KEY, firstRunMaxRam() );
+    }
+
+    /**
+     * The maximum RAM this machine starts with before the setting is saved: 4 GB on a Steam
+     * Deck, 2 GB elsewhere. The first-run defaults and the quick start's RAM step both use it, so
+     * a Deck's default is not lost to the generic one.
+     *
+     * @return the first-run default in megabytes
+     *
+     * @since 2026.12
+     */
+    public static long firstRunMaxRam() {
+        return defaultMaxRam( com.micatechnologies.minecraft.launcher.steam.SteamDeck.isSteamDeck() );
     }
 
     /**
