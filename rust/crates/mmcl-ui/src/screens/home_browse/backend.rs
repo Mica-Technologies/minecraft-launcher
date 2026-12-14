@@ -823,7 +823,7 @@ impl LibraryBackend for EngineLibrary {
         };
         self.spawn_res(async move {
             let client = IMAGE_CLIENT.as_ref().ok_or_else(unavailable)?;
-            let resp = client
+            let mut resp = client
                 .get(&url)
                 .send()
                 .await
@@ -835,11 +835,15 @@ impl LibraryBackend for EngineLibrary {
             {
                 return Err(unavailable());
             }
-            let bytes = resp.bytes().await.map_err(|e| e.to_string())?;
-            if bytes.len() > MAX_IMAGE_BYTES {
-                return Err(unavailable());
+            // Read as it arrives: a body with no declared length stops at the cap too.
+            let mut bytes: Vec<u8> = Vec::new();
+            while let Some(chunk) = resp.chunk().await.map_err(|e| e.to_string())? {
+                if bytes.len() + chunk.len() > MAX_IMAGE_BYTES {
+                    return Err(unavailable());
+                }
+                bytes.extend_from_slice(&chunk);
             }
-            Ok(bytes.to_vec())
+            Ok(bytes)
         })
     }
 

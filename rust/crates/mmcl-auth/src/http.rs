@@ -199,21 +199,37 @@ impl HttpTransport for ReqwestTransport {
             }
             let resp = rb.send().await.map_err(map_reqwest)?;
             let status = resp.status().as_u16();
-            let body = resp.bytes().await.map_err(|e| {
-                if e.is_timeout() {
-                    TransportError::Timeout
-                } else {
-                    TransportError::Body
-                }
-            })?;
+            let body =
+                read_capped_body(resp, mmcl_net::download::MAX_STRING_BYTES as usize).await?;
             mmcl_net::note_network_success();
-            Ok(HttpResponse {
-                status,
-                body: body.to_vec(),
-            })
+            Ok(HttpResponse { status, body })
         }
         .boxed()
     }
+}
+
+/// Reads a body as it arrives, up to `max` bytes (the launcher's cap on text bodies): a sign-in
+/// reply is a few KiB, and a server that sends without end is cut off.
+pub(crate) async fn read_capped_body(
+    mut resp: reqwest::Response,
+    max: usize,
+) -> Result<Vec<u8>, TransportError> {
+    let mut body: Vec<u8> = Vec::new();
+    loop {
+        let chunk = resp.chunk().await.map_err(|e| {
+            if e.is_timeout() {
+                TransportError::Timeout
+            } else {
+                TransportError::Body
+            }
+        })?;
+        let Some(chunk) = chunk else { break };
+        if body.len() + chunk.len() > max {
+            return Err(TransportError::Body);
+        }
+        body.extend_from_slice(&chunk);
+    }
+    Ok(body)
 }
 
 fn map_reqwest(e: reqwest::Error) -> TransportError {
@@ -238,6 +254,37 @@ pub fn form_body(pairs: &[(&str, &str)]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn a_reply_body_is_cut_off_at_the_cap() {
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        std::thread::spawn(move || {
+            for _ in 0..2 {
+                let (mut s, _) = listener.accept().unwrap();
+                let mut buf = [0u8; 1024];
+                let _ = s.read(&mut buf);
+                // No Content-Length: the body runs until the connection closes.
+                let _ = s.write_all(
+                    b"HTTP/1.1 200 OK
+Connection: close
+
+",
+                );
+                let _ = s.write_all(&[b'x'; 4096]);
+            }
+        });
+        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+        let url = format!("http://127.0.0.1:{port}/");
+        let resp = client.get(&url).send().await.unwrap();
+        assert!(matches!(
+            read_capped_body(resp, 1000).await,
+            Err(TransportError::Body)
+        ));
+        let resp = client.get(&url).send().await.unwrap();
+        assert_eq!(read_capped_body(resp, 8192).await.unwrap().len(), 4096);
+    }
 
     #[test]
     fn form_bodies_encode_like_java() {
