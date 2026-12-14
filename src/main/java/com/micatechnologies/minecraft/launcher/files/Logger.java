@@ -177,7 +177,10 @@ public class Logger
             // Non-POSIX FS — create normally and ACL-tighten below.
         }
         catch ( java.nio.file.FileAlreadyExistsException alreadyExists ) {
-            created = true;  // a prior log remains (rotation didn't fire); reused + truncated below.
+            // A prior log remains (rotation didn't fire). Replace it rather than reuse it, so a
+            // handle someone else opened on the old file does not see this run's log.
+            com.micatechnologies.minecraft.launcher.utilities.FilePermissions.createOwnerOnly( logPath );
+            created = true;
         }
         if ( !created ) {
             var newFile = logFile.createNewFile();

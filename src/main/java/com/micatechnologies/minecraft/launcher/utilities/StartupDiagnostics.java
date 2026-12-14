@@ -126,6 +126,23 @@ public final class StartupDiagnostics
                 Files.move( file, file.resolveSibling( file.getFileName() + ".1" ),
                             StandardCopyOption.REPLACE_EXISTING );
             }
+            if ( !Files.exists( file ) ) {
+                // Owner-only from creation where the file system has POSIX permissions. Kept
+                // self-contained: this runs before the locale is set up, so it must not reach
+                // the Logger or LocalizationManager (FilePermissions logs through both). On
+                // Windows the file inherits the user profile folder's owner-only ACL.
+                try {
+                    Files.createFile( file, java.nio.file.attribute.PosixFilePermissions.asFileAttribute(
+                            java.util.EnumSet.of( java.nio.file.attribute.PosixFilePermission.OWNER_READ,
+                                                  java.nio.file.attribute.PosixFilePermission.OWNER_WRITE ) ) );
+                }
+                catch ( UnsupportedOperationException notPosix ) {
+                    Files.createFile( file );
+                }
+                catch ( java.nio.file.FileAlreadyExistsException raced ) {
+                    // Another launcher process created it first; append to it.
+                }
+            }
             String line = LocalDateTime.now().format( TIME ) + " [pid " + ProcessHandle.current().pid() + "] "
                           + message + System.lineSeparator();
             Files.writeString( file, line, StandardCharsets.UTF_8, StandardOpenOption.CREATE,
