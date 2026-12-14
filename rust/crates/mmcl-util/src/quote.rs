@@ -241,12 +241,18 @@ mod tests {
 
     #[test]
     fn desktop_exec_quote_neutralizes_command_substitution_attempt() {
-        assert_eq!(desktop_exec_quote(Some("$(rm -rf ~)")), r#""\\$(rm -rf ~)""#);
+        assert_eq!(
+            desktop_exec_quote(Some("$(rm -rf ~)")),
+            r#""\\$(rm -rf ~)""#
+        );
     }
 
     #[test]
     fn desktop_exec_quote_neutralizes_backtick_injection_attempt() {
-        assert_eq!(desktop_exec_quote(Some("`rm -rf ~`")), r#""\\`rm -rf ~\\`""#);
+        assert_eq!(
+            desktop_exec_quote(Some("`rm -rf ~`")),
+            r#""\\`rm -rf ~\\`""#
+        );
     }
 
     #[test]
@@ -257,7 +263,10 @@ mod tests {
 
     #[test]
     fn desktop_exec_quote_drops_control_characters() {
-        assert_eq!(desktop_exec_quote(Some("a\nb\r\tc\u{7f}\u{0}d")), "\"abcd\"");
+        assert_eq!(
+            desktop_exec_quote(Some("a\nb\r\tc\u{7f}\u{0}d")),
+            "\"abcd\""
+        );
     }
 
     /// What a desktop does with one quoted `Exec=` argument: the string value's escapes,
@@ -337,7 +346,11 @@ mod tests {
             "100% %u %k %i %%",
             "mmcl://play?name=Alto%20Pack",
         ] {
-            let line = format!("{} -c {}", desktop_exec_quote(Some("/opt/x y/mmcl")), desktop_exec_quote(Some(raw)));
+            let line = format!(
+                "{} -c {}",
+                desktop_exec_quote(Some("/opt/x y/mmcl")),
+                desktop_exec_quote(Some(raw))
+            );
             assert_eq!(
                 desktop_reads(&line),
                 vec!["/opt/x y/mmcl".to_string(), "-c".into(), raw.into()],

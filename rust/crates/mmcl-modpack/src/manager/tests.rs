@@ -291,11 +291,15 @@ async fn a_refreshed_manifest_never_moves_a_pack_into_another_packs_folder() {
     }
     http.on("https://h/b.mmcjson", Reply::Body(body("ALTO", "2").into()));
     // A fresh manager: phase 1 loads from the cache, phase 2 fetches the colliding version.
-    let f = ManifestFetcher::new(m.paths().clone(), http.clone()).with_notifier(Arc::new(|_, _| {}));
+    let f =
+        ManifestFetcher::new(m.paths().clone(), http.clone()).with_notifier(Arc::new(|_, _| {}));
     let m2 = ModPackManager::with_fetcher(f, m.config().clone());
     let before = http.count("https://h/b.mmcjson");
     m2.fetch_installed(true).await;
-    assert!(http.count("https://h/b.mmcjson") > before, "the refresh ran");
+    assert!(
+        http.count("https://h/b.mmcjson") > before,
+        "the refresh ran"
+    );
     let names: Vec<String> = m2.installed_snapshot().iter().map(|p| p.name()).collect();
     assert_eq!(names, ["Alto", "Beta"]);
 }

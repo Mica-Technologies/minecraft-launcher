@@ -16,8 +16,14 @@
 //! `.Verify_State.json.` and `BIN ` as the plain names.
 
 /// Top-level folders the launcher fills itself.
-pub const MANAGED_TOP_LEVEL_FOLDERS: [&str; 6] =
-    ["bin", "libraries", "runtime", "assets", "versions", "natives"];
+pub const MANAGED_TOP_LEVEL_FOLDERS: [&str; 6] = [
+    "bin",
+    "libraries",
+    "runtime",
+    "assets",
+    "versions",
+    "natives",
+];
 
 /// Whether a pack-supplied path (either separator), relative to the pack root, is one the pack
 /// may write. `false` for a blank path, one with a NUL or a `:`, a rooted path, one whose first
@@ -39,9 +45,7 @@ pub fn is_pack_writable(relative_path: &str) -> bool {
 /// Whether a top-level name in the pack root belongs to the launcher: dot-names and the
 /// managed folders (and a name that is nothing but dots and spaces).
 pub fn is_launcher_owned_name(name: &str) -> bool {
-    let key = name
-        .trim_end_matches(['.', ' '])
-        .to_ascii_lowercase();
+    let key = name.trim_end_matches(['.', ' ']).to_ascii_lowercase();
     key.is_empty() || key.starts_with('.') || MANAGED_TOP_LEVEL_FOLDERS.contains(&key.as_str())
 }
 

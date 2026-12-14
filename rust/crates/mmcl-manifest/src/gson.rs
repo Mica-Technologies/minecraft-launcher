@@ -493,7 +493,10 @@ mod tests {
         // follows.
         assert!(nesting_exceeds(&format!("/* ' */{deep}"), 128));
         assert!(nesting_exceeds(&format!("// \"\n{deep}"), 128));
-        assert!(nesting_exceeds(&format!("[\"/*\", '//', \"\\\"\", {deep}"), 128));
+        assert!(nesting_exceeds(
+            &format!("[\"/*\", '//', \"\\\"\", {deep}"),
+            128
+        ));
         assert!(nesting_exceeds(&format!("['\\'', {deep}"), 128));
     }
 

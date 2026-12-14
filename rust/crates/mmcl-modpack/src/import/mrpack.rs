@@ -750,7 +750,11 @@ pub async fn install_prepared_mrpack(
     manager: &Arc<ModPackManager>,
     prepared: PreparedMrpack,
 ) -> Result<MrpackResult> {
-    super::ensure_folder_free(manager, &prepared.pack_name(), &prepared.manifest_file_name())?;
+    super::ensure_folder_free(
+        manager,
+        &prepared.pack_name(),
+        &prepared.manifest_file_name(),
+    )?;
     let r = finish_mrpack(manager.paths(), prepared).await?;
     register(manager, &r.local_manifest_url).await?;
     Ok(r)
@@ -789,7 +793,8 @@ pub async fn import_and_install_mrpack(
     icon_url: Option<&str>,
 ) -> Result<MrpackResult> {
     let http = manager.fetcher().http().clone();
-    let prepared = prepare_mrpack(manager.paths(), http.as_ref(), download_url, slug, icon_url).await?;
+    let prepared =
+        prepare_mrpack(manager.paths(), http.as_ref(), download_url, slug, icon_url).await?;
     install_prepared_mrpack(manager, prepared).await
 }
 

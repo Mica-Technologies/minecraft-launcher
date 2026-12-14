@@ -819,7 +819,11 @@ mod tests {
             loader_jvm_args: Vec::new(),
             icon: None,
         };
-        for bad in [r#"{"profiles":{"other":{"name":"Mine""#, "[1, 2]", "not json"] {
+        for bad in [
+            r#"{"profiles":{"other":{"name":"Mine""#,
+            "[1, 2]",
+            "not json",
+        ] {
             std::fs::write(&file, bad).unwrap();
             assert!(upsert_profile(&file, "k", &inputs).is_err(), "{bad}");
             assert!(remove_profile(&file, "k").is_err(), "{bad}");

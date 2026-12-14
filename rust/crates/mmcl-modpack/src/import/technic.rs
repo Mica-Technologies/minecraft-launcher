@@ -247,9 +247,7 @@ pub async fn import_zip(manager: &Arc<ModPackManager>, zip_file: &Path) -> Resul
             &mut zip,
             &target,
             |n| {
-                is_top_level_jar(n)
-                    || is_launch_script(n)
-                    || !crate::pack_path::is_pack_writable(n)
+                is_top_level_jar(n) || is_launch_script(n) || !crate::pack_path::is_pack_writable(n)
             },
             |n| {
                 if let Some(rel) = n.strip_prefix("mods/")

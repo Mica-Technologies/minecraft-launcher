@@ -123,8 +123,7 @@ pub async fn import_zip(manager: &Arc<ModPackManager>, zip_file: &Path) -> Resul
     })
     .await?
     .map_err(|e| read_err(&e))?;
-    let path = write_imported_manifest(&paths, &manifest_file, &body)
-    .map_err(|e| read_err(&e))?;
+    let path = write_imported_manifest(&paths, &manifest_file, &body).map_err(|e| read_err(&e))?;
     mmcl_log::std(&tf!(
         "log.zipImporter.wroteManifest",
         path.display().to_string(),

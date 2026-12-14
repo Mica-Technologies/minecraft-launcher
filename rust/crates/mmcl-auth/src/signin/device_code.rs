@@ -32,7 +32,11 @@ const MAX_INTERVAL_SECS: u64 = 60;
 
 /// The code's lifetime and the first poll interval from the server's values, each clamped to a
 /// sane range so an out-of-range value can neither overflow a deadline nor stall the flow.
-fn device_code_timing(expires_in: u64, interval: u64, min_interval: Duration) -> (Duration, Duration) {
+fn device_code_timing(
+    expires_in: u64,
+    interval: u64,
+    min_interval: Duration,
+) -> (Duration, Duration) {
     (
         Duration::from_secs(expires_in.clamp(1, MAX_EXPIRES_IN_SECS)),
         Duration::from_secs(interval.min(MAX_INTERVAL_SECS)).max(min_interval),

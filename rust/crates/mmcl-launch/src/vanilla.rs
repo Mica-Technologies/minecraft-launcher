@@ -598,14 +598,24 @@ mod tests {
     #[test]
     fn the_marker_vouches_only_for_the_jar_it_names() {
         let d = tempfile::tempdir().unwrap();
-        let (jar, marker) = (d.path().join("minecraft.jar"), d.path().join(VERIFIED_MARKER));
+        let (jar, marker) = (
+            d.path().join("minecraft.jar"),
+            d.path().join(VERIFIED_MARKER),
+        );
         fs::write(&jar, b"client-jar").unwrap();
         fs::write(&marker, "").unwrap();
         assert!(jar_matches_marker(&jar, &marker, false));
         assert!(!jar_matches_marker(&jar, &marker, true), "an empty marker");
         fs::write(&marker, sha1(b"other")).unwrap();
-        assert!(!jar_matches_marker(&jar, &marker, true), "another jar's hash");
-        fs::write(&marker, format!(" {}\n", sha1(b"client-jar").to_uppercase())).unwrap();
+        assert!(
+            !jar_matches_marker(&jar, &marker, true),
+            "another jar's hash"
+        );
+        fs::write(
+            &marker,
+            format!(" {}\n", sha1(b"client-jar").to_uppercase()),
+        )
+        .unwrap();
         assert!(jar_matches_marker(&jar, &marker, true));
         fs::remove_file(&jar).unwrap();
         assert!(!jar_matches_marker(&jar, &marker, false), "no jar");
@@ -631,7 +641,11 @@ mod tests {
             fs::write(bin.join("minecraft.jar"), b"planted").unwrap();
             fs::write(bin.join(VERIFIED_MARKER), &marker).unwrap();
             download_minecraft_app(&run, &lm, &sink).await.unwrap();
-            assert_eq!(fs::read(bin.join("minecraft.jar")).unwrap(), good, "{marker:?}");
+            assert_eq!(
+                fs::read(bin.join("minecraft.jar")).unwrap(),
+                good,
+                "{marker:?}"
+            );
             assert_eq!(
                 fs::read_to_string(bin.join(VERIFIED_MARKER)).unwrap(),
                 sha1(&good)

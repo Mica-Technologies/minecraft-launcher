@@ -398,8 +398,12 @@ impl FileSync {
     /// ([`crate::pack_path`]) is skipped with a log line rather than failing the launch.
     pub async fn fetch_latest_initial_files(&self) -> Result<()> {
         let root = self.guard_loaded()?;
-        let allowed: Option<Vec<ManifestFile>> =
-            self.pack.manifest().pack_initial_files.as_ref().map(|list| {
+        let allowed: Option<Vec<ManifestFile>> = self
+            .pack
+            .manifest()
+            .pack_initial_files
+            .as_ref()
+            .map(|list| {
                 list.iter()
                     .filter(|f| {
                         let local = f.local.as_deref().unwrap_or("");
