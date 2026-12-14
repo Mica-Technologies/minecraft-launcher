@@ -17,6 +17,8 @@ parking_lot.workspace = true
 raw-window-handle.workspace = true
 rand.workspace = true
 hex.workspace = true
+flate2.workspace = true
+base64.workspace = true
 dirs.workspace = true
 socket2 = "0.6"
 image = { version = "0.25", default-features = false, features = ["png"] }
@@ -34,6 +36,7 @@ windows = { version = "0.62", features = [
     "Win32_System_Com",
     "Win32_System_Com_StructuredStorage",
     "Win32_System_LibraryLoader",
+    "Win32_System_SystemInformation",
     "Win32_System_Variant",
     "Win32_UI_Controls",
     "Win32_UI_HiDpi",

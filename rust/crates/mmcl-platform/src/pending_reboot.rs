@@ -231,7 +231,7 @@ fn read_raw_multi_string(_value: &str) -> Result<Option<String>, String> {
 /// thread. Always an error off Windows.
 #[cfg(windows)]
 pub fn remove_pending_deletes(paths: &[String]) -> Result<i32, String> {
-    crate::win::pending_reboot::run_elevated_removal(paths, &removal_script())
+    crate::win::pending_reboot::run_elevated_removal(&removal_script(paths)?)
 }
 
 /// Off Windows there is nothing to remove: always an error.
@@ -240,17 +240,23 @@ pub fn remove_pending_deletes(_paths: &[String]) -> Result<i32, String> {
     Err("not supported on this OS".to_string())
 }
 
-/// The elevated script (Java's, verbatim apart from the prefix pattern). It reads each value
-/// as .NET does (empty entries kept), appends a backup of the original to `backup.txt` beside
-/// the list first, drops delete pairs whose source (markers and NT prefix removed, as
-/// [`strip_prefix`] does) is listed, and writes the value back, or removes it when nothing is
-/// left. Takes the list file as its only argument.
-pub fn removal_script() -> String {
-    const TEMPLATE: &str = r#"param([string]$ListFile)
-$ErrorActionPreference = 'Stop'
-$targets = @(Get-Content -LiteralPath $ListFile -Encoding UTF8 | ForEach-Object { $_.ToLowerInvariant() })
+/// The elevated script (Java's, verbatim apart from the prefix pattern). The list of `paths`
+/// travels inside it (gzip, then base64), so the elevated side reads nothing from a folder the
+/// user can write to. It reads each value as .NET does (empty entries kept), appends a backup
+/// of the original to a file in Windows' own temp folder first, drops delete pairs whose source
+/// (markers and NT prefix removed, as [`strip_prefix`] does) is listed, and writes the value
+/// back, or removes it when nothing is left.
+pub fn removal_script(paths: &[String]) -> Result<String, String> {
+    use base64::Engine as _;
+    use std::io::Write as _;
+    const TEMPLATE: &str = r#"$ErrorActionPreference = 'Stop'
+$zipped = New-Object System.IO.MemoryStream(,[Convert]::FromBase64String('@LIST@'))
+$gz = New-Object System.IO.Compression.GZipStream($zipped, [System.IO.Compression.CompressionMode]::Decompress)
+$reader = New-Object System.IO.StreamReader($gz, [System.Text.Encoding]::UTF8)
+$targets = @($reader.ReadToEnd() -split "\n" | Where-Object { $_ -ne '' } | ForEach-Object { $_.ToLowerInvariant() })
+$reader.Close()
 $key = [Microsoft.Win32.Registry]::LocalMachine.OpenSubKey('@KEY@', $true)
-$backup = Join-Path (Split-Path -Parent $ListFile) 'backup.txt'
+$backup = Join-Path $env:SystemRoot ('Temp\mmcl-pending-deletes-backup-' + (Get-Date -Format 'yyyyMMddHHmmss') + '.txt')
 foreach ($name in @(@VALUES@)) {
   $v = $key.GetValue($name, $null, 'DoNotExpandEnvironmentNames')
   if ($null -eq $v) { continue }
@@ -274,9 +280,15 @@ exit 0
         .map(|v| format!("'{v}'"))
         .collect::<Vec<_>>()
         .join(",");
-    TEMPLATE
+    let mut gz = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+    gz.write_all(paths.join("\n").as_bytes())
+        .map_err(|e| e.to_string())?;
+    let zipped = gz.finish().map_err(|e| e.to_string())?;
+    let list = base64::engine::general_purpose::STANDARD.encode(zipped);
+    Ok(TEMPLATE
+        .replace("@LIST@", &list)
         .replace("@KEY@", SESSION_MANAGER_KEY)
-        .replace("@VALUES@", &values)
+        .replace("@VALUES@", &values))
 }
 
 #[cfg(test)]
@@ -284,6 +296,26 @@ mod tests {
     use super::*;
 
     const INSTALL: &str = r"C:\Program Files\Mica Minecraft Launcher (Rust)";
+
+    #[test]
+    fn the_removal_script_carries_its_list_and_backs_up_under_windows() {
+        use base64::Engine as _;
+        use std::io::Read as _;
+        let paths = strings(&[r"C:\Program Files\M\a.exe", r"C:\Users\O'Neil\b.dll"]);
+        let script = removal_script(&paths).unwrap();
+        assert!(!script.contains("ListFile") && !script.contains("param("));
+        assert!(script.contains(r"Join-Path $env:SystemRoot ('Temp\mmcl-pending-deletes-backup-"));
+        let start = script.find("FromBase64String('").unwrap() + "FromBase64String('".len();
+        let end = start + script[start..].find('\'').unwrap();
+        let zipped = base64::engine::general_purpose::STANDARD
+            .decode(&script[start..end])
+            .unwrap();
+        let mut text = String::new();
+        flate2::read::GzDecoder::new(&zipped[..])
+            .read_to_string(&mut text)
+            .unwrap();
+        assert_eq!(text, paths.join("\n"));
+    }
 
     fn exe() -> String {
         format!(r"{INSTALL}\Mica Minecraft Launcher (Rust).exe")
@@ -466,7 +498,7 @@ mod tests {
 
     #[test]
     fn removal_script_targets_session_manager_and_both_values() {
-        let script = removal_script();
+        let script = removal_script(&[]).unwrap();
         assert!(
             script
                 .contains(r"OpenSubKey('SYSTEM\CurrentControlSet\Control\Session Manager', $true)")
@@ -477,13 +509,14 @@ mod tests {
             "only delete entries may be dropped"
         );
         assert!(
-            script.contains("backup.txt"),
+            script.contains("mmcl-pending-deletes-backup-"),
             "the original is backed up first"
         );
         // The prefix pattern is PowerShell's form of strip_prefix.
         assert!(script.contains(r"'^(?:\*\d+|!)*(?:\\\?\?\\)?'"));
         assert!(!script.contains("@KEY@"));
         assert!(!script.contains("@VALUES@"));
+        assert!(!script.contains("@LIST@"));
     }
 
     #[test]

@@ -5,7 +5,6 @@
 
 use std::io;
 use std::os::windows::process::CommandExt;
-use std::path::Path;
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
@@ -40,20 +39,36 @@ pub fn read_raw_multi_string(value: &str) -> Result<Option<String>, String> {
     }
 }
 
-/// Writes `script` and the list of `paths` to a new temp folder and runs the script elevated
-/// (UAC), hidden, waiting up to five minutes. The script backs up the original values beside
-/// itself before changing them. Returns the elevated script's exit code ([`UAC_REFUSED`] when
-/// the prompt was refused).
-pub fn run_elevated_removal(paths: &[String], script: &str) -> Result<i32, String> {
-    let work = std::env::temp_dir().join(format!("mmcl-pfro-{:016x}", rand::random::<u64>()));
-    std::fs::create_dir_all(&work).map_err(|e| format!("{}: {e}", work.display()))?;
-    let list = work.join("paths.txt");
-    let script_file = work.join("remove-pending-deletes.ps1");
-    let mut list_text = paths.join("\r\n");
-    list_text.push_str("\r\n");
-    std::fs::write(&list, list_text).map_err(|e| format!("{}: {e}", list.display()))?;
-    std::fs::write(&script_file, script).map_err(|e| format!("{}: {e}", script_file.display()))?;
-    run_elevated(&script_file, &list).map_err(|e| e.to_string())
+/// Runs `script` elevated (UAC), hidden, waiting up to five minutes. The script, with its list
+/// of paths inside, travels in the command itself (`-EncodedCommand`), so the elevated side
+/// reads nothing from a folder the user can write to. Returns the elevated script's exit code
+/// ([`UAC_REFUSED`] when the prompt was refused).
+pub fn run_elevated_removal(script: &str) -> Result<i32, String> {
+    let powershell = system_powershell().ok_or_else(|| "System32".to_string())?;
+    let outer = elevation_command(&powershell, script)?;
+    run_elevated(&powershell, &outer).map_err(|e| e.to_string())
+}
+
+/// Longest outer command; Windows' own limit is 32767 characters.
+pub(crate) const MAX_COMMAND_CHARS: usize = 30_000;
+
+/// Windows PowerShell by its full path in System32 (from Windows itself), never looked up by
+/// name.
+pub(crate) fn system_powershell() -> Option<String> {
+    let mut buf = [0u16; 512];
+    // SAFETY: the buffer outlives the call and its length is passed.
+    let n =
+        unsafe { windows::Win32::System::SystemInformation::GetSystemDirectoryW(Some(&mut buf)) }
+            as usize;
+    if n == 0 || n >= buf.len() {
+        return None;
+    }
+    let dir = std::path::PathBuf::from(String::from_utf16_lossy(&buf[..n]));
+    Some(
+        dir.join(r"WindowsPowerShell\v1.0\powershell.exe")
+            .to_string_lossy()
+            .into_owned(),
+    )
 }
 
 /// PowerShell single-quoted string content: `'` doubled.
@@ -61,18 +76,21 @@ fn ps_quote(value: &str) -> String {
     value.replace('\'', "''")
 }
 
-/// The outer PowerShell command: starts the script elevated and hidden, waits, and passes its
-/// exit code back (1223 when `Start-Process` throws, i.e. the UAC prompt was refused).
-pub(crate) fn launcher_command(script: &Path, list: &Path) -> String {
-    let inner = format!(
-        "'-NoProfile','-ExecutionPolicy','Bypass','-File','\"{}\"','\"{}\"'",
-        ps_quote(&script.to_string_lossy()),
-        ps_quote(&list.to_string_lossy())
+/// The non-elevated command that starts `script` elevated and hidden, passed whole as an
+/// encoded command, waits, and passes its exit code back (1223 when `Start-Process` throws,
+/// i.e. the UAC prompt was refused). Refused when longer than [`MAX_COMMAND_CHARS`].
+pub(crate) fn elevation_command(powershell: &str, script: &str) -> Result<String, String> {
+    let outer = format!(
+        "try {{ $p = Start-Process -FilePath '{}' -Verb RunAs -Wait -PassThru -WindowStyle Hidden \
+         -ArgumentList '-NoProfile','-NonInteractive','-EncodedCommand','{}'; exit $p.ExitCode }} \
+         catch {{ exit {UAC_REFUSED} }}",
+        ps_quote(powershell),
+        encode_command(script)
     );
-    format!(
-        "try {{ $p = Start-Process powershell.exe -Verb RunAs -Wait -PassThru -WindowStyle Hidden \
-         -ArgumentList {inner}; exit $p.ExitCode }} catch {{ exit {UAC_REFUSED} }}"
-    )
+    if outer.chars().count() > MAX_COMMAND_CHARS {
+        return Err("Too many files to fix in one step".to_string());
+    }
+    Ok(outer)
 }
 
 /// `-EncodedCommand` form of `command`: base64 of its UTF-16LE bytes. Avoids every layer of
@@ -109,10 +127,10 @@ fn base64(bytes: &[u8]) -> String {
     out
 }
 
-fn run_elevated(script: &Path, list: &Path) -> io::Result<i32> {
-    let mut child = Command::new("powershell.exe")
-        .args(["-NoProfile", "-NonInteractive", "-EncodedCommand"])
-        .arg(encode_command(&launcher_command(script, list)))
+fn run_elevated(powershell: &str, outer: &str) -> io::Result<i32> {
+    let mut child = Command::new(powershell)
+        .args(["-NoProfile", "-NonInteractive", "-Command"])
+        .arg(outer)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
@@ -138,6 +156,7 @@ fn run_elevated(script: &Path, list: &Path) -> io::Result<i32> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::path::Path;
 
     #[test]
     fn base64_matches_the_standard_alphabet_and_padding() {
@@ -151,15 +170,23 @@ mod tests {
     }
 
     #[test]
-    fn launcher_command_quotes_paths_and_maps_a_refused_prompt() {
-        let cmd = launcher_command(
-            Path::new(r"C:\Users\O'Neil\AppData\Local\Temp\mmcl-pfro-1\remove-pending-deletes.ps1"),
-            Path::new(r"C:\Users\O'Neil\AppData\Local\Temp\mmcl-pfro-1\paths.txt"),
-        );
+    fn the_elevated_step_gets_its_script_inside_the_command() {
+        let ps = r"C:\Win'dows\System32\WindowsPowerShell\v1.0\powershell.exe";
+        let cmd = elevation_command(ps, "exit 0").unwrap();
+        assert!(cmd.starts_with(r"try { $p = Start-Process -FilePath 'C:\Win''dows\System32\"));
         assert!(cmd.contains("-Verb RunAs -Wait -PassThru -WindowStyle Hidden"));
-        assert!(cmd.contains(r#"'"C:\Users\O''Neil\AppData\Local\Temp\mmcl-pfro-1\paths.txt"'"#));
-        assert!(cmd.contains("'-ExecutionPolicy','Bypass','-File'"));
+        assert!(cmd.contains(&format!(
+            "'-NoProfile','-NonInteractive','-EncodedCommand','{}'",
+            encode_command("exit 0")
+        )));
         assert!(cmd.ends_with("catch { exit 1223 }"));
+        assert!(elevation_command(ps, &"x".repeat(MAX_COMMAND_CHARS / 2)).is_err());
+        let real = system_powershell().unwrap();
+        assert!(
+            real.to_ascii_lowercase()
+                .ends_with(r"\system32\windowspowershell\v1.0\powershell.exe")
+        );
+        assert!(Path::new(&real).is_absolute());
     }
 
     /// Reads the real values (read-only): never fails on a normal machine, whatever is queued.
