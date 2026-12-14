@@ -258,7 +258,10 @@ void setStatusCallback( AuthStatusCallback callback )
 - GCM gives confidentiality and tamper detection; salt and IV are fresh per encryption.
 - Per-account folders are owner-only and written atomically; uuids are validated before use as paths.
 - MCP sees account **usernames** only (`get_launcher_status`, `list_running_games`), never uuids or tokens.
-- Signing an account out deletes its whole folder; a session-only account never touches disk.
+- Signing an account out deletes its whole folder, even when an earlier save failed part-way; a session-only account never touches disk.
+- Token, key, config and log files are created owner-only (POSIX mode at creation, owner-only ACL on Windows); on Linux and macOS the config folder is owner-only too.
+- Every signed-in account's access token, the MCP token and the single-instance token are registered with `SensitiveDataRedactor`, which removes them from launcher and game logs whatever shape the line takes.
+- **What the encryption covers.** It protects stored tokens against other OS users and against the files being copied to another machine. It does not protect them from programs running as the same OS user, which includes the game and its mods: everything the key is derived from is readable by that user. A shared computer should use a separate OS account per person, and an account signed in without "remember" keeps nothing on disk.
 
 ## Tests
 
