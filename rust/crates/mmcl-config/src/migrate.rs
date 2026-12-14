@@ -28,6 +28,8 @@ pub struct MigrationReport {
     pub v6_urls: usize,
     /// v7: the old default JVM args were replaced.
     pub v7_jvm_args: bool,
+    /// v8: Discord invites were on and were switched off.
+    pub v8_discord_invites: bool,
 }
 
 /// The defaults the "touch every key" step writes when absent, in Java's getter order.
@@ -113,6 +115,9 @@ pub fn migrate(doc: &mut Map<String, Value>) -> MigrationReport {
     if from < 7 {
         report.v7_jvm_args = migrate_default_jvm_args(doc);
     }
+    if from < 8 {
+        report.v8_discord_invites = migrate_discord_invites_off(doc);
+    }
     touched_defaults(doc);
     doc.insert(CONFIG_VERSION_KEY.to_string(), Value::from(CONFIG_VERSION));
     report
@@ -181,6 +186,15 @@ pub fn migrate_default_jvm_args(doc: &mut Map<String, Value>) -> bool {
     }
 }
 
+/// v8: Discord "Join Game" invites became opt-in. They were on by default and the default was
+/// saved on first read, so they are switched off once here; a player who turns them back on
+/// afterwards keeps that choice. Returns whether they were on.
+pub fn migrate_discord_invites_off(doc: &mut Map<String, Value>) -> bool {
+    let was_on = matches!(doc.get(DISCORD_INVITES_ENABLE_KEY), Some(Value::Bool(true)));
+    doc.insert(DISCORD_INVITES_ENABLE_KEY.to_string(), Value::Bool(false));
+    was_on
+}
+
 /// Logs what a migration did, with the Java launcher's messages.
 pub(crate) fn log_report(report: &MigrationReport) {
     if !report.migrated {
@@ -202,6 +216,9 @@ pub(crate) fn log_report(report: &MigrationReport) {
     }
     if report.v7_jvm_args {
         mmcl_log::std(&mmcl_i18n::t!("log.configManager.migrateV7JvmArgs"));
+    }
+    if report.v8_discord_invites {
+        mmcl_log::std(&mmcl_i18n::t!("log.configManager.migrateV8DiscordInvites"));
     }
 }
 
@@ -233,7 +250,7 @@ mod tests {
 
     #[test]
     fn current_or_newer_version_is_untouched() {
-        let mut doc = obj(json!({"configVersion": 7, "resizableWindows": false}));
+        let mut doc = obj(json!({"configVersion": 8, "resizableWindows": false}));
         let before = doc.clone();
         assert!(!migrate(&mut doc).migrated);
         assert_eq!(doc, before);
@@ -243,11 +260,29 @@ mod tests {
     }
 
     #[test]
+    fn discord_invites_are_switched_off_once_for_existing_configs() {
+        let mut doc = obj(json!({"configVersion": 7, "discordInvites": true}));
+        let r = migrate(&mut doc);
+        assert!(r.v8_discord_invites, "it changed something");
+        assert_eq!(doc["discordInvites"], json!(false));
+        // Turned back on afterwards: the choice is kept.
+        doc.insert("discordInvites".into(), json!(true));
+        assert!(!migrate(&mut doc).migrated);
+        assert_eq!(doc["discordInvites"], json!(true));
+        // Already off, or absent: switched off, nothing to report.
+        let mut off = obj(json!({"configVersion": 7, "discordInvites": false}));
+        assert!(!migrate(&mut off).v8_discord_invites);
+        let mut absent = obj(json!({"configVersion": 3}));
+        assert!(!migrate(&mut absent).v8_discord_invites);
+        assert_eq!(absent["discordInvites"], json!(false));
+    }
+
+    #[test]
     fn non_numeric_version_counts_as_zero() {
         let mut doc = obj(json!({"configVersion": "garbage"}));
         let r = migrate(&mut doc);
         assert_eq!(r.from, 0);
-        assert_eq!(doc["configVersion"], json!(7));
+        assert_eq!(doc["configVersion"], json!(8));
     }
 
     #[test]
@@ -312,6 +347,8 @@ mod tests {
             [
                 "configVersion",
                 "theme",
+                // Written by the v8 step, before the defaults are touched (as in Java).
+                "discordInvites",
                 "minRAM",
                 "maxRAM",
                 "debug",
@@ -328,11 +365,10 @@ mod tests {
                 "proxyType",
                 "vanillaVersions",
                 "lwjglArmPatch",
-                "discordInvites",
             ]
         );
         assert_eq!(doc["theme"], json!("Dark"));
-        assert_eq!(doc["configVersion"], json!(7));
+        assert_eq!(doc["configVersion"], json!(8));
         assert_eq!(doc["jvmArgs"], json!(JVM_ARGS_VALUE_DEFAULT));
         assert_eq!(doc["proxyPort"], json!(8080));
     }

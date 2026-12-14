@@ -47,7 +47,7 @@ fn get_or_init_keys_persist_their_defaults() {
     assert!(!c.debug_logging());
     assert!(c.enhanced_logging());
     assert!(c.discord_rpc());
-    assert!(c.discord_invites());
+    assert!(!c.discord_invites(), "invites are opt-in");
     assert!(c.resizable_windows());
     assert!(!c.in_game_console());
     assert!(!c.running_games_docked());

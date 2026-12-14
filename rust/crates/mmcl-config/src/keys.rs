@@ -5,7 +5,7 @@
 //! one.
 
 /// Schema version of the document. Bump in lockstep with Java's `ConfigConstants.CONFIG_VERSION`.
-pub const CONFIG_VERSION: i64 = 7;
+pub const CONFIG_VERSION: i64 = 8;
 pub const CONFIG_VERSION_KEY: &str = "configVersion";
 
 // ---- runtime -------------------------------------------------------------------------------
@@ -154,7 +154,7 @@ pub const LOG_ENHANCED_ENABLE_DEFAULT: bool = true;
 pub const DISCORD_RPC_ENABLE_KEY: &str = "discordRpc";
 pub const DISCORD_RPC_ENABLE_DEFAULT: bool = true;
 pub const DISCORD_INVITES_ENABLE_KEY: &str = "discordInvites";
-pub const DISCORD_INVITES_ENABLE_DEFAULT: bool = true;
+pub const DISCORD_INVITES_ENABLE_DEFAULT: bool = false;
 pub const RESIZE_WINDOWS_ENABLE_KEY: &str = "resizableWindows";
 pub const RESIZE_WINDOWS_ENABLE_DEFAULT: bool = true;
 pub const INGAME_CONSOLE_ENABLE_KEY: &str = "inGameConsole";

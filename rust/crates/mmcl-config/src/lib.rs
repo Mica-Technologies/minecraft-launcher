@@ -84,6 +84,7 @@ mod tests {
             "log.configManager.migrateV5ResizeWindows",
             "log.configManager.migrateV6Urls",
             "log.configManager.migrateV7JvmArgs",
+            "log.configManager.migrateV8DiscordInvites",
             "log.configManager.jvmArgsValidationFailed",
             "log.configManager.exportFailed",
             "log.configManager.importFailed",

@@ -71,7 +71,7 @@ fn missing_file_gets_first_run_defaults_and_is_written() {
     assert_eq!(
         Value::Object(doc),
         json!({
-            "configVersion": 7, "minRAM": 512, "maxRAM": 2048, "debug": false,
+            "configVersion": 8, "minRAM": 512, "maxRAM": 2048, "debug": false,
             "discordRpc": true, "resizableWindows": true, "modpacks": []
         })
     );
@@ -111,7 +111,7 @@ fn corrupt_shapes_are_quarantined_and_replaced_by_defaults() {
         assert_eq!(errors.load(Ordering::SeqCst), 1, "{name}: user told once");
         assert_eq!(store.get_i64(MAX_RAM_KEY, 0), 2048, "{name}");
         store.flush();
-        assert_eq!(read_doc(&file)[CONFIG_VERSION_KEY], json!(7), "{name}");
+        assert_eq!(read_doc(&file)[CONFIG_VERSION_KEY], json!(8), "{name}");
     }
 }
 
@@ -154,7 +154,7 @@ fn old_versions_migrate_on_open_and_are_written() {
     assert!(store.has_pending_write());
     store.flush();
     let doc = read_doc(&file);
-    assert_eq!(doc["configVersion"], json!(7));
+    assert_eq!(doc["configVersion"], json!(8));
     assert_eq!(doc["resizableWindows"], json!(true));
     assert_eq!(
         doc["modpacks"],
@@ -169,7 +169,8 @@ fn old_versions_migrate_on_open_and_are_written() {
         json!(format!("{V6_HOST_PREFIX}packs/a.mmcjson"))
     );
     assert_eq!(doc["jvmArgs"], json!(JVM_ARGS_VALUE_DEFAULT));
-    assert_eq!(doc["discordInvites"], json!(true));
+    // Invites became opt-in: an existing config has them switched off once.
+    assert_eq!(doc["discordInvites"], json!(false));
 }
 
 #[test]
@@ -195,7 +196,7 @@ fn debounce_coalesces_a_burst_into_one_write() {
     let dir = tempfile::tempdir().unwrap();
     let file = config_file(dir.path());
     fs::create_dir_all(file.parent().unwrap()).unwrap();
-    fs::write(&file, br#"{"configVersion":7}"#).unwrap();
+    fs::write(&file, br#"{"configVersion":8}"#).unwrap();
     let store = ConfigStore::open_with(file.clone(), StoreHooks::silent(), options(150));
     assert!(!store.has_pending_write(), "a current file needs no write");
     for i in 0..25 {
@@ -221,7 +222,7 @@ fn durable_set_persists_without_a_pending_write() {
     let dir = tempfile::tempdir().unwrap();
     let file = config_file(dir.path());
     fs::create_dir_all(file.parent().unwrap()).unwrap();
-    fs::write(&file, br#"{"configVersion":7}"#).unwrap();
+    fs::write(&file, br#"{"configVersion":8}"#).unwrap();
     let store = ConfigStore::open_with(file.clone(), StoreHooks::silent(), options(60_000));
     let config = Config::new(store.clone());
     assert!(!store.has_pending_write());
@@ -242,7 +243,7 @@ fn flush_never_returns_before_a_due_debounced_write_lands() {
     let dir = tempfile::tempdir().unwrap();
     let file = config_file(dir.path());
     fs::create_dir_all(file.parent().unwrap()).unwrap();
-    fs::write(&file, br#"{"configVersion":7}"#).unwrap();
+    fs::write(&file, br#"{"configVersion":8}"#).unwrap();
     let store = ConfigStore::open_with(file.clone(), StoreHooks::silent(), options(1));
     for i in 0..150 {
         store.set_value(MIN_RAM_KEY, json!(i));
@@ -258,7 +259,7 @@ fn dropping_the_store_writes_a_pending_change() {
     let dir = tempfile::tempdir().unwrap();
     let file = config_file(dir.path());
     fs::create_dir_all(file.parent().unwrap()).unwrap();
-    fs::write(&file, br#"{"configVersion":7}"#).unwrap();
+    fs::write(&file, br#"{"configVersion":8}"#).unwrap();
     {
         let store = ConfigStore::open_with(file.clone(), StoreHooks::silent(), options(60_000));
         store.set_value(THEME_KEY, json!("Creeper"));
@@ -290,7 +291,7 @@ fn a_write_failure_is_reported_and_leaves_no_tmp() {
 }
 
 /// A config as the Java launcher writes it: compact Gson output with HTML-safe escapes.
-const JAVA_SAMPLE: &str = r#"{"configVersion":7,"minRAM":1024,"maxRAM":6144,"debug":false,"discordRpc":true,"resizableWindows":true,"modpacks":["https://micauseaststorage.blob.core.windows.net/mc-launcher-api/alto.mmcjson","https://example.com/p.mmcjson"],"enhancedLogging":true,"jvmArgs":"-XX:+UseG1GC -XX:MaxGCPauseMillis\u003d50 -XX:G1HeapRegionSize\u003d1M","lastModPack":"https://example.com/p.mmcjson","theme":"Native (Mica)","inGameConsole":false,"proxyEnable":false,"proxyHost":"","proxyPort":8080,"proxyType":"HTTP","vanillaVersions":["1.20.4"],"lwjglArmPatch":true,"discordInvites":true,"windowX":120.0,"windowY":80.5,"windowWidth":1280.0,"windowHeight":800.0,"windowMaximized":false,"localeOverride":"pt-BR","alwaysVerifyOnLaunchByPack":{"https://example.com/p.mmcjson":true},"scanFrequencyByPack":{"https://example.com/p.mmcjson":"EVERY_TIME"},"accountOverrideByPack":{"vanilla:1.20.4":"0f5d2c1a-1111-2222-3333-444455556666"},"mcpToolPolicies":"{\"launch_pack\":\"ASK\"}","proxyHost2":"a\u0026b \u003cc\u003e it\u0027s","uiScalePercent":125,"rgbBackend":"chroma-native"}"#;
+const JAVA_SAMPLE: &str = r#"{"configVersion":8,"minRAM":1024,"maxRAM":6144,"debug":false,"discordRpc":true,"resizableWindows":true,"modpacks":["https://micauseaststorage.blob.core.windows.net/mc-launcher-api/alto.mmcjson","https://example.com/p.mmcjson"],"enhancedLogging":true,"jvmArgs":"-XX:+UseG1GC -XX:MaxGCPauseMillis\u003d50 -XX:G1HeapRegionSize\u003d1M","lastModPack":"https://example.com/p.mmcjson","theme":"Native (Mica)","inGameConsole":false,"proxyEnable":false,"proxyHost":"","proxyPort":8080,"proxyType":"HTTP","vanillaVersions":["1.20.4"],"lwjglArmPatch":true,"discordInvites":true,"windowX":120.0,"windowY":80.5,"windowWidth":1280.0,"windowHeight":800.0,"windowMaximized":false,"localeOverride":"pt-BR","alwaysVerifyOnLaunchByPack":{"https://example.com/p.mmcjson":true},"scanFrequencyByPack":{"https://example.com/p.mmcjson":"EVERY_TIME"},"accountOverrideByPack":{"vanilla:1.20.4":"0f5d2c1a-1111-2222-3333-444455556666"},"mcpToolPolicies":"{\"launch_pack\":\"ASK\"}","proxyHost2":"a\u0026b \u003cc\u003e it\u0027s","uiScalePercent":125,"rgbBackend":"chroma-native"}"#;
 
 #[test]
 fn a_java_written_file_round_trips_through_rust() {
@@ -360,7 +361,7 @@ fn import_merges_only_plain_preferences_and_writes_immediately() {
     config.apply_import(&plan);
     let doc = read_doc(&file);
     assert_eq!(doc[THEME_KEY], json!("Dark"));
-    assert_eq!(doc[CONFIG_VERSION_KEY], json!(7));
+    assert_eq!(doc[CONFIG_VERSION_KEY], json!(8));
     assert_eq!(doc[MIN_RAM_KEY], json!(512));
     assert_eq!(doc.get("jvmArgs").cloned(), jvm_before, "never imported");
 
