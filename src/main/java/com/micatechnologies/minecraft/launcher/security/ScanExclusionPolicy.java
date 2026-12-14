@@ -69,7 +69,15 @@ public final class ScanExclusionPolicy
             "resourcepacks",
             "shaderpacks",
             "kubejs",
-            "defaultconfigs" );
+            "defaultconfigs",
+            // Other folders mod loaders, servers or loader mods read code or data packs from.
+            "coremods",
+            "jarmods",
+            "plugins",
+            "saves",
+            "global_packs",
+            "openloader",
+            ".fabric" );
 
     /**
      * Private constructor to prevent instantiation of this utility class.
@@ -118,6 +126,53 @@ public final class ScanExclusionPolicy
      *
      * @since 1.0
      */
+    /**
+     * The exclusions to honour for a scan of {@code packRoot} right now: those
+     * {@link #filterUntrusted} allows, minus any whose folder holds a {@code .jar}, {@code .zip}
+     * or {@code .litemod} file at any depth. An exclusion is for content the scanner need not
+     * read, so a folder that holds code is always scanned.
+     *
+     * @param packRoot  the pack folder being scanned
+     * @param untrusted the exclusions from the pack's manifest
+     *
+     * @return the exclusions to honour
+     *
+     * @since 2026.12
+     */
+    public static List< String > filterForScan( java.nio.file.Path packRoot, List< String > untrusted )
+    {
+        List< String > allowed = new ArrayList<>();
+        for ( String exclusion : filterUntrusted( untrusted ) ) {
+            java.nio.file.Path folder = packRoot.resolve( exclusion.trim().replace( '\\', '/' ) ).normalize();
+            if ( folder.startsWith( packRoot.normalize() ) && holdsArchives( folder ) ) {
+                Logger.logWarningSilent( LocalizationManager.format( "log.scanExclusion.ignored", exclusion,
+                        LocalizationManager.get( "log.scanExclusion.reasonHoldsArchives" ) ) );
+                continue;
+            }
+            allowed.add( exclusion );
+        }
+        return allowed;
+    }
+
+    /** Whether {@code folder} holds a file that could carry code the scanner reads. */
+    static boolean holdsArchives( java.nio.file.Path folder )
+    {
+        if ( !java.nio.file.Files.isDirectory( folder ) ) {
+            return false;
+        }
+        try ( java.util.stream.Stream< java.nio.file.Path > walk = java.nio.file.Files.walk( folder ) ) {
+            return walk.anyMatch( p -> {
+                String n = p.getFileName() == null ? "" : p.getFileName().toString().toLowerCase( Locale.ROOT );
+                return ( n.endsWith( ".jar" ) || n.endsWith( ".zip" ) || n.endsWith( ".litemod" ) )
+                        && java.nio.file.Files.isRegularFile( p );
+            } );
+        }
+        catch ( java.io.IOException | java.io.UncheckedIOException e ) {
+            // Could not look inside: scan it rather than trust the exclusion.
+            return true;
+        }
+    }
+
     static String rejectionReason( String exclusion )
     {
         String normalized = exclusion == null ? "" : exclusion.trim().replace( '\\', '/' );

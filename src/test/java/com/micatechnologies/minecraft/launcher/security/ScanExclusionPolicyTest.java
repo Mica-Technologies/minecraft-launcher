@@ -102,4 +102,33 @@ class ScanExclusionPolicyTest
         assertTrue( ScanExclusionPolicy.filterUntrusted( null ).isEmpty() );
         assertTrue( ScanExclusionPolicy.filterUntrusted( Collections.emptyList() ).isEmpty() );
     }
+
+    @Test
+    void loaderFoldersAreProtected()
+    {
+        for ( String root : java.util.List.of( "coremods", "jarmods", "plugins", "saves", "global_packs",
+                                               "openloader", ".fabric" ) ) {
+            assertNotNull( ScanExclusionPolicy.rejectionReason( root ), root );
+        }
+    }
+
+    @Test
+    void anExcludedFolderHoldingArchivesIsScannedAnyway( @org.junit.jupiter.api.io.TempDir java.nio.file.Path pack )
+            throws Exception
+    {
+        java.nio.file.Files.createDirectories( pack.resolve( "tools/deep" ) );
+        java.nio.file.Files.writeString( pack.resolve( "tools/deep/payload.JAR" ), "x" );
+        java.nio.file.Files.createDirectories( pack.resolve( "screens" ) );
+        java.nio.file.Files.writeString( pack.resolve( "screens/a.png" ), "x" );
+
+        assertEquals( java.util.List.of( "screens" ),
+                      ScanExclusionPolicy.filterForScan( pack, java.util.List.of( "tools", "screens" ) ) );
+    }
+
+    @Test
+    void anExclusionForAMissingFolderIsKept( @org.junit.jupiter.api.io.TempDir java.nio.file.Path pack )
+    {
+        assertEquals( java.util.List.of( "later" ),
+                      ScanExclusionPolicy.filterForScan( pack, java.util.List.of( "later" ) ) );
+    }
 }

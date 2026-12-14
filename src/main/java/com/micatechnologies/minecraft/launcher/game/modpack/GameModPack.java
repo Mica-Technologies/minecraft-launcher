@@ -423,8 +423,8 @@ public class GameModPack extends GameModPackMetadata
         // root) and disarm the malware scan entirely. Rejected entries are
         // logged by the policy.
         List< String > safeScanExclusions =
-                com.micatechnologies.minecraft.launcher.security.ScanExclusionPolicy.filterUntrusted(
-                        getPackScanExclusions() );
+                com.micatechnologies.minecraft.launcher.security.ScanExclusionPolicy.filterForScan(
+                        Path.of( getPackRootFolder() ), getPackScanExclusions() );
 
         Results scanResults = Main.run( scanCoreCount, Path.of( getPackRootFolder() ), emitWalkErrors,
                                         safeScanExclusions, logOutput, null );
