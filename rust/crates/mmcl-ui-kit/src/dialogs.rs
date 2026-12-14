@@ -333,16 +333,49 @@ fn styled_button(id: usize, button: &DialogButton) -> Button {
     }
 }
 
+/// What the Enter key does in a dialog.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum EnterKey {
+    /// Enter chooses the first button (the usual default).
+    #[default]
+    FirstButton,
+    /// Enter cancels: for a question raised from outside the launcher (a link), where a key
+    /// pressed for another window must never confirm it.
+    Cancel,
+}
+
+/// The button index Enter answers with: the first button, or with [`EnterKey::Cancel`] the
+/// cancel button (`None`, a plain close, when there is none).
+pub fn enter_answer(buttons: &[DialogButton], enter: EnterKey) -> Option<usize> {
+    match enter {
+        EnterKey::FirstButton => (!buttons.is_empty()).then_some(0),
+        EnterKey::Cancel => buttons.iter().position(|b| b.role == ButtonRole::Cancel),
+    }
+}
+
+/// The order the platform prompt lists the buttons in, as indexes into `buttons`. The prompt
+/// makes its first button the default, so with [`EnterKey::Cancel`] the cancel buttons go
+/// first.
+pub fn native_order(buttons: &[DialogButton], enter: EnterKey) -> Vec<usize> {
+    let mut order: Vec<usize> = (0..buttons.len()).collect();
+    if enter == EnterKey::Cancel {
+        order.sort_by_key(|&i| buttons[i].role != ButtonRole::Cancel);
+    }
+    order
+}
+
 fn present_component(
     window: &mut Window,
     cx: &mut App,
     spec: DialogSpec,
+    enter: EnterKey,
     slot: Reply<Option<usize>>,
 ) {
     let cancel = spec
         .buttons
         .iter()
         .position(|b| b.role == ButtonRole::Cancel);
+    let enter_answer = enter_answer(&spec.buttons, enter);
     window.open_dialog(cx, move |dialog: Dialog, _window, cx| {
         let footer = div().flex().dir_row().justify_end().gap(u(8.0)).children(
             spec.buttons.iter().enumerate().map(|(i, b)| {
@@ -355,12 +388,12 @@ fn present_component(
         );
         let on_close = slot.clone();
         let on_enter = slot.clone();
-        let has_buttons = !spec.buttons.is_empty();
         dialog
-            // Enter (the `Confirm` action) chooses the first button; Esc closes (cancel role).
+            // Enter (the `Confirm` action) chooses the first button, or cancels when the
+            // question asks for that; Esc closes (cancel role).
             .on_ok(move |_, _, _| {
-                if has_buttons {
-                    reply(&on_enter, Some(0));
+                if let Some(i) = enter_answer {
+                    reply(&on_enter, Some(i));
                 }
                 true
             })
@@ -386,10 +419,17 @@ fn present_component(
     });
 }
 
-fn present_native(window: &mut Window, cx: &mut App, spec: DialogSpec, slot: Reply<Option<usize>>) {
-    let answers: Vec<PromptButton> = spec
-        .buttons
+fn present_native(
+    window: &mut Window,
+    cx: &mut App,
+    spec: DialogSpec,
+    enter: EnterKey,
+    slot: Reply<Option<usize>>,
+) {
+    let order = native_order(&spec.buttons, enter);
+    let answers: Vec<PromptButton> = order
         .iter()
+        .map(|&i| &spec.buttons[i])
         .map(|b| match b.role {
             ButtonRole::Cancel => PromptButton::Cancel(b.label.clone()),
             ButtonRole::Primary => PromptButton::Ok(b.label.clone()),
@@ -406,7 +446,7 @@ fn present_native(window: &mut Window, cx: &mut App, spec: DialogSpec, slot: Rep
         cx,
     );
     cx.spawn(async move |_| {
-        let index = rx.await.ok();
+        let index = rx.await.ok().and_then(|shown| order.get(shown).copied());
         reply(&slot, index);
     })
     .detach();
@@ -444,12 +484,22 @@ pub async fn show(
     spec: DialogSpec,
     owner: Option<AnyWindowHandle>,
 ) -> Option<usize> {
+    show_with(cx, spec, owner, EnterKey::FirstButton).await
+}
+
+/// [`show`] with a choice of what Enter does.
+pub async fn show_with(
+    cx: &AsyncApp,
+    spec: DialogSpec,
+    owner: Option<AnyWindowHandle>,
+    enter: EnterKey,
+) -> Option<usize> {
     let spec = with_clean_title_and_header(spec);
     run(cx, owner, None, move |window, cx, slot| {
         if has_component_root(window) {
-            present_component(window, cx, spec, slot);
+            present_component(window, cx, spec, enter, slot);
         } else {
-            present_native(window, cx, spec, slot);
+            present_native(window, cx, spec, enter, slot);
         }
     })
     .await
@@ -465,15 +515,40 @@ pub async fn ask(
     b2: &str,
     owner: Option<AnyWindowHandle>,
 ) -> Answer {
+    ask_with(
+        cx,
+        title,
+        header,
+        body,
+        b1,
+        b2,
+        owner,
+        EnterKey::FirstButton,
+    )
+    .await
+}
+
+/// [`ask`] with a choice of what Enter does.
+#[allow(clippy::too_many_arguments)]
+pub async fn ask_with(
+    cx: &AsyncApp,
+    title: &str,
+    header: &str,
+    body: &str,
+    b1: &str,
+    b2: &str,
+    owner: Option<AnyWindowHandle>,
+    enter: EnterKey,
+) -> Answer {
     ask_inner(
         cx,
         title,
         header,
         sanitize_single_line(body),
         false,
-        b1,
-        b2,
+        (b1, b2),
         owner,
+        enter,
     )
     .await
 }
@@ -488,15 +563,40 @@ pub async fn ask_multiline(
     b2: &str,
     owner: Option<AnyWindowHandle>,
 ) -> Answer {
+    ask_multiline_with(
+        cx,
+        title,
+        header,
+        body,
+        b1,
+        b2,
+        owner,
+        EnterKey::FirstButton,
+    )
+    .await
+}
+
+/// [`ask_multiline`] with a choice of what Enter does.
+#[allow(clippy::too_many_arguments)]
+pub async fn ask_multiline_with(
+    cx: &AsyncApp,
+    title: &str,
+    header: &str,
+    body: &str,
+    b1: &str,
+    b2: &str,
+    owner: Option<AnyWindowHandle>,
+    enter: EnterKey,
+) -> Answer {
     ask_inner(
         cx,
         title,
         header,
         sanitize_multiline(body),
         true,
-        b1,
-        b2,
+        (b1, b2),
         owner,
+        enter,
     )
     .await
 }
@@ -508,9 +608,9 @@ async fn ask_inner(
     header: &str,
     body: String,
     multiline: bool,
-    b1: &str,
-    b2: &str,
+    (b1, b2): (&str, &str),
     owner: Option<AnyWindowHandle>,
+    enter: EnterKey,
 ) -> Answer {
     let buttons = question_buttons(b1, b2);
     let spec = DialogSpec {
@@ -521,7 +621,7 @@ async fn ask_inner(
         multiline,
         buttons: buttons.clone(),
     };
-    answer_for(&buttons, show(cx, spec, owner).await)
+    answer_for(&buttons, show_with(cx, spec, owner, enter).await)
 }
 
 fn alert_spec(level: DialogLevel, body: String, multiline: bool) -> DialogSpec {
@@ -923,6 +1023,29 @@ mod tests {
         assert_eq!(three[1].role, ButtonRole::Secondary);
         assert_eq!(three[2].role, ButtonRole::Cancel);
         assert_eq!(three[2].label.as_ref(), t!("dialog.button.cancel"));
+    }
+
+    #[test]
+    fn enter_can_be_made_to_cancel() {
+        let two = question_buttons("Launch", "Cancel");
+        assert_eq!(enter_answer(&two, EnterKey::FirstButton), Some(0));
+        assert_eq!(enter_answer(&two, EnterKey::Cancel), Some(1));
+        assert_eq!(
+            answer_for(&two, enter_answer(&two, EnterKey::Cancel)),
+            Answer::Closed
+        );
+        let three = question_buttons("A", "B");
+        assert_eq!(enter_answer(&three, EnterKey::Cancel), Some(2));
+        assert_eq!(enter_answer(&[], EnterKey::FirstButton), None);
+        let ok_only = [DialogButton::new("OK".to_string(), ButtonRole::Primary)];
+        assert_eq!(enter_answer(&ok_only, EnterKey::Cancel), None);
+    }
+
+    #[test]
+    fn the_platform_prompt_lists_cancel_first_when_enter_cancels() {
+        let three = question_buttons("A", "B");
+        assert_eq!(native_order(&three, EnterKey::FirstButton), [0, 1, 2]);
+        assert_eq!(native_order(&three, EnterKey::Cancel), [2, 0, 1]);
     }
 
     #[test]
