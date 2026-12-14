@@ -79,6 +79,11 @@ public final class LoopbackHttpTransport
      * Sets the JDK HTTP server's request time limit and connection cap, unless already set.
      * They are read once, when the JDK's server classes load, so this runs before the first
      * listener is created. Only the MCP transport creates a JDK HTTP server in this launcher.
+     * <p>
+     * No response time limit ({@code sun.net.httpserver.maxRspTime}) is set on purpose: a tool
+     * call's response waits for the user's answer in the consent dialog, which can take
+     * minutes, and a limit would cut it off. Idle connections are closed by the JDK's default
+     * idle interval.
      */
     static void applyServerLimits()
     {
