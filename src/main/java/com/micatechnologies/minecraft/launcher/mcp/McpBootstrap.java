@@ -95,6 +95,22 @@ public final class McpBootstrap
      *
      * @since 3.0
      */
+    /**
+     * Reports whether the MCP server may run in a launcher mode. Only the client (windowed)
+     * launcher runs it: every call that is not auto-approved needs the consent dialog, and a
+     * headless server has no window to show it in.
+     *
+     * @param mode the launcher's mode, {@code null} when not yet known
+     *
+     * @return {@code true} only for client mode
+     *
+     * @since 2026.12
+     */
+    static boolean runsInMode( com.micatechnologies.minecraft.launcher.utilities.objects.GameMode mode )
+    {
+        return mode == com.micatechnologies.minecraft.launcher.utilities.objects.GameMode.CLIENT;
+    }
+
     public static synchronized void startIfEnabled()
     {
         if ( server != null ) {
@@ -110,6 +126,10 @@ public final class McpBootstrap
             return;
         }
         if ( !enabled ) {
+            return;
+        }
+        if ( !runsInMode( com.micatechnologies.minecraft.launcher.config.GameModeManager.getCurrentGameMode() ) ) {
+            Logger.logStd( LocalizationManager.get( "log.mcpBootstrap.serverModeSkipped" ) );
             return;
         }
 

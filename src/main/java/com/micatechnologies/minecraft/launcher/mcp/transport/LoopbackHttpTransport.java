@@ -66,6 +66,35 @@ public final class LoopbackHttpTransport
     private static final int HTTP_THREADS = 8;
 
     /**
+     * Longest time, in seconds, a client may take to send one request's headers and body.
+     * A connection that sends slower is closed. The response side has no limit: a tool call
+     * can wait minutes on the consent dialog.
+     */
+    static final long MAX_REQUEST_SECONDS = 30;
+
+    /** Most connections open at once; further connections wait until one closes. */
+    static final int MAX_CONNECTIONS = 32;
+
+    /**
+     * Sets the JDK HTTP server's request time limit and connection cap, unless already set.
+     * They are read once, when the JDK's server classes load, so this runs before the first
+     * listener is created. Only the MCP transport creates a JDK HTTP server in this launcher.
+     */
+    static void applyServerLimits()
+    {
+        if ( System.getProperty( "sun.net.httpserver.maxReqTime" ) == null ) {
+            System.setProperty( "sun.net.httpserver.maxReqTime", Long.toString( MAX_REQUEST_SECONDS ) );
+        }
+        if ( System.getProperty( "jdk.httpserver.maxConnections" ) == null ) {
+            System.setProperty( "jdk.httpserver.maxConnections", Integer.toString( MAX_CONNECTIONS ) );
+        }
+    }
+
+    static {
+        applyServerLimits();
+    }
+
+    /**
      * Turns one request body into one response body.
      *
      * @since 3.0
