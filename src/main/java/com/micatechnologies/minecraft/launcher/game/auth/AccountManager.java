@@ -257,7 +257,9 @@ public final class AccountManager
         for ( AccountStore.Entry entry : store.list() ) {
             Session session = new Session( entry.uuid() );
             session.remembered = true;
-            session.user = store.readCachedUser( entry.uuid() );
+            // A cached user is only this folder's identity when it names this folder's account.
+            User cachedUser = store.readCachedUser( entry.uuid() );
+            session.user = ( cachedUser != null && entry.uuid().equals( cachedUser.uuid() ) ) ? cachedUser : null;
             session.renewedAtMs = store.readRenewalMs( entry.uuid() );
             session.lastUsedMs = entry.lastUsedMs();
             session.displayName = session.user != null ? session.user.name() : entry.displayName();

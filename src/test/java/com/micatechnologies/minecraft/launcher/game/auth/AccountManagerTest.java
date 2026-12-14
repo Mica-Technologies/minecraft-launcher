@@ -126,6 +126,22 @@ class AccountManagerTest
     }
 
     @Test
+    void aCachedUserForAnotherAccountIsNotLoadedIntoThisOne() throws Exception
+    {
+        AccountManager m = manager( inline );
+        m.addSignedIn( user( 'a', "ta" ), authFile( "a" ), true );
+        m.addSignedIn( user( 'b', "tb" ), authFile( "b" ), true );
+        Path profiles = tempDir.resolve( AccountStore.PROFILES_DIR );
+        java.nio.file.Files.copy( profiles.resolve( uuid( 'b' ) ).resolve( AccountStore.CACHED_USER_FILE ),
+                                  profiles.resolve( uuid( 'a' ) ).resolve( AccountStore.CACHED_USER_FILE ),
+                                  java.nio.file.StandardCopyOption.REPLACE_EXISTING );
+
+        AccountManager restarted = manager( inline );
+        assertNull( restarted.user( uuid( 'a' ) ), "a's folder holds b's identity, so it is not used" );
+        assertEquals( "tb", restarted.user( uuid( 'b' ) ).accessToken() );
+    }
+
+    @Test
     void severalAccountsStaySignedInTogether()
     {
         AccountManager m = manager( inline );
