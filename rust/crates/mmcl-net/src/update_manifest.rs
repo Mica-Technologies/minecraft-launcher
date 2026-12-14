@@ -29,7 +29,10 @@ pub const MAX_SIGNATURE_BYTES: u64 = 1024;
 /// The keys update lists are signed with: key id to raw 32-byte Ed25519 public key (base64).
 /// The private half lives only in the release environment's `UPDATE_SIGNING_KEY` secret. To
 /// rotate, add the new key here in one release and sign later releases with it.
-pub const PRODUCTION_KEYS: &[(&str, &str)] = &[];
+pub const PRODUCTION_KEYS: &[(&str, &str)] = &[(
+    "0182f06a5028f10b",
+    "zFP/rbZf1FHqAQpFebgF0DZrl0XrF0w+v0/ZwcLOjrs=",
+)];
 
 const HEADER: &str = "mmcl-update-manifest 1";
 
@@ -198,6 +201,19 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn every_production_key_id_derives_from_its_key() {
+        assert!(!PRODUCTION_KEYS.is_empty());
+        use base64::Engine;
+        for (id, key) in PRODUCTION_KEYS {
+            let raw = base64::engine::general_purpose::STANDARD
+                .decode(key)
+                .unwrap();
+            assert_eq!(raw.len(), 32, "{id}");
+            assert_eq!(key_id(&raw), *id);
+        }
+    }
     use base64::Engine as _;
     use ring::signature::{Ed25519KeyPair, KeyPair};
 
