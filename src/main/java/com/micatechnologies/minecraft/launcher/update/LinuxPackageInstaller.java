@@ -44,13 +44,34 @@ public final class LinuxPackageInstaller
     /** pkexec's exit code when the user could not be authorized. */
     static final int PKEXEC_NOT_AUTHORIZED = 127;
 
+    /** The script's exit code when the copy root made does not match the verified hash. */
+    static final int CHECKSUM_MISMATCH = 90;
+
+    /**
+     * Runs as root. Copies the package from the user's folder into a new folder only root can
+     * write, checks the copy against the verified hash, and installs the copy, so the package
+     * manager never reads a file the user (or anything running as the user) can still change.
+     * Arguments: the package, its SHA-256, the copy's file name, then the package manager command.
+     */
+    static final String ROOT_SCRIPT = """
+            set -eu
+            PATH=/usr/sbin:/usr/bin:/sbin:/bin
+            src=$1; sum=$2; name=$3; shift 3
+            dir=$(mktemp -d /var/tmp/mmcl-update.XXXXXX)
+            trap 'rm -rf "$dir"' EXIT
+            cp -- "$src" "$dir/$name"
+            printf '%s  %s\n' "$sum" "$dir/$name" | sha256sum -c --status - || exit 90
+            "$@" "$dir/$name"
+            """;
+
     private LinuxPackageInstaller() { /* static-only */ }
 
     /**
      * The command that installs a package file as root.
      *
      * @param kind   {@link InstallKind#LINUX_DEB} or {@link InstallKind#LINUX_RPM}
-     * @param file   the package file; absolute, as the package managers require for local files
+     * @param file   the package file
+     * @param sha256 its verified SHA-256, checked again on root's own copy
      * @param exists whether a program path exists
      *
      * @return the command, starting with {@code pkexec}
@@ -58,18 +79,24 @@ public final class LinuxPackageInstaller
      * @throws IllegalArgumentException for any other kind
      * @since 2026.11
      */
-    static List< String > command( InstallKind kind, Path file, Predicate< Path > exists )
+    static List< String > command( InstallKind kind, Path file, String sha256, Predicate< Path > exists )
     {
         String path = file.toAbsolutePath().toString();
-        return switch ( kind ) {
+        List< String > manager = switch ( kind ) {
             case LINUX_DEB -> exists.test( Path.of( "/usr/bin/apt-get" ) )
-                              ? List.of( "pkexec", "/usr/bin/apt-get", "install", "-y", path )
-                              : List.of( "pkexec", "/usr/bin/dpkg", "-i", path );
+                              ? List.of( "/usr/bin/apt-get", "install", "-y" )
+                              : List.of( "/usr/bin/dpkg", "-i" );
             case LINUX_RPM -> exists.test( Path.of( "/usr/bin/dnf" ) )
-                              ? List.of( "pkexec", "/usr/bin/dnf", "install", "-y", path )
-                              : List.of( "pkexec", "/usr/bin/rpm", "-U", path );
+                              ? List.of( "/usr/bin/dnf", "install", "-y" )
+                              : List.of( "/usr/bin/rpm", "-U" );
             default -> throw new IllegalArgumentException( "Not a Linux package install: " + kind );
         };
+        // apt and dnf pick the handler by the file's extension.
+        String name = kind == InstallKind.LINUX_DEB ? "update.deb" : "update.rpm";
+        List< String > command = new java.util.ArrayList<>( List.of( "/usr/bin/pkexec", "/bin/sh", "-c", ROOT_SCRIPT,
+                                                                     "sh", path, sha256, name ) );
+        command.addAll( manager );
+        return command;
     }
 
     /**
@@ -84,9 +111,12 @@ public final class LinuxPackageInstaller
      */
     static void install( StagedUpdate staged, ProcessRunner runner ) throws IOException
     {
-        int code = runner.run( command( staged.kind(), staged.file(), Files::exists ) );
+        int code = runner.run( command( staged.kind(), staged.file(), staged.sha256(), Files::exists ) );
         if ( code == PKEXEC_DISMISSED || code == PKEXEC_NOT_AUTHORIZED ) {
             throw new UpdateCancelledException( "The administrator password prompt was dismissed" );
+        }
+        if ( code == CHECKSUM_MISMATCH ) {
+            throw new UpdateStager.ChecksumMismatchException( "The package changed after it was checked" );
         }
         if ( code != 0 ) {
             throw new IOException( "The package manager stopped with exit code " + code );

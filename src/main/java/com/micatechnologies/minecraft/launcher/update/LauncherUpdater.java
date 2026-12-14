@@ -211,7 +211,7 @@ public final class LauncherUpdater
                         self.pid(), parent.map( ProcessHandle::pid ),
                         parent.flatMap( p -> p.info().command() ), starter );
                 // The MSI stays staged until msiexec has read it; the next start removes it.
-                WindowsMsiInstaller.schedule( staged.file(), staged.kind() == InstallKind.WINDOWS_MSI_SYSTEM, pids,
+                WindowsMsiInstaller.schedule( staged.file(), staged.sha256(), staged.kind() == InstallKind.WINDOWS_MSI_SYSTEM, pids,
                                               relaunch ? starter : null, helperLog(), ProcessRunner.system() );
                 markHandoffScheduled();
                 return AfterInstall.EXIT;
