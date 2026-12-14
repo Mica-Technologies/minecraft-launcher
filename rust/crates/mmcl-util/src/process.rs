@@ -16,7 +16,7 @@ use std::thread;
 
 use mmcl_i18n::tf;
 
-use crate::redact::redact;
+use mmcl_log::redact;
 
 /// What happens to a child's standard streams.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

@@ -350,6 +350,7 @@ fn bind_exclusive(port: u16) -> io::Result<TcpListener> {
 
 fn write_token(file: &Path) -> String {
     let token = new_token();
+    mmcl_log::redact::register_secret(&token);
     let write = || -> io::Result<()> {
         if let Some(parent) = file.parent() {
             std::fs::create_dir_all(parent)?;
@@ -375,9 +376,9 @@ fn read_token(file: &Path) -> Option<String> {
     if !file.is_file() {
         return None;
     }
-    std::fs::read_to_string(file)
-        .ok()
-        .map(|s| s.trim().to_string())
+    let token = std::fs::read_to_string(file).ok()?.trim().to_string();
+    mmcl_log::redact::register_secret(&token);
+    Some(token)
 }
 
 fn accept_loop(

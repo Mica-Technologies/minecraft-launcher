@@ -7,7 +7,6 @@
 //! - [`jvm_args`]: custom JVM argument validation and hardware-tuned G1 defaults.
 //! - [`uri`]: a strict, non-normalising parser with `java.net.URI.create` semantics.
 //! - [`url_validation`]: the http/https gate for author-supplied links.
-//! - [`redact`]: token and UUID scrubbing for logs and command lines.
 //! - [`json`]: Gson-compatible parsing and printing, null-safe getters, `StringOrArray`.
 //! - [`units`]: localized byte sizes and rates.
 //! - [`hash`]: SHA-1 / SHA-256 / MD5 and constant-time verification.
@@ -32,7 +31,6 @@ pub mod profiler;
 pub mod progress;
 pub mod quote;
 pub mod recent;
-pub mod redact;
 pub mod startup_log;
 pub mod tasks;
 pub mod throttle;

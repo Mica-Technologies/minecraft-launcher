@@ -151,7 +151,9 @@ impl McpBootstrap {
             Err(e) => match e.downcast_ref::<McpError>() {
                 Some(McpError::PortInUse(port)) => {
                     // A client may already have sent the token to whatever holds the port.
-                    config.set_token(&token::generate());
+                    let fresh = token::generate();
+                    mmcl_log::redact::register_secret(&fresh);
+                    config.set_token(&fresh);
                     *self.port_in_use.lock() = Some(*port);
                     logging::error("log.mcpBootstrap.portInUse", &[&port.to_string()]);
                 }
@@ -270,18 +272,22 @@ impl McpBootstrap {
     pub fn ensure_token(&self) -> String {
         let config = self.host.config();
         let c2 = config.clone();
-        token::ensure::<BoxError, _, _>(
+        let t = token::ensure::<BoxError, _, _>(
             || Ok(config.token()),
             |t| {
                 c2.set_token(t);
                 Ok(())
             },
-        )
+        );
+        // Never written to a log in full.
+        mmcl_log::redact::register_secret(&t);
+        t
     }
 
     /// Replaces the token, restarts the server with it, and returns it.
     pub fn regenerate_token(&self) -> String {
         let t = token::generate();
+        mmcl_log::redact::register_secret(&t);
         self.host.config().set_token(&t);
         logging::std("log.mcpBootstrap.tokenRegenerated", &[]);
         self.refresh();

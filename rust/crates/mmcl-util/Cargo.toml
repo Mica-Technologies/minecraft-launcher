@@ -9,6 +9,7 @@ authors.workspace = true
 [dependencies]
 mmcl-core.workspace = true
 mmcl-i18n.workspace = true
+mmcl-log.workspace = true
 mmcl-manifest.workspace = true
 serde.workspace = true
 serde_json.workspace = true

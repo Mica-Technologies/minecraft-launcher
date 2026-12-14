@@ -662,6 +662,7 @@ impl Inner {
                 .store
                 .read_cached_user(&entry.uuid)
                 .filter(|u| u.uuid == entry.uuid);
+            register_token_for_redaction(s.user.as_ref());
             s.renewed_at_ms = self.store.read_renewal_ms(&entry.uuid);
             s.last_used_ms = entry.last_used_ms;
             s.display_name = match &s.user {
@@ -765,6 +766,7 @@ impl Inner {
             // An older stored copy would otherwise come back on the next start.
             self.store.remove(&uuid);
         }
+        register_token_for_redaction(Some(&user));
         session.user = Some(user);
         if make_default || st.default_uuid.is_none() {
             st.default_uuid = Some(uuid);
@@ -797,6 +799,7 @@ impl Inner {
                 session.pending = None;
                 match &result {
                     Ok(r) => {
+                        register_token_for_redaction(Some(&r.user));
                         session.user = Some(r.user.clone());
                         session.display_name = r.user.name.clone();
                         session.renewed_at_ms = now;
@@ -905,6 +908,13 @@ impl Inner {
                 mmcl_log::warn_silent(&tf!("log.accountStore.listenerFailed", "panic"));
             }
         }
+    }
+}
+
+/// Lets the log redactor replace an account's access token wherever it appears.
+fn register_token_for_redaction(user: Option<&User>) {
+    if let Some(token) = user.and_then(|u| u.access_token.as_deref()) {
+        mmcl_log::redact::register_secret(token);
     }
 }
 
@@ -1052,6 +1062,16 @@ mod tests {
         assert!(!fx.dir.path().join(PROFILES_DIR).join(uuid('a')).exists());
         assert!(fx.inline().accounts().is_empty(), "gone after a restart");
         assert!(m.remove(&uuid('a')));
+    }
+
+    #[test]
+    fn a_signed_in_accounts_token_is_never_logged() {
+        let fx = Fixture::new();
+        let token = "redact-me-access-token-0123456789";
+        fx.inline()
+            .add_signed_in(user('c', token), auth_file("c"), false, true);
+        let line = format!("java -Dfoo={token} Main {token}");
+        assert!(!mmcl_log::redact(&line).contains(token));
     }
 
     #[test]

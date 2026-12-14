@@ -28,7 +28,7 @@ pub fn load_or_create(file: &Path) -> String {
         tracing::info!(
             "{} {}",
             t!("NEW_CLIENT_TOKEN_TEXT"),
-            crate::redact::REDACTED
+            mmcl_log::redact::REDACTED
         );
         let written = file
             .parent()
@@ -43,7 +43,7 @@ pub fn load_or_create(file: &Path) -> String {
     tracing::debug!(
         "{} {}",
         t!("LOADED_CLIENT_TOKEN_TEXT"),
-        crate::redact::REDACTED
+        mmcl_log::redact::REDACTED
     );
     token
 }

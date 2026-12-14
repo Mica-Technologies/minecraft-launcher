@@ -2,9 +2,13 @@
 
 //! Scrubs credentials out of text before it reaches a log (Java `SensitiveDataRedactor`).
 //!
-//! [`redact`] runs on every launcher log line. It removes the values of `--accessToken` and
+//! [`redact`] runs on every launcher log line. It first replaces every live secret the launcher
+//! holds ([`register_secret`]: each signed-in account's access token, the MCP token and the
+//! single-instance token) wherever it occurs; then removes the values of `--accessToken` and
 //! `--clientToken` (space or `=` separated) and the token in a legacy `token:<token>:<uuid>`
-//! session string, keeping the trailing UUID on purpose so the line stays recognisable.
+//! session string, keeping the trailing UUID on purpose so the line stays recognisable; and as a
+//! backstop JSON Web Tokens, `Bearer` and Xbox authorization values, OAuth token fields in
+//! JSON, authorization codes in URLs and passwords inside URLs.
 //!
 //! [`redact_strict`] is for text that leaves the machine or reaches another process (MCP output,
 //! shared crash reports): it does everything [`redact`] does and also removes dashed UUIDs and
@@ -28,6 +32,51 @@ static CLIENT_TOKEN: LazyLock<Regex> =
 static LEGACY_SESSION: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"token:[A-Za-z0-9._-]+:([0-9a-fA-F-]{32,36})").expect("legacy session pattern")
 });
+
+static JWT: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?-u:\b)eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]+")
+        .expect("jwt pattern")
+});
+
+static BEARER: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r#"(?i)((?-u:\b)Bearer\s+)[^\s"',;]+"#).expect("bearer pattern"));
+
+static XBL: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r#"(XBL3\.0 x=)[^;\s]+;[^\s"',]+"#).expect("xbl pattern"));
+
+static JSON_TOKEN: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r#"("(?:access|refresh|id)_token"\s*:\s*")[^"]+(")"#).expect("json token pattern")
+});
+
+static AUTH_CODE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r#"([?&]code=)[^&\s"']+"#).expect("auth code pattern"));
+
+static URL_USERINFO: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"(://)[^/\s:@]+:[^/\s@]+@").expect("url userinfo pattern"));
+
+/// Shortest secret that is registered: shorter values would replace ordinary words.
+pub const MIN_SECRET_LENGTH: usize = 12;
+
+static LIVE_SECRETS: LazyLock<parking_lot::RwLock<Vec<String>>> =
+    LazyLock::new(|| parking_lot::RwLock::new(Vec::new()));
+
+/// Registers a secret the launcher holds (an access token, the MCP token, the single-instance
+/// token) so [`redact`] replaces it wherever it occurs. Values shorter than
+/// [`MIN_SECRET_LENGTH`] characters are ignored.
+pub fn register_secret(secret: &str) {
+    if secret.chars().count() < MIN_SECRET_LENGTH {
+        return;
+    }
+    let mut set = LIVE_SECRETS.write();
+    if !set.iter().any(|s| s == secret) {
+        set.push(secret.to_string());
+    }
+}
+
+/// Forgets a registered secret.
+pub fn forget_secret(secret: &str) {
+    LIVE_SECRETS.write().retain(|s| s != secret);
+}
 
 static UUID_DASHED: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"\b[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}\b")
@@ -53,9 +102,21 @@ pub fn redact(input: &str) -> Cow<'_, str> {
     if input.is_empty() {
         return Cow::Borrowed(input);
     }
-    let out = replace(Cow::Borrowed(input), &ACCESS_TOKEN, "${1}${2}[REDACTED]");
+    let mut out = Cow::Borrowed(input);
+    for secret in LIVE_SECRETS.read().iter() {
+        if out.contains(secret.as_str()) {
+            out = Cow::Owned(out.replace(secret.as_str(), REDACTED));
+        }
+    }
+    let out = replace(out, &ACCESS_TOKEN, "${1}${2}[REDACTED]");
     let out = replace(out, &CLIENT_TOKEN, "${1}${2}[REDACTED]");
-    replace(out, &LEGACY_SESSION, "token:[REDACTED]:${1}")
+    let out = replace(out, &LEGACY_SESSION, "token:[REDACTED]:${1}");
+    let out = replace(out, &JWT, REDACTED);
+    let out = replace(out, &BEARER, "${1}[REDACTED]");
+    let out = replace(out, &XBL, "${1}[REDACTED]");
+    let out = replace(out, &JSON_TOKEN, "${1}[REDACTED]${2}");
+    let out = replace(out, &AUTH_CODE, "${1}[REDACTED]");
+    replace(out, &URL_USERINFO, "${1}[REDACTED]@")
 }
 
 /// [`redact`] plus every dashed UUID and bare 32-hex run, and the user's home folder shown
@@ -122,6 +183,52 @@ mod tests {
 
     fn rs(s: String) -> String {
         redact_strict(&s).into_owned()
+    }
+
+    #[test]
+    fn a_live_secret_is_removed_wherever_it_appears() {
+        let token = "live-token-0123456789-abcdef";
+        register_secret(token);
+        register_secret("short");
+        for line in [
+            format!("java -Dfoo={token} -jar x.jar"),
+            format!("java -cp x.jar Main {token} --demo"),
+            format!("{{\"t\":\"{token}\"}}"),
+        ] {
+            let out = r(line);
+            assert!(!out.contains(token), "{out}");
+            assert!(out.contains(REDACTED));
+        }
+        assert_eq!(r("a short word".into()), "a short word");
+        forget_secret(token);
+        assert_eq!(r(format!("x {token}")), format!("x {token}"));
+    }
+
+    #[test]
+    fn backstop_patterns_catch_token_shapes() {
+        let jwt = "eyJhbGciOiJSUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.c2lnbmF0dXJlLXBhcnQ";
+        assert_eq!(r(format!("got {jwt} ok")), "got [REDACTED] ok");
+        assert_eq!(
+            r("Authorization: Bearer abc.def-123, next".into()),
+            "Authorization: Bearer [REDACTED], next"
+        );
+        assert_eq!(
+            r("Authorization: XBL3.0 x=1234567;eyJsecret-token-value".into()),
+            "Authorization: XBL3.0 x=[REDACTED]"
+        );
+        assert_eq!(
+            r(r#"{"access_token" : "abc", "refresh_token":"def", "id_token":"ghi"}"#.into()),
+            r#"{"access_token" : "[REDACTED]", "refresh_token":"[REDACTED]", "id_token":"[REDACTED]"}"#
+        );
+        assert_eq!(
+            r("https://login.live.com/oauth20_desktop.srf?code=M.C123_abc&lc=1033".into()),
+            "https://login.live.com/oauth20_desktop.srf?code=[REDACTED]&lc=1033"
+        );
+        assert_eq!(
+            r("proxy http://user:pa55@proxy.example:8080/".into()),
+            "proxy http://[REDACTED]@proxy.example:8080/"
+        );
+        assert_eq!(r("an ordinary line".into()), "an ordinary line");
     }
 
     #[test]
