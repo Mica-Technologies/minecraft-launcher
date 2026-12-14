@@ -88,13 +88,20 @@ pub fn record_path(metadata_dir: &Path, pack_root: &Path) -> PathBuf {
 /// A digest of what is in a pack's `mods/` folder: every file's relative path (forward
 /// slashes), size and modified time, sorted. A jar added, removed or replaced without a
 /// manifest change changes it, so the scan runs again. Links are listed, never followed. A
-/// missing `mods/` folder has a fixed digest; `None` when the folder cannot be read or holds
+/// missing `mods/` folder (or a plain file in its place) has a fixed digest; `None` when the
+/// folder cannot be read, is itself a link (its contents are not followed, so a change there
+/// could not be seen), or holds
 /// more than [`MAX_LISTED_MOD_FILES`] files (treated as changed).
 pub fn mods_listing_digest(pack_root: &Path) -> Option<String> {
     let mods = pack_root.join("mods");
     match fs::symlink_metadata(&mods) {
         Ok(m) if m.is_dir() => {}
-        _ => return Some(compute_manifest_sha256("no-mods-folder")),
+        Ok(m) if m.is_file() => return Some(compute_manifest_sha256("no-mods-folder")),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            return Some(compute_manifest_sha256("no-mods-folder"));
+        }
+        // A link (or junction) to a folder, or an unreadable entry: treat as changed.
+        _ => return None,
     }
     let mut lines = Vec::new();
     let mut stack = vec![mods.clone()];
@@ -536,6 +543,25 @@ mod tests {
         // A record from before the digest existed scans once.
         let old = VerifyState::successful_scan(None, Some("fp"), None);
         assert!(should_scan_with_mods(Daily, Some(&old), Some("fp"), c, now));
+    }
+
+    #[test]
+    fn a_linked_mods_folder_reads_as_changed() {
+        let root = tempfile::tempdir().unwrap();
+        let real = root.path().join("elsewhere");
+        fs::create_dir_all(&real).unwrap();
+        fs::write(real.join("a.jar"), "a").unwrap();
+        #[cfg(unix)]
+        let linked = std::os::unix::fs::symlink(&real, root.path().join("mods")).is_ok();
+        #[cfg(windows)]
+        let linked = std::os::windows::fs::symlink_dir(&real, root.path().join("mods")).is_ok();
+        #[cfg(not(any(unix, windows)))]
+        let linked = false;
+        if !linked {
+            // Creating links needs a privilege on Windows without developer mode.
+            return;
+        }
+        assert_eq!(mods_listing_digest(root.path()), None);
     }
 
     #[test]
