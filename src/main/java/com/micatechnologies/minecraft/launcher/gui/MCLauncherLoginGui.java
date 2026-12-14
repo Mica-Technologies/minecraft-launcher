@@ -259,10 +259,9 @@ public class MCLauncherLoginGui extends MCLauncherAbstractGui
                     Logger.logDebug( LocalizationManager.get( "log.login.userCancelled" ) );
                 }
                 else {
+                    MicrosoftSignIn.logErrorDetail( callback );
                     Logger.logError( LocalizationManager.format( "log.login.msLoginError",
-                                                                 callback.error().isEmpty()
-                                                                 ? LocalizationManager.get( "login.error.unknown" )
-                                                                 : callback.error() ) );
+                                                                 MicrosoftSignIn.errorForDisplay() ) );
                 }
                 // The WebView is on about:blank now; reload the sign-in page so the user isn't
                 // left on a blank screen. A cancellation isn't an error worth showing.
