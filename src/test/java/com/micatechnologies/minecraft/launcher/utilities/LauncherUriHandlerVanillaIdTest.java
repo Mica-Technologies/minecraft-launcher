@@ -25,7 +25,7 @@ import java.util.List;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
-/** A join link's vanilla version id is checked before the user is asked or anything is stored. */
+/** Join links: the vanilla id is checked before anything is asked or stored, and a pack starts only when confirmed. */
 class LauncherUriHandlerVanillaIdTest
 {
     private static JsonObject version( String id )
@@ -60,5 +60,32 @@ class LauncherUriHandlerVanillaIdTest
         assertFalse( LauncherUriHandler.isListedVanillaId( "1.21.99", versions ) );
         assertFalse( LauncherUriHandler.isListedVanillaId( "1.21", List.of() ) );
         assertFalse( LauncherUriHandler.isListedVanillaId( null, versions ) );
+    }
+
+    /** After a join link installs a pack, it starts only when the user confirms. */
+    @Test
+    void aJoinedPackStartsOnlyAfterConfirmation()
+    {
+        List< String > started = new java.util.ArrayList<>();
+        assertFalse( LauncherUriHandler.launchIfConfirmed( "Pack", pack -> false, started::add ) );
+        assertTrue( started.isEmpty() );
+        assertTrue( LauncherUriHandler.launchIfConfirmed( "Pack", pack -> true, started::add ) );
+        assertTrue( started.contains( "Pack" ) );
+        assertFalse( LauncherUriHandler.launchIfConfirmed( (String) null, pack -> true, started::add ) );
+    }
+
+    /** A long pack name cannot push the host out of the confirmation header. */
+    @Test
+    void theJoinHeaderAlwaysNamesTheHost()
+    {
+        String header = LauncherUriHandler.joinLaunchHeader( "N".repeat( 500 ),
+                                                              "https://packs.example.com/p.json" );
+        String shown = com.micatechnologies.minecraft.launcher.gui.GUIUtilities.sanitizeDialogHeader( header );
+        assertTrue( shown.contains( "packs.example.com" ), shown );
+
+        String longHost = "a".repeat( 200 ) + ".example.com";
+        String shownLong = com.micatechnologies.minecraft.launcher.gui.GUIUtilities.sanitizeDialogHeader(
+                LauncherUriHandler.joinLaunchHeader( "Pack", "https://" + longHost + "/p.json" ) );
+        assertTrue( shownLong.contains( ".example.com" ), shownLong );
     }
 }

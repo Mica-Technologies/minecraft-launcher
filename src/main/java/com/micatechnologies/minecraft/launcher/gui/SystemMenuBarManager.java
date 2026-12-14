@@ -663,6 +663,44 @@ public final class SystemMenuBarManager
                        .endsWith( ModPackConstants.MODPACK_FILE_EXTENSION );
     }
 
+    /**
+     * Asks whether to add the modpack in a file opened from outside the launcher.
+     *
+     * @param file the file
+     * @param ask  asks the user, given the file name; {@code true} to add
+     *
+     * @return {@code true} when the user agreed
+     *
+     * @since 2026.12
+     */
+    static boolean confirmOpenedMmcjson( java.io.File file, java.util.function.Predicate< String > ask )
+    {
+        String fileName = file == null ? "" : file.getName();
+        if ( ask.test( fileName ) ) {
+            return true;
+        }
+        Logger.logStd( LocalizationManager.format( "log.menu.mmcjsonDeclined", fileName ) );
+        return false;
+    }
+
+    /**
+     * Shows the "add this modpack?" question for an opened file. Blocks until answered.
+     *
+     * @param fileName the file's name
+     *
+     * @return {@code true} when the user chose to add it
+     */
+    private static boolean askToAddMmcjson( String fileName )
+    {
+        return GUIUtilities.showQuestionMessage(
+                LocalizationManager.get( "dialog.mmcjson.confirm.title" ),
+                LocalizationManager.format( "dialog.mmcjson.confirm.header", fileName ),
+                LocalizationManager.get( "dialog.mmcjson.confirm.body" ),
+                LocalizationManager.get( "dialog.mmcjson.confirm.button" ),
+                LocalizationManager.get( "dialog.button.cancel" ),
+                MCLauncherGuiController.getTopStageOrNull() ) == 1;
+    }
+
     /** Runs an {@link MmcjsonImporter#importMmcjsonFile(java.io.File)} and toasts
      *  the result. Public-static so {@link com.micatechnologies.minecraft.launcher.LauncherSession}
      *  can drain {@link LauncherCore#consumePendingMmcjsonFiles()} through the same
@@ -673,16 +711,7 @@ public final class SystemMenuBarManager
     {
         // The file came from outside the launcher (opened from the OS or passed on the command
         // line), so nothing is added until the user agrees.
-        String fileName = file == null ? "" : file.getName();
-        int answer = GUIUtilities.showQuestionMessage(
-                LocalizationManager.get( "dialog.mmcjson.confirm.title" ),
-                LocalizationManager.format( "dialog.mmcjson.confirm.header", fileName ),
-                LocalizationManager.get( "dialog.mmcjson.confirm.body" ),
-                LocalizationManager.get( "dialog.mmcjson.confirm.button" ),
-                LocalizationManager.get( "dialog.button.cancel" ),
-                MCLauncherGuiController.getTopStageOrNull() );
-        if ( answer != 1 ) {
-            Logger.logStd( LocalizationManager.format( "log.menu.mmcjsonDeclined", fileName ) );
+        if ( !confirmOpenedMmcjson( file, SystemMenuBarManager::askToAddMmcjson ) ) {
             return;
         }
         try {

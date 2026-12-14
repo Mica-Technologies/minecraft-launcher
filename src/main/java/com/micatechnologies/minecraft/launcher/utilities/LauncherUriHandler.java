@@ -337,9 +337,8 @@ public final class LauncherUriHandler
             if ( installed != null ) {
                 // Installing is not consent to run: a pack from a trusted host installs without
                 // a prompt, so the launch is confirmed on its own, naming where the pack is from.
-                if ( confirmJoinLaunch( installed.getFriendlyName(), url ) ) {
-                    LauncherCore.play( installed );
-                }
+                launchIfConfirmed( installed, pack -> confirmJoinLaunch( pack.getFriendlyName(), url ),
+                                   LauncherCore::play );
             }
             else {
                 Logger.logErrorSilent( LocalizationManager.get( "log.uriHandler.joinPackNotFound" ) );
@@ -469,10 +468,9 @@ public final class LauncherUriHandler
         String name = ( packDisplayName == null || packDisplayName.isBlank() )
                 ? LocalizationManager.get( "dialog.uri.confirmLaunch.unknownPack" )
                 : packDisplayName;
-        String host = hostOf( url );
         int answer = GUIUtilities.showQuestionMessage(
                 LocalizationManager.get( "dialog.uri.confirmLaunch.title" ),
-                LocalizationManager.format( "dialog.uri.confirmJoin.header", name, host ),
+                joinLaunchHeader( name, url ),
                 LocalizationManager.get( "dialog.uri.confirmLaunch.body" ),
                 LocalizationManager.get( "dialog.uri.confirmLaunch.button.launch" ),
                 LocalizationManager.get( "dialog.button.cancel" ),
@@ -482,6 +480,56 @@ public final class LauncherUriHandler
             return false;
         }
         return true;
+    }
+
+    /**
+     * Starts a pack only when the confirmation agrees.
+     *
+     * @param pack    the pack
+     * @param confirm asks the user
+     * @param launch  starts the pack
+     * @param <P>     the pack type
+     *
+     * @return {@code true} when the pack was started
+     *
+     * @since 2026.12
+     */
+    static < P > boolean launchIfConfirmed( P pack, java.util.function.Predicate< P > confirm,
+                                            java.util.function.Consumer< P > launch )
+    {
+        if ( pack == null || !confirm.test( pack ) ) {
+            return false;
+        }
+        launch.accept( pack );
+        return true;
+    }
+
+    /** Most characters of the pack name in the join confirmation's header. */
+    static final int JOIN_NAME_MAX_CHARS = 60;
+
+    /** Most characters of the host in the join confirmation's header; a longer one keeps its end. */
+    static final int JOIN_HOST_MAX_CHARS = 120;
+
+    /**
+     * Builds the join confirmation's header. The pack name comes from the pack and is capped
+     * first, so it can never push the host, which says where the pack comes from, out of the
+     * header. A very long host keeps its end, where the registered domain is.
+     *
+     * @param packName the pack's name
+     * @param url      the pack's manifest URL
+     *
+     * @return the header text
+     *
+     * @since 2026.12
+     */
+    static String joinLaunchHeader( String packName, String url )
+    {
+        String name = UntrustedText.singleLine( packName == null ? "" : packName, JOIN_NAME_MAX_CHARS );
+        String host = hostOf( url );
+        if ( host != null && host.length() > JOIN_HOST_MAX_CHARS ) {
+            host = "\u2026" + host.substring( host.length() - JOIN_HOST_MAX_CHARS );
+        }
+        return LocalizationManager.format( "dialog.uri.confirmJoin.header", name, host );
     }
 
     /** {@code mmcl://open} — bring the launcher to focus. Useful as a "click to surface me"
