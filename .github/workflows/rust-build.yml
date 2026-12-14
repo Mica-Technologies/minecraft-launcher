@@ -56,7 +56,7 @@ jobs:
       tag: ${{ steps.v.outputs.tag }}
       prerelease: ${{ steps.v.outputs.prerelease }}
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           fetch-depth: 0
           fetch-tags: true
@@ -78,7 +78,7 @@ jobs:
     env:
       MMCL_VERSION: ${{ needs.prepare.outputs.version }}
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       - name: Install Rust
         run: |
           rustup toolchain install stable --profile minimal --component rustfmt,clippy
@@ -119,7 +119,7 @@ jobs:
       MMCL_VERSION: ${{ needs.prepare.outputs.version }}
       MAC_SIGNING_IDENTITY: ${{ secrets.MAC_SIGNING_IDENTITY }}
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       - name: Install Rust
         run: |
           rustup toolchain install stable --profile minimal --target ${{ matrix.target }}
@@ -170,32 +170,54 @@ jobs:
         run: |
           if [ -n "$PR" ]; then ref="pr$PR"; else ref="${GITHUB_REF_NAME//\//-}"; fi
           echo "name=rust-${{ matrix.name }}-$ref" >> "$GITHUB_OUTPUT"
-      - uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: ${{ steps.artifact.outputs.name }}
           path: rust/target/dist/release/*
           retention-days: 14
           if-no-files-found: error
 
+  # Rust pre-releases come only from the Rust branch: a tag on any other commit stops here,
+  # before anything is signed or published. No environment of its own, so a run asks for two
+  # approvals in all: one to sign and one to publish.
+  branch-guard:
+    name: Check the tag is on the Rust branch
+    if: startsWith(github.ref, 'refs/tags/rs-')
+    needs: prepare
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          fetch-depth: 0
+      - name: Check the tagged commit is on rewrite/rust-gpui
+        working-directory: .
+        run: |
+          git fetch --no-tags origin rewrite/rust-gpui
+          if ! git merge-base --is-ancestor "$GITHUB_SHA" FETCH_HEAD; then
+            echo "::error::$GITHUB_REF_NAME is not on rewrite/rust-gpui; nothing is signed or published"
+            exit 1
+          fi
+
   sign:
     name: Sign update manifest
     if: startsWith(github.ref, 'refs/tags/rs-')
-    needs: [prepare, package]
+    needs: [prepare, package, branch-guard]
     runs-on: ubuntu-22.04
     # The only job that sees the update signing key. Its environment is protected (required
-    # reviewers, main only), and it cannot write to the repository or its releases. The launchers
-    # install an update only when this job's signed SHA256SUMS lists it.
+    # reviewers and a deployment rule for the Rust pre-release tags), and it cannot write to the
+    # repository or its releases. The launchers install an update only when this job's signed
+    # SHA256SUMS lists it.
     environment: release
     permissions:
       contents: read
     steps:
       - name: Check out the signing script
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           path: sign-src
           sparse-checkout: tools/release
           sparse-checkout-cone-mode: false
-      - uses: actions/download-artifact@v8
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
           path: artifacts
           merge-multiple: true
@@ -215,7 +237,7 @@ jobs:
           # The same files the release job uploads, under the names they are uploaded as.
           mapfile -t files < <(find artifacts -maxdepth 1 -type f \( -name "*.msi" -o -name "*.exe" -o -name "*.dmg" -o -name "*.pkg" -o -name "*.deb" -o -name "*.rpm" -o -name "*.zip" -o -name "*.tar.gz" -o -name "*.AppImage" \) | sort)
           node sign-src/tools/release/sign-update-manifest.mjs "$TAG" signed "${files[@]}"
-      - uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: update-manifest
           path: signed/
@@ -223,15 +245,17 @@ jobs:
   release:
     name: Pre-release
     if: startsWith(github.ref, 'refs/tags/rs-')
-    needs: [prepare, package, sign]
+    needs: [prepare, package, branch-guard, sign]
     runs-on: ubuntu-22.04
+    # Publishing waits for its own approval in the protected release environment.
+    environment: release
     permissions:
       contents: write
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       - name: Install Rust
         run: rustup toolchain install stable --profile minimal && rustup default stable
-      - uses: actions/download-artifact@v8
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
           path: artifacts
           merge-multiple: true
@@ -243,6 +267,20 @@ jobs:
             n="$(basename "$f" | sed -E 's/[^A-Za-z0-9._+-]+/./g; s/\.-/-/g')"
             [ "$n" = "$(basename "$f")" ] || mv -n "$f" "artifacts/$n"
           done
+      - name: Check every file has a signed manifest line
+        # The launcher matches SHA256SUMS lines to release assets by name. A file uploaded without
+        # a matching line would never install as a verified update, so stop before publishing.
+        working-directory: .
+        run: |
+          missing=0
+          while IFS= read -r f; do
+            name=$(basename "$f" | tr " " ".")
+            if ! awk -v n="$name" 'NR > 3 && NF == 2 && $2 == n { found = 1 } END { exit !found }' artifacts/SHA256SUMS; then
+              echo "::error::$name has no line in SHA256SUMS"
+              missing=1
+            fi
+          done < <(find artifacts -maxdepth 1 -type f \( -name "*.msi" -o -name "*.exe" -o -name "*.dmg" -o -name "*.pkg" -o -name "*.deb" -o -name "*.rpm" -o -name "*.zip" -o -name "*.tar.gz" -o -name "*.AppImage" \))
+          exit $missing
       - id: body
         name: Release notes
         run: |

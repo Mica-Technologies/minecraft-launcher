@@ -3,8 +3,10 @@
 //
 //   UPDATE_SIGNING_KEY=<base64 PKCS#8> node tools/release/sign-update-manifest.mjs <tag> <out-dir> <file>...
 //
-// Produces <out-dir>/SHA256SUMS and <out-dir>/SHA256SUMS.sig. Each file is listed under its base
-// name, which must be the name it is uploaded to the release under. The format is fixed: the
+// Produces <out-dir>/SHA256SUMS and <out-dir>/SHA256SUMS.sig. Each file is listed under the name
+// GitHub publishes it as: its base name with each space turned into a dot (GitHub renames uploads
+// that way). A name with any other character outside [A-Za-z0-9._+-] stops the job, because how
+// GitHub would rename it is not known and a list that does not match would refuse every update. The format is fixed: the
 // launchers parse it strictly, so change it only together with them.
 
 import { createHash, createPrivateKey, createPublicKey, sign, verify } from 'node:crypto';
@@ -33,8 +35,8 @@ const keyId = createHash('sha256').update(raw).digest('hex').slice(0, 16);
 
 const entries = new Map();
 for (const file of files) {
-  const name = basename(file);
-  if (!name || /[\/\\\x00-\x1f\x7f]/.test(name) || name !== name.trim()) {
+  const name = basename(file).replace(/ /g, ".");
+  if (!name || !/^[A-Za-z0-9._+-]+$/.test(name)) {
     console.error(`unusable asset name: ${JSON.stringify(name)}`);
     process.exit(1);
   }

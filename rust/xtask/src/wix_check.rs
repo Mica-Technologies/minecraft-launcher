@@ -240,6 +240,47 @@ fn running_gate_is_wired_before_removal() {
 }
 
 #[test]
+fn rust_releases_are_guarded_approved_and_pinned() {
+    let path = workspace_dir().join("../.github/workflows/rust-build.yml");
+    let text = read(&path);
+    let doc: serde_yaml::Value = serde_yaml::from_str(&text).expect("valid YAML");
+    let jobs = &doc["jobs"];
+    for job in ["sign", "release"] {
+        assert_eq!(jobs[job]["environment"].as_str(), Some("release"), "{job}");
+        let needs: Vec<&str> = jobs[job]["needs"]
+            .as_sequence()
+            .unwrap()
+            .iter()
+            .filter_map(|n| n.as_str())
+            .collect();
+        assert!(
+            needs.contains(&"branch-guard"),
+            "{job} needs the branch guard"
+        );
+    }
+    // Only signing and publishing wait for an approval.
+    for job in ["prepare", "branch-guard", "test", "package"] {
+        assert!(jobs[job]["environment"].is_null(), "{job}");
+    }
+    let steps = jobs["release"]["steps"].as_sequence().unwrap();
+    let check = steps
+        .iter()
+        .position(|s| s["name"].as_str() == Some("Check every file has a signed manifest line"))
+        .expect("the release checks the signed list");
+    let publish = steps.len() - 1;
+    assert!(check < publish);
+    // Every action but the cache is pinned to a commit.
+    for line in text.lines().filter(|l| l.contains("uses:")) {
+        let at = line.split('@').nth(1).unwrap_or("");
+        let pinned = at.len() >= 40 && at[..40].bytes().all(|b| b.is_ascii_hexdigit());
+        assert!(
+            pinned || line.contains("actions/cache@"),
+            "unpinned: {line}"
+        );
+    }
+}
+
+#[test]
 fn rust_workflow_parses_and_has_its_jobs() {
     let path = workspace_dir().join("../.github/workflows/rust-build.yml");
     let doc: serde_yaml::Value = serde_yaml::from_str(&read(&path)).expect("valid YAML");
