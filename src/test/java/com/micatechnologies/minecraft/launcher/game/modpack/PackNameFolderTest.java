@@ -45,4 +45,14 @@ class PackNameFolderTest
         assertFalse( GameModPackMetadata.isUsablePackName( null ) );
         assertTrue( GameModPackMetadata.isUsablePackName( "日本 1" ) );
     }
+
+    @org.junit.jupiter.api.Test
+    void namesWithControlCharactersOrQuotesAreRefused()
+    {
+        org.junit.jupiter.api.Assertions.assertTrue( GameModPackMetadata.isUsablePackName( "Paddington's Dream" ) );
+        org.junit.jupiter.api.Assertions.assertTrue( GameModPackMetadata.isUsablePackName( "Forge 1.12.2" ) );
+        org.junit.jupiter.api.Assertions.assertFalse( GameModPackMetadata.isUsablePackName( "Alto\" --mcp" ) );
+        org.junit.jupiter.api.Assertions.assertFalse( GameModPackMetadata.isUsablePackName( "Alto\nline" ) );
+        org.junit.jupiter.api.Assertions.assertFalse( GameModPackMetadata.isUsablePackName( "Alto\u009b" ) );
+    }
 }

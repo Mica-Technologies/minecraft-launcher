@@ -569,19 +569,23 @@ public abstract class GameModPackMetadata
     }
 
     /**
-     * Whether a pack name can name a pack folder: at least one ASCII letter or digit.
-     * A name made only of other characters sanitizes to nothing, which would make the
-     * pack's root the shared installs folder itself.
+     * Whether a pack name can name a pack folder: at least one ASCII letter or digit, and
+     * no control characters or double quotes. A name made only of other characters sanitizes
+     * to nothing, which would make the pack's root the shared installs folder itself; the
+     * name is also placed in shortcuts and launch options, where neither belongs.
      *
      * @param packName a pack name, or {@code null}
      *
-     * @return {@code true} when the sanitized name is not empty
+     * @return {@code true} when the name is usable
      *
      * @since 2026.12
      */
     public static boolean isUsablePackName( String packName )
     {
-        return !sanitizePackName( packName ).isEmpty();
+        if ( sanitizePackName( packName ).isEmpty() ) {
+            return false;
+        }
+        return packName.chars().noneMatch( c -> c < 0x20 || c == 0x7f || ( c >= 0x80 && c <= 0x9f ) || c == '"' );
     }
 
     /**
