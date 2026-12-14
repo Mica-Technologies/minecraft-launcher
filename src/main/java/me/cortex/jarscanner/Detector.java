@@ -361,13 +361,26 @@ public class Detector {
      * https://github.com/fractureiser-investigation/fractureiser#am-i-infected
      */
     public static List<String> checkForStage2() {
+        Path appData = Objects.isNull(System.getenv("APPDATA"))
+                ? Paths.get(System.getProperty("user.home"), "AppData", "Roaming")
+                : Paths.get(System.getenv("APPDATA"), new String[0]);
+        return checkForStage2(appData, Paths.get(System.getProperty("user.home")),
+                System.getProperty("os.name").toLowerCase( java.util.Locale.ROOT ).contains("linux"));
+    }
+
+    /**
+     * The stage 2 machine check against the given roaming app-data folder and home folder.
+     *
+     * @param appData the roaming app-data folder (Windows {@code APPDATA})
+     * @param home    the user home folder
+     * @param linux   whether to run the Linux check
+     * @return paths of suspicious files found
+     */
+    static List<String> checkForStage2(Path appData, Path home, boolean linux) {
         // Create list to store suspicious files found
         List<String> suspiciousFilesFound = new ArrayList<>();
 
-        // windows checks
-        Path windowsStartupDirectory = (Objects.isNull(System.getenv("APPDATA"))
-                ? Paths.get(System.getProperty("user.home"), "AppData", "Roaming")
-                : Paths.get(System.getenv("APPDATA"), new String[0]))
+        Path windowsStartupDirectory = appData
                 .resolve(Paths.get("Microsoft", "Windows", "Start Menu", "Programs", "Startup"));
         boolean windows = Files.isDirectory(windowsStartupDirectory, new LinkOption[0])
                 && Files.isWritable(windowsStartupDirectory);
@@ -382,17 +395,17 @@ public class Detector {
 
         if (windows) {
             // only checking for the folder because the file can be renamed
-            File edgeFolder = new File(System.getenv("APPDATA") + "\\Microsoft Edge");
+            File edgeFolder = appData.resolve("Microsoft Edge").toFile();
             if (edgeFolder.exists()) {
                 suspiciousFilesFound.add(edgeFolder.getAbsolutePath());
             }
 
-            File startFolder = new File("Microsoft\\Windows\\Start Menu\\Programs\\Startup");
+            File startFolder = windowsStartupDirectory.toFile();
             // get all files in the startup folder, and check if they match the malicious
             if (startFolder.exists() && startFolder.isDirectory()) {
                 File[] startFiles = startFolder.listFiles();
 
-                for (int i = 0; i < startFiles.length; i++) {
+                for (int i = 0; startFiles != null && i < startFiles.length; i++) {
 
                     for (int j = 0; j < maliciousFiles.length; j++) {
                         if (startFiles[i].getName().equals(maliciousFiles[j])) {
@@ -404,8 +417,8 @@ public class Detector {
         }
 
         // linux checks
-        if (System.getProperty("os.name").toLowerCase( java.util.Locale.ROOT ).contains("linux")) {
-            File file = new File("~/.config/.data/lib.jar");
+        if (linux) {
+            File file = home.resolve(Paths.get(".config", ".data", "lib.jar")).toFile();
             if (file.exists()) {
                 suspiciousFilesFound.add(file.getAbsolutePath());
             }
