@@ -127,7 +127,8 @@ public final class MCLauncherUpdateDialog
     {
         Alert notice = new Alert( Alert.AlertType.INFORMATION );
         notice.setTitle( LocalizationManager.get( "update.dialog.title" ) );
-        notice.setHeaderText( LocalizationManager.format( "update.dialog.store.header", version ) );
+        notice.setHeaderText( GUIUtilities.sanitizeDialogHeader(
+                LocalizationManager.format( "update.dialog.store.header", version ) ) );
         notice.setContentText( LocalizationManager.get( "update.dialog.store.body" ) );
         notice.initStyle( StageStyle.UTILITY );
         notice.initModality( Modality.WINDOW_MODAL );
@@ -145,7 +146,9 @@ public final class MCLauncherUpdateDialog
 
     private void showAvailable()
     {
-        alert.setHeaderText( LocalizationManager.format( "update.dialog.available.header", release.version() ) );
+        // The version comes from the release listing on the network: shown cleaned and capped.
+        alert.setHeaderText( GUIUtilities.sanitizeDialogHeader(
+                LocalizationManager.format( "update.dialog.available.header", release.version() ) ) );
         body.setText( LocalizationManager.get( "update.dialog.available.body" ) );
         hideProgress();
         ButtonType download = new ButtonType( LocalizationManager.get( "update.dialog.button.download" ),
@@ -270,7 +273,8 @@ public final class MCLauncherUpdateDialog
         GameSessionRegistry.get().removeListener( sessionListener );
         restartButton = null;
         alert.setHeaderText( LocalizationManager.get( "update.dialog.failed.header" ) );
-        body.setText( message );
+        body.setText( com.micatechnologies.minecraft.launcher.utilities.UntrustedText.multiLine(
+                message == null ? "" : message, 2000 ) );
         hideProgress();
         ButtonType retry = new ButtonType( LocalizationManager.get( "update.dialog.button.retry" ),
                                            ButtonBar.ButtonData.OK_DONE );
