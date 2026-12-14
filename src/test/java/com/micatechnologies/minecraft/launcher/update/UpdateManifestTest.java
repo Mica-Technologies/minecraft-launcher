@@ -144,4 +144,20 @@ class UpdateManifestTest
         assertThrows( UpdateManifest.UnverifiedUpdateException.class,
                       () -> UpdateManifest.withVerifiedHashes( release, ( u, m ) -> new byte[ 0 ], VECTOR_KEYS ) );
     }
+
+    @Test
+    void eachProductionKeyIdIsDerivedFromItsKey() throws Exception
+    {
+        assertEquals( 1, UpdateManifest.PRODUCTION_KEYS.size() );
+        for ( Map.Entry< String, String > e : UpdateManifest.PRODUCTION_KEYS.entrySet() ) {
+            byte[] raw = Base64.getDecoder().decode( e.getValue() );
+            assertEquals( 32, raw.length );
+            byte[] digest = java.security.MessageDigest.getInstance( "SHA-256" ).digest( raw );
+            StringBuilder hex = new StringBuilder();
+            for ( int b = 0; b < 8; b++ ) {
+                hex.append( String.format( "%02x", digest[ b ] ) );
+            }
+            assertEquals( e.getKey(), hex.toString() );
+        }
+    }
 }

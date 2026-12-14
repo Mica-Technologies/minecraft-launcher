@@ -61,7 +61,8 @@ public final class UpdateManifest
      * The private half lives only in the release environment's {@code UPDATE_SIGNING_KEY} secret.
      * To rotate, add the new key here in one release and sign later releases with it.
      */
-    static final Map< String, String > PRODUCTION_KEYS = Map.of();
+    static final Map< String, String > PRODUCTION_KEYS = Map.of(
+            "0182f06a5028f10b", "zFP/rbZf1FHqAQpFebgF0DZrl0XrF0w+v0/ZwcLOjrs=" );
 
     private static final String HEADER = "mmcl-update-manifest 1";
 
