@@ -167,6 +167,8 @@ public class LauncherCore
      */
     public static void main( String[] args ) {
         ColdStartProfiler.mark( "main_entry" );
+        // Keep tokens and keys out of core dumps (Linux, macOS) before any account is read.
+        com.micatechnologies.minecraft.launcher.utilities.CoreDumpGuard.apply();
 
         // Before anything that can fail: the main log only exists once the session starts, so a
         // launch that ends earlier would otherwise leave no trace (see StartupDiagnostics).
