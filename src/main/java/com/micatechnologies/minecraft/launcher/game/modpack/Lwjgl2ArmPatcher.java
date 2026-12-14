@@ -56,12 +56,20 @@ public class Lwjgl2ArmPatcher
     private static final String LWJGL_NATIVES_MAC_ARM64_URL
             = "https://github.com/MinecraftMachina/lwjgl/releases/download/2.9.4-20150209-mmachina.2/lwjgl-platform-2.9.4-nightly-20150209-natives-osx.jar";
 
+    /** SHA-256 of {@link #LWJGL_NATIVES_MAC_ARM64_URL}. */
+    static final String LWJGL_NATIVES_MAC_ARM64_SHA256
+            = "a14379458c749872a1e183e88edceaab87c762328fb031481d98d0aaed5e6311";
+
     /**
      * ARM64 macOS jinput platform natives JAR. Built with aarch64 HID support.
      * Source: <a href="https://github.com/r58Playz/jinput-m1">r58Playz/jinput-m1</a>
      */
     private static final String JINPUT_NATIVES_MAC_ARM64_URL
-            = "https://github.com/r58Playz/jinput-m1/raw/main/plugins/OSX/bin/jinput-platform-2.0.5.jar";
+            = "https://github.com/r58Playz/jinput-m1/raw/8b2c3a10b4853923efc92f29cbad8e0f304dbd6d/plugins/OSX/bin/jinput-platform-2.0.5.jar";
+
+    /** SHA-256 of {@link #JINPUT_NATIVES_MAC_ARM64_URL}. */
+    static final String JINPUT_NATIVES_MAC_ARM64_SHA256
+            = "571bdd9e576025f2a3d112da96e3152397bc6d95aa1788ea58164892010b4c6f";
 
     // endregion
 
@@ -72,14 +80,22 @@ public class Lwjgl2ArmPatcher
      * Source: <a href="https://github.com/theofficialgman/lwjgl3-binaries-arm64">theofficialgman/lwjgl3-binaries-arm64</a>
      */
     private static final String LWJGL_NATIVES_LINUX_ARM64_URL
-            = "https://github.com/theofficialgman/lwjgl3-binaries-arm64/raw/lwjgl-2.9.4/lwjgl-platform-2.9.4-nightly-20150209-natives-linux.jar";
+            = "https://github.com/theofficialgman/lwjgl3-binaries-arm64/raw/9d58d749d73815b29150c84d28e73b5d7dae15ab/lwjgl-platform-2.9.4-nightly-20150209-natives-linux.jar";
+
+    /** SHA-256 of {@link #LWJGL_NATIVES_LINUX_ARM64_URL}. */
+    static final String LWJGL_NATIVES_LINUX_ARM64_SHA256
+            = "a0d5fc125b5c662d46e7af0987efe5cd30a4d123a73deb38b4676dca84a72837";
 
     /**
      * ARM64 Linux jinput platform natives JAR.
      * Source: <a href="https://github.com/theofficialgman/lwjgl3-binaries-arm64">theofficialgman/lwjgl3-binaries-arm64</a>
      */
     private static final String JINPUT_NATIVES_LINUX_ARM64_URL
-            = "https://github.com/theofficialgman/lwjgl3-binaries-arm64/raw/lwjgl-2.9.4/jinput-platform-2.0.5-natives-linux.jar";
+            = "https://github.com/theofficialgman/lwjgl3-binaries-arm64/raw/9d58d749d73815b29150c84d28e73b5d7dae15ab/jinput-platform-2.0.5-natives-linux.jar";
+
+    /** SHA-256 of {@link #JINPUT_NATIVES_LINUX_ARM64_URL}. */
+    static final String JINPUT_NATIVES_LINUX_ARM64_SHA256
+            = "71b9325a0cd4a16682e0c18d2ac388843202cfef0d9f1830cec48e15c8a9307f";
 
     // endregion
 
@@ -90,6 +106,61 @@ public class Lwjgl2ArmPatcher
      */
     private static final String JNA_ARM64_URL
             = "https://repo1.maven.org/maven2/net/java/dev/jna/jna/5.15.0/jna-5.15.0.jar";
+
+    /** SHA-256 of {@link #JNA_ARM64_URL}. */
+    static final String JNA_ARM64_SHA256 = "a564158d28ab5127fc6a958028ed54279fe0999662c46425b6a3b09a2a52094d";
+
+    /** Downloads into a file. */
+    @FunctionalInterface
+    interface Download
+    {
+        void into( File destination ) throws java.io.IOException;
+    }
+
+    /**
+     * Whether a file exists and has the given SHA-256.
+     *
+     * @param file   the file
+     * @param sha256 the expected hash
+     *
+     * @return {@code true} when it matches
+     */
+    static boolean hasSha256( File file, String sha256 )
+    {
+        if ( !file.isFile() ) {
+            return false;
+        }
+        String actual = com.micatechnologies.minecraft.launcher.utilities.HashUtilities.getFileSHA256( file );
+        return actual != null && actual.equalsIgnoreCase( sha256 );
+    }
+
+    /**
+     * Makes {@code cache} hold the file with the given SHA-256: a cached copy is used only if it
+     * matches (checked on every use, so a changed cache is replaced), otherwise the file is
+     * downloaded beside it and moved into place only when it matches. Native code from these
+     * third-party builds never runs unless it is the build that was pinned.
+     *
+     * @param cache    the cached file
+     * @param sha256   its pinned SHA-256
+     * @param download downloads it
+     *
+     * @throws java.io.IOException when the download fails or does not match
+     */
+    static void ensurePinned( File cache, String sha256, Download download ) throws java.io.IOException
+    {
+        if ( hasSha256( cache, sha256 ) ) {
+            return;
+        }
+        java.nio.file.Files.deleteIfExists( cache.toPath() );
+        File partial = new File( cache.getParentFile(), cache.getName() + ".part" );
+        java.nio.file.Files.deleteIfExists( partial.toPath() );
+        download.into( partial );
+        if ( !hasSha256( partial, sha256 ) ) {
+            java.nio.file.Files.deleteIfExists( partial.toPath() );
+            throw new java.io.IOException( LocalizationManager.format( "lwjgl2Patcher.error.checksum", cache.getName() ) );
+        }
+        java.nio.file.Files.move( partial.toPath(), cache.toPath(), java.nio.file.StandardCopyOption.REPLACE_EXISTING );
+    }
 
     /**
      * Classpath resource path for the no-op text2speech stub JAR. This tiny JAR provides
@@ -164,15 +235,21 @@ public class Lwjgl2ArmPatcher
         // Determine which URLs to use based on OS
         String lwjglUrl;
         String jinputUrl;
+        String lwjglSha256;
+        String jinputSha256;
         String nativeSuffix;
         if ( org.apache.commons.lang3.SystemUtils.IS_OS_MAC ) {
             lwjglUrl = LWJGL_NATIVES_MAC_ARM64_URL;
             jinputUrl = JINPUT_NATIVES_MAC_ARM64_URL;
+            lwjglSha256 = LWJGL_NATIVES_MAC_ARM64_SHA256;
+            jinputSha256 = JINPUT_NATIVES_MAC_ARM64_SHA256;
             nativeSuffix = "-natives-osx.jar";
         }
         else {
             lwjglUrl = LWJGL_NATIVES_LINUX_ARM64_URL;
             jinputUrl = JINPUT_NATIVES_LINUX_ARM64_URL;
+            lwjglSha256 = LWJGL_NATIVES_LINUX_ARM64_SHA256;
+            jinputSha256 = JINPUT_NATIVES_LINUX_ARM64_SHA256;
             nativeSuffix = "-natives-linux.jar";
         }
 
@@ -193,29 +270,29 @@ public class Lwjgl2ArmPatcher
             if ( progressProvider != null ) {
                 progressProvider.submitProgress( LocalizationManager.get( "lwjgl2Patcher.progress.downloadingLwjgl" ), 0 );
             }
-            if ( !lwjglCacheFile.exists() ) {
+            if ( !hasSha256( lwjglCacheFile, lwjglSha256 ) ) {
                 Logger.logStd( LocalizationManager.format( "log.lwjgl2Patcher.downloadingLwjglFrom", lwjglUrl ) );
-                NetworkUtilities.downloadFileFromURL( lwjglUrl, lwjglCacheFile );
             }
+            ensurePinned( lwjglCacheFile, lwjglSha256, f -> NetworkUtilities.downloadFileFromURL( lwjglUrl, f ) );
 
             // Download jinput ARM64 natives
             if ( progressProvider != null ) {
                 progressProvider.submitProgress( LocalizationManager.get( "lwjgl2Patcher.progress.downloadingJinput" ), 0 );
             }
-            if ( !jinputCacheFile.exists() ) {
+            if ( !hasSha256( jinputCacheFile, jinputSha256 ) ) {
                 Logger.logStd( LocalizationManager.format( "log.lwjgl2Patcher.downloadingJinputFrom", jinputUrl ) );
-                NetworkUtilities.downloadFileFromURL( jinputUrl, jinputCacheFile );
             }
+            ensurePinned( jinputCacheFile, jinputSha256, f -> NetworkUtilities.downloadFileFromURL( jinputUrl, f ) );
 
             // Download ARM64-compatible JNA to replace the x86_64-only JNA 4.4.0 bundled with MC 1.12.2
             // (used by narrator/text2speech and mods via java-objc-bridge)
-            if ( !jnaCacheFile.exists() ) {
+            if ( !hasSha256( jnaCacheFile, JNA_ARM64_SHA256 ) ) {
                 if ( progressProvider != null ) {
                     progressProvider.submitProgress( LocalizationManager.get( "lwjgl2Patcher.progress.downloadingJna" ), 0 );
                 }
                 Logger.logStd( LocalizationManager.format( "log.lwjgl2Patcher.downloadingJnaFrom", JNA_ARM64_URL ) );
-                NetworkUtilities.downloadFileFromURL( JNA_ARM64_URL, jnaCacheFile );
             }
+            ensurePinned( jnaCacheFile, JNA_ARM64_SHA256, f -> NetworkUtilities.downloadFileFromURL( JNA_ARM64_URL, f ) );
 
             // Replace native JARs in the libraries folder so that ANY extraction path
             // (LWJGL's own extractor, mods like MC Mouser, etc.) yields ARM64 binaries
