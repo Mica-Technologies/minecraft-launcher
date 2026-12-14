@@ -22,6 +22,17 @@ pub fn login_url() -> String {
     login_url_for(OFFICIAL_CLIENT_ID)
 }
 
+/// The authorize URL for `client_id` carrying `state`, which Microsoft hands back on the
+/// redirect: a code that arrives with another state (or none) was not asked for by this sign-in.
+pub fn login_url_with_state(client_id: &str, state: &str) -> String {
+    format!("{}&state={}", login_url_for(client_id), encode(state))
+}
+
+/// A fresh, unguessable `state` for one sign-in.
+pub fn new_state() -> String {
+    uuid::Uuid::new_v4().simple().to_string()
+}
+
 /// The authorize URL for `client_id`.
 pub fn login_url_for(client_id: &str) -> String {
     format!(
@@ -39,6 +50,8 @@ pub struct Callback {
     pub code: Option<String>,
     /// The error text (`error_description`, or `""`).
     pub error: Option<String>,
+    /// The `state` the redirect carried.
+    pub state: Option<String>,
 }
 
 impl Callback {
@@ -56,6 +69,7 @@ pub fn parse_callback(location: &str) -> Callback {
     let mut code: Option<String> = None;
     let mut saw_error = false;
     let mut description: Option<String> = None;
+    let mut state: Option<String> = None;
     if let Some((_, query)) = location.split_once('?') {
         let query = query.split('#').next().unwrap_or("");
         for (name, value) in url::form_urlencoded::parse(query.as_bytes()) {
@@ -63,6 +77,7 @@ pub fn parse_callback(location: &str) -> Callback {
                 "code" if code.is_none() => code = Some(value.into_owned()),
                 "error" => saw_error = true,
                 "error_description" => description = Some(value.into_owned()),
+                "state" if state.is_none() => state = Some(value.into_owned()),
                 _ => {}
             }
         }
@@ -71,10 +86,12 @@ pub fn parse_callback(location: &str) -> Callback {
         Some(c) if !saw_error && !c.is_empty() => Callback {
             code: Some(c),
             error: None,
+            state,
         },
         _ => Callback {
             code: None,
             error: Some(description.unwrap_or_default()),
+            state,
         },
     }
 }
@@ -89,6 +106,21 @@ mod tests {
             login_url(),
             "https://login.live.com/oauth20_authorize.srf?client_id=00000000402b5328&response_type=code&scope=XboxLive.signin%20offline_access&redirect_uri=https%3A%2F%2Flogin.live.com%2Foauth20_desktop.srf&prompt=select_account"
         );
+    }
+
+    #[test]
+    fn the_state_is_added_and_read_back() {
+        let s = new_state();
+        assert_eq!(s.len(), 32);
+        assert_ne!(s, new_state());
+        let url = login_url_with_state("00000000402b5328", &s);
+        assert!(url.starts_with(&login_url()));
+        assert!(url.ends_with(&format!("&state={s}")));
+        let c = parse_callback(&format!(
+            "https://login.live.com/oauth20_desktop.srf?code=M.C1&state={s}&state=other"
+        ));
+        assert_eq!(c.state.as_deref(), Some(s.as_str()));
+        assert_eq!(parse_callback("https://x/?code=a").state, None);
     }
 
     #[test]

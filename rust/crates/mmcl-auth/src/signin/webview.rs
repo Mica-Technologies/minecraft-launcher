@@ -24,7 +24,7 @@ use mmcl_net::CancelToken;
 use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::process::Command;
 
-use super::callback::{BROWSER_USER_AGENT, login_url_for, parse_callback};
+use super::callback::{BROWSER_USER_AGENT, login_url_with_state, new_state, parse_callback};
 use super::{SignInError, SignInFlow};
 use crate::msa::{
     MsaClient, MsaTokens, OFFICIAL_CLIENT_ID, REDIRECT_URL, SCOPE_XBOX_SIGNIN, SignInKind,
@@ -185,10 +185,10 @@ impl WebViewHelperFlow {
         self
     }
 
-    /// The helper's arguments (starting with `--msa-signin`).
-    pub fn helper_argv(&self) -> Vec<String> {
+    /// The helper's arguments (starting with `--msa-signin`) for a sign-in sending `state`.
+    pub fn helper_argv(&self, state: &str) -> Vec<String> {
         MsaSigninArgs {
-            login_url: Some(login_url_for(&self.client_id)),
+            login_url: Some(login_url_with_state(&self.client_id, state)),
             redirect_prefix: Some(REDIRECT_URL.to_string()),
             title: self.title.clone(),
             user_agent: Some(BROWSER_USER_AGENT.to_string()),
@@ -204,8 +204,9 @@ impl WebViewHelperFlow {
             Some(p) => p.clone(),
             None => std::env::current_exe().map_err(|_| SignInError::HelperUnavailable)?,
         };
+        let state = new_state();
         let mut child = Command::new(&program)
-            .args(self.helper_argv())
+            .args(self.helper_argv(&state))
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::inherit())
@@ -267,7 +268,7 @@ impl WebViewHelperFlow {
                 code.map_or_else(|| "-".to_string(), |c| c.to_string())
             ));
         }
-        helper_outcome(code, line.as_deref())
+        helper_outcome(code, line.as_deref(), &state)
     }
 }
 
@@ -295,6 +296,17 @@ async fn first_redirect_line_with<R: tokio::io::AsyncBufRead + Unpin>(
     None
 }
 
+/// Microsoft's error text for a log line: redacted, controls removed, at most 300 characters.
+fn log_safe(text: &str) -> String {
+    let clean: String = text
+        .chars()
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .filter(|c| !matches!(c, '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}'))
+        .take(300)
+        .collect();
+    mmcl_log::redact(&clean).into_owned()
+}
+
 /// `true` when `url` is the desktop redirect itself, not merely a URL that begins with its
 /// text (`https://login.live.com/oauth20_desktop.srf.example.net/?code=...` is not).
 pub fn is_redirect(url: &str) -> bool {
@@ -302,15 +314,28 @@ pub fn is_redirect(url: &str) -> bool {
         .is_some_and(|rest| rest.is_empty() || rest.starts_with(['?', '#']))
 }
 
-/// Interprets a helper run: a redirect line wins (its code, or the error in it); otherwise the
-/// exit code says what happened.
-pub fn helper_outcome(exit_code: Option<i32>, line: Option<&str>) -> Result<String, SignInError> {
+/// Interprets a helper run: a redirect line wins (its code, when it carries `state`, or the
+/// error in it); otherwise the exit code says what happened. Microsoft's error text goes to the
+/// log only, cleaned; the user sees a fixed message.
+pub fn helper_outcome(
+    exit_code: Option<i32>,
+    line: Option<&str>,
+    state: &str,
+) -> Result<String, SignInError> {
     if let Some(url) = line.map(str::trim).filter(|l| is_redirect(l)) {
         let cb = parse_callback(url);
         return match (cb.code, cb.error) {
+            (Some(_), _) if cb.state.as_deref() != Some(state) => {
+                mmcl_log::warn_silent(&mmcl_i18n::t!("log.authManager.signInStateMismatch"));
+                Err(SignInError::StateMismatch)
+            }
             (Some(code), _) => Ok(code),
             (None, Some(e)) if e.contains("user has denied access") => Err(SignInError::Cancelled),
-            (None, e) => Err(SignInError::Denied(e.unwrap_or_default())),
+            (None, e) => {
+                let detail = e.unwrap_or_default();
+                mmcl_log::warn_silent(&tf!("log.authManager.signInErrorDetail", log_safe(&detail)));
+                Err(SignInError::Denied(detail))
+            }
         };
     }
     Err(match exit_code {
@@ -352,18 +377,23 @@ mod tests {
     use super::*;
     use crate::testutil::ScriptedTransport;
 
+    /// [`helper_outcome`] for a sign-in that sent the state `st`.
+    fn outcome(exit_code: Option<i32>, line: Option<&str>) -> Result<String, SignInError> {
+        helper_outcome(exit_code, line, "st")
+    }
+
     #[test]
     fn the_helper_gets_the_login_url_redirect_and_browser_agent() {
         let flow = WebViewHelperFlow::new(Arc::new(MsaClient::new(Arc::new(
             ScriptedTransport::default(),
         ))))
         .with_locale("de-DE");
-        let argv = flow.helper_argv();
+        let argv = flow.helper_argv("st123");
         assert_eq!(argv[0], "--msa-signin");
         let parsed = MsaSigninArgs::parse(&argv[1..]);
         assert_eq!(
             parsed.login_url.as_deref(),
-            Some(crate::signin::login_url().as_str())
+            Some(format!("{}&state=st123", crate::signin::login_url()).as_str())
         );
         assert_eq!(parsed.redirect_prefix.as_deref(), Some(REDIRECT_URL));
         assert_eq!(parsed.user_agent.as_deref(), Some(BROWSER_USER_AGENT));
@@ -374,14 +404,14 @@ mod tests {
     #[test]
     fn helper_results_map_to_codes_and_errors() {
         assert_eq!(
-            helper_outcome(
+            outcome(
                 Some(0),
-                Some("https://login.live.com/oauth20_desktop.srf?code=M.C1&lc=1033\n")
+                Some("https://login.live.com/oauth20_desktop.srf?code=M.C1&lc=1033&state=st\n")
             ),
             Ok("M.C1".to_string())
         );
         assert_eq!(
-            helper_outcome(
+            outcome(
                 Some(0),
                 Some(
                     "https://login.live.com/oauth20_desktop.srf?error=access_denied&error_description=The+user+has+denied+access"
@@ -390,7 +420,7 @@ mod tests {
             Err(SignInError::Cancelled)
         );
         assert_eq!(
-            helper_outcome(
+            outcome(
                 Some(0),
                 Some(
                     "https://login.live.com/oauth20_desktop.srf?error=server_error&error_description=Busy"
@@ -398,21 +428,53 @@ mod tests {
             ),
             Err(SignInError::Denied("Busy".into()))
         );
-        assert_eq!(helper_outcome(Some(2), None), Err(SignInError::Cancelled));
-        assert_eq!(helper_outcome(Some(4), None), Err(SignInError::Cancelled));
+        assert_eq!(outcome(Some(2), None), Err(SignInError::Cancelled));
+        assert_eq!(outcome(Some(4), None), Err(SignInError::Cancelled));
         assert_eq!(
-            helper_outcome(Some(1), None),
+            outcome(Some(1), None),
             Err(SignInError::HelperFailed(Some(1)))
         );
-        assert_eq!(
-            helper_outcome(None, None),
-            Err(SignInError::HelperFailed(None))
-        );
+        assert_eq!(outcome(None, None), Err(SignInError::HelperFailed(None)));
         // A stray line that is not the redirect is ignored.
         assert_eq!(
-            helper_outcome(Some(1), Some("hello")),
+            outcome(Some(1), Some("hello")),
             Err(SignInError::HelperFailed(Some(1)))
         );
+    }
+
+    #[test]
+    fn a_code_without_this_sign_ins_state_is_refused() {
+        for line in [
+            "https://login.live.com/oauth20_desktop.srf?code=M.C1",
+            "https://login.live.com/oauth20_desktop.srf?code=M.C1&state=other",
+            "https://login.live.com/oauth20_desktop.srf?code=M.C1&state=",
+        ] {
+            assert_eq!(
+                outcome(Some(0), Some(line)),
+                Err(SignInError::StateMismatch),
+                "{line}"
+            );
+        }
+        assert_eq!(
+            outcome(
+                Some(0),
+                Some("https://login.live.com/oauth20_desktop.srf?state=st&code=M.C7")
+            ),
+            Ok("M.C7".to_string())
+        );
+    }
+
+    #[test]
+    fn microsofts_error_text_is_never_the_message() {
+        let e = outcome(
+            Some(0),
+            Some("https://login.live.com/oauth20_desktop.srf?error=x&error_description=Call+0800+now"),
+        )
+        .unwrap_err();
+        assert!(!e.message().contains("0800"), "{}", e.message());
+        assert_eq!(e.message(), mmcl_i18n::t!("signIn.error.denied"));
+        assert!(!SignInError::StateMismatch.message().is_empty());
+        assert_eq!(log_safe("a\u{202e}b\nc"), "ab c");
     }
 
     #[test]
@@ -429,7 +491,7 @@ mod tests {
             "https://example.net/?https://login.live.com/oauth20_desktop.srf"
         ));
         assert_eq!(
-            helper_outcome(
+            outcome(
                 Some(0),
                 Some("https://login.live.com/oauth20_desktop.srfx?code=evil")
             ),
@@ -481,7 +543,7 @@ mod tests {
         let mut lines = BufReader::new(out).lines();
         assert!(first_redirect_line(&mut lines).await.is_some());
         assert_eq!(
-            helper_outcome(Some(0), Some("mmcl-signin:loaded")),
+            outcome(Some(0), Some("mmcl-signin:loaded")),
             Err(SignInError::HelperFailed(Some(0)))
         );
     }

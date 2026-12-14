@@ -17,7 +17,8 @@ pub enum NavDecision {
     Allow,
     /// This is the redirect: stop the navigation and hand the URL to the parent.
     Capture(String),
-    /// Stop the navigation (the flow is over, or the scheme is not one a web page may open).
+    /// Stop the navigation (the flow is over, or the address is not one of Microsoft's sign-in
+    /// pages: [`is_allowed_navigation`]).
     Block,
 }
 
@@ -37,18 +38,78 @@ pub fn is_redirect(url: &str, prefix: &str) -> bool {
     rest.is_empty() || rest.starts_with(['?', '#', '/'])
 }
 
-/// Schemes the sign-in page may navigate to. Anything else (`ms-settings:`, `mailto:`, custom
-/// app protocols) would hand control to another program, which a sign-in window has no reason
-/// to do.
-fn is_allowed_scheme(url: &str) -> bool {
-    let scheme = match url.split_once(':') {
-        Some((s, _)) => s.to_ascii_lowercase(),
-        None => return false,
+/// Microsoft's account sign-in, sign-up, verification and recovery hosts (the Java launcher's
+/// `MicrosoftSignIn.SIGN_IN_HOSTS`).
+pub const SIGN_IN_HOSTS: [&str; 6] = [
+    "login.live.com",
+    "account.live.com",
+    "signup.live.com",
+    "login.microsoftonline.com",
+    "login.microsoft.com",
+    "account.microsoft.com",
+];
+
+/// Microsoft domains whose sub-domains the sign-in page may also load. On macOS and Linux the
+/// web view asks about frames inside the page too, and Microsoft's page frames its own helper
+/// pages and serves its scripts from these.
+const SIGN_IN_DOMAINS: [&str; 5] = [
+    "live.com",
+    "microsoftonline.com",
+    "microsoft.com",
+    "msauth.net",
+    "msftauth.net",
+];
+
+/// `true` when `url` is an `https` address on Microsoft's sign-in hosts
+/// ([`SIGN_IN_HOSTS`], or a sub-domain of a Microsoft sign-in domain), on the default port and
+/// with no user name or password in it.
+pub fn is_sign_in_address(url: &str) -> bool {
+    let Ok(u) = url::Url::parse(url) else {
+        return false;
     };
-    matches!(
-        scheme.as_str(),
-        "https" | "http" | "about" | "data" | "blob"
-    )
+    if u.scheme() != "https" || !u.username().is_empty() || u.password().is_some() {
+        return false;
+    }
+    if u.port().is_some_and(|p| p != 443) {
+        return false;
+    }
+    let Some(url::Host::Domain(host)) = u.host() else {
+        return false;
+    };
+    let host = host.to_ascii_lowercase();
+    SIGN_IN_HOSTS.contains(&host.as_str())
+        || SIGN_IN_DOMAINS
+            .iter()
+            .any(|d| host.strip_suffix(d).is_some_and(|rest| rest.ends_with('.')))
+}
+
+/// Whether the sign-in page may go to `url`: `about:blank` (and `about:srcdoc` frames), a
+/// Microsoft sign-in address ([`is_sign_in_address`]), or a `blob:` address that one of
+/// those pages made. Plain `http`, other hosts, `data:`, `file:` and other programs'
+/// schemes (`ms-settings:`, `mailto:`) are refused: the window has no address bar and is
+/// titled as Microsoft's sign-in, so it shows nothing else.
+pub fn is_allowed_navigation(url: &str) -> bool {
+    if url.eq_ignore_ascii_case("about:blank") || url.eq_ignore_ascii_case("about:srcdoc") {
+        return true;
+    }
+    if let Some(inner) = url
+        .get(..5)
+        .filter(|p| p.eq_ignore_ascii_case("blob:"))
+        .map(|_| &url[5..])
+    {
+        return is_sign_in_address(inner);
+    }
+    is_sign_in_address(url)
+}
+
+/// The host of `url` for a log line (never the path or query, which can carry a code), or
+/// `"-"`.
+pub fn host_for_log(url: &str) -> String {
+    url::Url::parse(url)
+        .ok()
+        .and_then(|u| u.host_str().map(str::to_string))
+        .map(|h| h.chars().filter(|c| !c.is_control()).take(253).collect())
+        .unwrap_or_else(|| "-".to_string())
 }
 
 /// Watches navigations for the redirect and reports it once.
@@ -89,7 +150,7 @@ impl RedirectWatcher {
         if let Some(captured) = self.observe(url) {
             return NavDecision::Capture(captured);
         }
-        if self.is_done() || !is_allowed_scheme(url) {
+        if self.is_done() || !is_allowed_navigation(url) {
             return NavDecision::Block;
         }
         NavDecision::Allow
@@ -132,11 +193,41 @@ mod tests {
             "https://login.live.com/ppsecure/post.srf",
             "https://account.live.com/proofs/Add",
             "https://login.microsoftonline.com/consumers/",
+            "https://signup.live.com/signup",
+            "https://LOGIN.LIVE.COM:443/ppsecure/post.srf",
+            "https://acctcdn.msauth.net/x.js",
+            "blob:https://login.live.com/0d0a",
             "about:blank",
         ] {
             assert_eq!(w.decide(url), NavDecision::Allow, "{url}");
         }
         assert!(!w.is_done());
+    }
+
+    #[test]
+    fn other_hosts_and_plain_http_are_refused() {
+        let w = RedirectWatcher::new(REDIRECT);
+        for url in [
+            "https://evil.example/",
+            "http://login.live.com/",
+            "http://login.live.com/oauth20_desktop.srf?code=x",
+            "https://login.live.com.evil.example/",
+            "https://evillive.com/",
+            "https://user@login.live.com/",
+            "https://login.live.com:8443/",
+            "https://203.0.113.5/",
+            "data:text/html,<p>sign in</p>",
+            "blob:https://evil.example/0d0a",
+            "about:config",
+        ] {
+            assert_eq!(w.decide(url), NavDecision::Block, "{url}");
+        }
+        assert!(!w.is_done());
+        assert_eq!(
+            host_for_log("https://evil.example/p?code=secret"),
+            "evil.example"
+        );
+        assert_eq!(host_for_log("nonsense"), "-");
     }
 
     #[test]
