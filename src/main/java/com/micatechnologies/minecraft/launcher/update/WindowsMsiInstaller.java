@@ -199,11 +199,13 @@ public final class WindowsMsiInstaller
      */
     static String powershell()
     {
+        // Built as a Windows path string, not with Path.of, so it is the same on every host
+        // (this only runs on Windows, but it is tested everywhere).
         String root = System.getenv( "SystemRoot" );
-        if ( root == null || root.isBlank() || !Path.of( root ).isAbsolute() ) {
+        if ( root == null || !root.matches( "[A-Za-z]:\\\\[^\"*?<>|]*" ) ) {
             root = "C:\\Windows";
         }
-        return Path.of( root, "System32", "WindowsPowerShell", "v1.0", "powershell.exe" ).toString();
+        return root.replaceAll( "\\\\+$", "" ) + "\\System32\\WindowsPowerShell\\v1.0\\powershell.exe";
     }
 
     /**

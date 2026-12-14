@@ -77,9 +77,9 @@ class WindowsMsiInstallerTest
     @Test
     void powershellIsRunFromSystem32ByFullPath()
     {
-        Path p = Path.of( WindowsMsiInstaller.powershell() );
-        assertTrue( p.isAbsolute() );
-        assertTrue( p.toString().toLowerCase().endsWith( "system32\\windowspowershell\\v1.0\\powershell.exe" ), p.toString() );
+        String p = WindowsMsiInstaller.powershell();
+        assertTrue( p.matches( "[A-Za-z]:\\\\.*" ), p );
+        assertTrue( p.toLowerCase().endsWith( "system32\\windowspowershell\\v1.0\\powershell.exe" ), p );
         assertTrue( WindowsMsiInstaller.HELPER.contains( "Join-Path $env:SystemRoot 'System32\\msiexec.exe'" ) );
         assertFalse( WindowsMsiInstaller.HELPER.contains( "-FilePath 'msiexec.exe'" ) );
     }

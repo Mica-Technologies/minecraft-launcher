@@ -179,7 +179,7 @@ class PendingRebootDeleteGuardTest
         String outer = PendingRebootDeleteGuard.elevationCommand( ps, PendingRebootDeleteGuard.removalScript( many ) );
         assertTrue( outer.contains( "-EncodedCommand" ) );
         assertTrue( outer.contains( "-FilePath '" + ps + "'" ) );
-        assertTrue( Path.of( ps ).isAbsolute() );
+        assertTrue( ps.matches( "[A-Za-z]:\\\\.*" ), ps );
         String encoded = outer.substring( outer.indexOf( "'-EncodedCommand','" ) + 19, outer.lastIndexOf( "'; exit" ) );
         String script = new String( java.util.Base64.getDecoder().decode( encoded ),
                                     java.nio.charset.StandardCharsets.UTF_16LE );
