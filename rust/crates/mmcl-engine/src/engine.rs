@@ -1133,6 +1133,8 @@ impl Engine {
             max_ram_mb: u64::try_from(self.inner.config.max_ram_mb()).unwrap_or(0),
             system_ram_gb: 0,
         };
+        // The data folder can lie outside the home folder; keep it out of web searches too.
+        mmcl_crash::set_data_folder(Some(&self.inner.paths.root().to_string_lossy()));
         let d = mmcl_crash::analyze(text, info.as_ref(), exit_code, &env);
         let r = I18nResolver;
         CrashView {

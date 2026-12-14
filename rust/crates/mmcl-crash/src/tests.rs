@@ -777,6 +777,39 @@ fn web_search_text_leaves_no_user_profile_path() {
 }
 
 #[test]
+fn web_search_text_leaves_no_data_folder_path() {
+    use crate::analyze::scrub_for_web_search_with as scrub;
+    let home = Some(r"C:\Users\alice");
+    assert_eq!(
+        scrub(
+            r"missing D:\Games\alice-mica\packs\x.jar",
+            home,
+            Some(r"D:\Games\alice-mica\")
+        ),
+        r"missing ~\packs\x.jar"
+    );
+    // Either slash style, any case.
+    assert_eq!(
+        scrub(
+            "at d:/games/ALICE-MICA/x",
+            None,
+            Some(r"D:\Games\alice-mica")
+        ),
+        "at ~/x"
+    );
+    assert_eq!(
+        scrub(
+            "at /opt/mica/x and \\opt\\mica\\y",
+            None,
+            Some("/opt/mica//")
+        ),
+        "at ~/x and ~\\y"
+    );
+    // A drive root is not a folder to replace.
+    assert_eq!(scrub(r"at D:\x", None, Some(r"D:\")), r"at D:\x");
+}
+
+#[test]
 fn search_url_includes_pack_name_and_form_encodes() {
     let pack = PackInfo {
         name: Some("Alto & Co"),

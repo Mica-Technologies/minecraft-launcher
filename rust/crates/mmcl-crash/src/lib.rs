@@ -21,8 +21,8 @@ mod diagnosis;
 mod text;
 
 pub use analyze::{
-    Env, PackInfo, analyze, analyze_with, extract_crash_search_phrase, search_suggestion,
-    search_url,
+    Env, PackInfo, analyze, analyze_with, extract_crash_search_phrase, scrub_for_web_search_with,
+    search_suggestion, search_url, set_data_folder,
 };
 pub use detectors::{DetectorId, detector_order};
 pub use diagnosis::{Category, CrashAction, CrashDiagnosis, PackFolder, Severity, Suggestion};

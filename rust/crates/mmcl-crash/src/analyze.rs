@@ -170,7 +170,8 @@ pub fn extract_crash_search_phrase(text: &str) -> Option<String> {
 /// query is form-encoded like Java's `URLEncoder` (space → `+`).
 pub fn search_url(pack: Option<&PackInfo<'_>>, phrase: &str) -> String {
     let home = std::env::var(if cfg!(windows) { "USERPROFILE" } else { "HOME" }).ok();
-    let phrase = scrub_for_web_search(phrase, home.as_deref());
+    let data = DATA_FOLDER.read().map(|d| d.clone()).unwrap_or_default();
+    let phrase = scrub_for_web_search_with(phrase, home.as_deref(), data.as_deref());
     let query = match pack.and_then(|p| p.name) {
         Some(name) => format!("{name} {phrase}"),
         None => phrase,
@@ -187,23 +188,58 @@ static USER_PROFILE_PATH: std::sync::LazyLock<regex::Regex> = std::sync::LazyLoc
     .expect("valid pattern")
 });
 
+/// The launcher's data folder, scrubbed from web searches like the home folder (see
+/// [`set_data_folder`]).
+static DATA_FOLDER: std::sync::RwLock<Option<String>> = std::sync::RwLock::new(None);
+
+/// Sets the launcher's data folder, which [`search_url`] replaces with `~`: it can sit outside
+/// the home folder (a portable install, another drive) and still name the user.
+pub fn set_data_folder(folder: Option<&str>) {
+    if let Ok(mut d) = DATA_FOLDER.write() {
+        *d = folder.map(str::to_owned);
+    }
+}
+
 /// Takes the local account out of text that is about to leave the computer in a web search:
 /// the home folder becomes `~`, as does any other user-profile path (`C:\Users\name`,
 /// `/home/name`, `/Users/name`).
+#[cfg(test)]
 pub fn scrub_for_web_search(text: &str, home: Option<&str>) -> String {
-    let mut out = text.to_owned();
-    if let Some(home) = home.filter(|h| h.len() > 3) {
-        let other = if home.contains('\\') {
-            home.replace('\\', "/")
-        } else {
-            home.replace('/', "\\")
-        };
-        for h in [home, other.as_str()] {
-            let re = regex::Regex::new(&format!("(?i){}", regex::escape(h))).expect("escaped");
-            out = re.replace_all(&out, "~").into_owned();
-        }
-    }
+    scrub_for_web_search_with(text, home, None)
+}
+
+/// [`scrub_for_web_search`] that also replaces the launcher's data folder.
+pub fn scrub_for_web_search_with(
+    text: &str,
+    home: Option<&str>,
+    data_folder: Option<&str>,
+) -> String {
+    let out = replace_folder(text, data_folder);
+    let out = replace_folder(&out, home);
     USER_PROFILE_PATH.replace_all(&out, "~").into_owned()
+}
+
+/// Replaces a folder path in either slash style, ignoring case and trailing separators, with
+/// `~`. A path of 3 characters or fewer (a drive root) is left alone.
+fn replace_folder(text: &str, folder: Option<&str>) -> String {
+    let Some(folder) = folder.filter(|f| f.len() > 3) else {
+        return text.to_owned();
+    };
+    let trimmed = folder.trim_end_matches(['\\', '/']);
+    if trimmed.is_empty() {
+        return text.to_owned();
+    }
+    let other = if trimmed.contains('\\') {
+        trimmed.replace('\\', "/")
+    } else {
+        trimmed.replace('/', "\\")
+    };
+    let mut out = text.to_owned();
+    for f in [trimmed, other.as_str()] {
+        let re = regex::Regex::new(&format!("(?i){}", regex::escape(f))).expect("escaped");
+        out = re.replace_all(&out, "~").into_owned();
+    }
+    out
 }
 
 /// A "Search the web" suggestion for `phrase`; `None` when it is blank.
