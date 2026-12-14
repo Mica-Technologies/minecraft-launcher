@@ -340,17 +340,6 @@ public class GameModPackFetcher
     }
 
     /**
-     * Legacy cache file path computed from {@code Integer.toHexString(url.hashCode())}.
-     * Kept around so that during the transition we still find caches written by old
-     * launcher versions; once an upgraded launcher fetches an online refresh it writes
-     * to the new SHA-256 path and the legacy file is left as harmless orphan data.
-     */
-    private static Path getLegacyCacheFilePath( String manifestUrl )
-    {
-        return cacheDir().resolve( Integer.toHexString( manifestUrl.hashCode() ) + ".json" );
-    }
-
-    /**
      * Returns the directory holding all cached manifest bodies and their metadata
      * sidecars ({@code <launcher-modpack-folder>/manifest_cache}).
      *
@@ -439,10 +428,9 @@ public class GameModPackFetcher
 
     /**
      * Loads a cached manifest from disk, or returns null if no cache exists.
-     * Reads the SHA-256 path first; falls back to the legacy {@code hashCode}-based
-     * path so existing installs continue to find their caches after the upgrade.
-     * Once the launcher fetches a fresh manifest online it persists to the SHA-256
-     * path; the legacy entry, if any, is left as harmless orphan data.
+     * Only the SHA-256 file name is read. The older {@code hashCode} names (before May 2026)
+     * could be shared by two URLs, so one pack's cached manifest could be served for another;
+     * a pack with only such a file is fetched again online.
      *
      * <p>When {@code warnStale} is set and the cache is older than
      * {@link #MANIFEST_STALE_THRESHOLD_MS}, the load surfaces a staleness warning
@@ -468,13 +456,6 @@ public class GameModPackFetcher
                 }
                 return Files.readString( cacheFile, StandardCharsets.UTF_8 );
             }
-            Path legacy = getLegacyCacheFilePath( manifestUrl );
-            if ( Files.exists( legacy ) ) {
-                if ( warnStale ) {
-                    warnIfStale( legacy, manifestUrl );
-                }
-                return Files.readString( legacy, StandardCharsets.UTF_8 );
-            }
         }
         catch ( IOException e ) {
             Logger.logWarningSilent( LocalizationManager.format( "log.gameModPackFetcher.unableToLoadCachedManifest", manifestUrl ) );
@@ -486,8 +467,7 @@ public class GameModPackFetcher
      * Bumps the cached manifest body's mtime to "now" after a successful 304
      * revalidation, so cache-age–based staleness reflects the last time the server
      * <em>confirmed</em> the cache current rather than the last time the manifest's
-     * content actually changed. Touches whichever cache file (SHA-256 or legacy
-     * path) is in use. Best-effort — a failed touch just means the warning
+     * content actually changed. Best-effort — a failed touch just means the warning
      * heuristic stays conservative.
      *
      * @param manifestUrl mod pack manifest URL whose cache file should be touched
@@ -497,10 +477,7 @@ public class GameModPackFetcher
         try {
             Path cacheFile = getCacheFilePath( manifestUrl );
             if ( !Files.exists( cacheFile ) ) {
-                cacheFile = getLegacyCacheFilePath( manifestUrl );
-                if ( !Files.exists( cacheFile ) ) {
-                    return;
-                }
+                return;
             }
             Files.setLastModifiedTime( cacheFile,
                                        java.nio.file.attribute.FileTime.fromMillis( System.currentTimeMillis() ) );
