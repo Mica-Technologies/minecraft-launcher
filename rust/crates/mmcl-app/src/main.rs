@@ -30,6 +30,7 @@ mod second_launch;
 mod server;
 mod services;
 mod signals;
+mod startup_failure;
 mod startup_guard;
 mod steam_play;
 mod ui_sink;
@@ -94,6 +95,9 @@ fn run() -> i32 {
     let terminal_mode = cl.tui || !cl.likely_client() || cl.session.invalid;
     if terminal_mode {
         startup_guard::attach_console();
+    } else if !mmcl_core::mode::is_headless(&|k| std::env::var(k).ok()) {
+        // A GUI start: a failure before the window shows the "couldn't start" dialog.
+        startup_failure::allow();
     }
     let info = mmcl_core::build::info();
     mmcl_log::install_console(info.app_name, info.is_dev, cl.tui);
@@ -160,6 +164,13 @@ fn session(cl: &CommandLine) -> i32 {
         Err(e) => {
             let body = tf!("app.startup.failed", format!("{e:#}"));
             startup_guard::record(&format!("Engine start failed: {e:#}"));
+            if !(cl.tui || mode == GameMode::Server)
+                && startup_failure::show(&startup_failure::Failure::CouldNotStart {
+                    message: body.clone(),
+                })
+            {
+                return 1;
+            }
             startup_guard::show_native_dialog(
                 DialogLevel::Error,
                 mmcl_core::AppIdentity::current().display_name,

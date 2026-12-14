@@ -274,6 +274,8 @@ fn install_hooks(cx: &mut App, engine: &Engine) {
         }
         // A window shows: a swapped-in AppImage update worked (once per process).
         mmcl_update::appimage::confirm_started_once(mmcl_core::build::info().version);
+        // From here on a panic is the running launcher's, not a failure to start.
+        crate::startup_failure::mark_window_shown();
         // Windows: warn (once per process) if a queued boot-time delete would remove the
         // launcher executable (packaging-ci §9).
         crate::dialogs::install_guard::check_once(cx);
@@ -351,6 +353,13 @@ fn start_session(cx: &mut App, initial_error: Option<String>) {
     SESSION_READY.store(false, std::sync::atomic::Ordering::Release);
     if let Err(e) = mmcl_ui::shell::start_gui(cx) {
         tracing::error!("{} ({e})", t!("log.launcherCore.mainGuiLoadFailed"));
+        let shown = crate::startup_failure::show(&crate::startup_failure::Failure::CouldNotStart {
+            message: e.message(),
+        });
+        if shown {
+            close_app(cx);
+            return;
+        }
         crate::startup_guard::show_native_dialog(
             crate::startup_guard::DialogLevel::Error,
             mmcl_core::AppIdentity::current().display_name,

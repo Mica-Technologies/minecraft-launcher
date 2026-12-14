@@ -24,6 +24,7 @@ pub enum DialogLevel {
 pub fn install(argc: usize, record_launch: bool) {
     mmcl_log::startup_diag::install_panic_hook();
     install_update_rollback_hook();
+    install_failure_dialog_hook();
     if record_launch {
         mmcl_log::startup_diag::record_launch(argc);
     }
@@ -41,12 +42,23 @@ fn install_update_rollback_hook() {
             && let Some(restored) =
                 mmcl_update::appimage::rollback_if_unconfirmed(mmcl_core::build::info().version)
         {
+            crate::startup_failure::mark_rolled_back();
             record(&mmcl_i18n::tf!(
                 "log.update.appImage.rolledBack",
                 restored.version.as_str(),
                 restored.from.as_str()
             ));
         }
+    }));
+}
+
+/// Chains the "launcher couldn't start" dialog onto the panic hook, after the log lines and the
+/// AppImage rollback (see [`crate::startup_failure`] for when it shows).
+fn install_failure_dialog_hook() {
+    let previous = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        previous(info);
+        crate::startup_failure::on_panic(info);
     }));
 }
 
@@ -257,7 +269,7 @@ fn platform_dialog(_level: DialogLevel, _title: &str, _body: &str) -> bool {
 }
 
 #[cfg(windows)]
-mod win {
+pub(crate) mod win {
     use super::DialogLevel;
     use windows_sys::Win32::Foundation::{HANDLE, INVALID_HANDLE_VALUE};
     use windows_sys::Win32::System::Console::{
@@ -282,7 +294,7 @@ mod win {
         }
     }
 
-    fn wide(s: &str) -> Vec<u16> {
+    pub(crate) fn wide(s: &str) -> Vec<u16> {
         s.encode_utf16().chain(std::iter::once(0)).collect()
     }
 
@@ -304,12 +316,13 @@ mod win {
         r != 0
     }
 
-    type TaskDialogIndirectFn = unsafe extern "system" fn(
+    pub(crate) type TaskDialogIndirectFn = unsafe extern "system" fn(
         *const windows_sys::Win32::UI::Controls::TASKDIALOGCONFIG,
         *mut i32,
         *mut i32,
         *mut windows_sys::core::BOOL,
-    ) -> windows_sys::core::HRESULT;
+    )
+        -> windows_sys::core::HRESULT;
 
     /// The button id of the confirm button (the cancel button is `IDCANCEL`, so closing the
     /// dialog or pressing Escape reads as cancel).
@@ -318,7 +331,7 @@ mod win {
     /// `TaskDialogIndirect` from Common Controls v6, looked up at run time: an executable
     /// without the v6 manifest (a test binary) gets v5, which lacks it, and a static import
     /// would keep that executable from loading at all.
-    fn task_dialog_indirect() -> Option<TaskDialogIndirectFn> {
+    pub(crate) fn task_dialog_indirect() -> Option<TaskDialogIndirectFn> {
         use windows_sys::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
         let name = wide("comctl32.dll");
         // SAFETY: NUL-terminated name buffers; the module stays loaded for the process.
