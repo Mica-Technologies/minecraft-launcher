@@ -35,6 +35,7 @@ pub mod source;
 pub mod throttle;
 pub mod tracker;
 pub mod update;
+pub mod update_manifest;
 pub mod verify;
 
 #[cfg(test)]

@@ -5291,6 +5291,7 @@ name = "mmcl-net"
 version = "0.1.0"
 dependencies = [
  "arc-swap",
+ "base64 0.22.1",
  "dashmap",
  "futures",
  "hex",
@@ -5301,6 +5302,7 @@ dependencies = [
  "mmcl-util",
  "parking_lot",
  "reqwest",
+ "ring",
  "serde",
  "serde_json",
  "sha1",

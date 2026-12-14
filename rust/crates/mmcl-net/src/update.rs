@@ -58,8 +58,9 @@ pub struct ReleaseAsset {
     pub url: String,
     /// The size in bytes, when known.
     pub size: Option<u64>,
-    /// The lowercase hex SHA-256 GitHub computed (`digest`), or `None` when the API gave none:
-    /// such a file may be linked but never installed.
+    /// The lowercase hex SHA-256 from the release's signed file list
+    /// ([`crate::update_manifest`]), or `None` when the list does not name it: such a file may
+    /// be linked but never installed. The API's own `digest` is not used.
     pub sha256: Option<String>,
 }
 
@@ -87,8 +88,16 @@ pub fn sha256_of(digest: Option<&str>) -> Option<String> {
         .then(|| hex.to_ascii_lowercase())
 }
 
-/// A release's files: entries without a name or download URL are left out.
-fn assets_of(obj: &Value) -> Vec<ReleaseAsset> {
+/// The only place release files are downloaded from: this repository's release downloads for
+/// the given tag.
+pub fn download_prefix(tag: &str) -> String {
+    format!("https://github.com/Mica-Technologies/minecraft-launcher/releases/download/{tag}/")
+}
+
+/// A release's files: entries without a name, or whose download URL is not under
+/// [`download_prefix`] for `tag`, are left out. No file has a hash yet.
+fn assets_of(obj: &Value, tag: &str) -> Vec<ReleaseAsset> {
+    let prefix = download_prefix(tag);
     let text = |v: &Value, k: &str| {
         v.get(k)
             .and_then(Value::as_str)
@@ -103,9 +112,11 @@ fn assets_of(obj: &Value) -> Vec<ReleaseAsset> {
                 .filter_map(|a| {
                     Some(ReleaseAsset {
                         name: text(a, "name")?,
-                        url: text(a, "browser_download_url")?,
+                        url: text(a, "browser_download_url").filter(|u| u.starts_with(&prefix))?,
                         size: a.get("size").and_then(Value::as_u64),
-                        sha256: sha256_of(a.get("digest").and_then(Value::as_str)),
+                        // The API digest comes from the same place as the file, so it is not
+                        // used: the expected hash comes only from the signed file list.
+                        sha256: None,
                     })
                 })
                 .collect()
@@ -135,12 +146,13 @@ fn release_from(obj: &Value, prefix: &str) -> Option<ReleaseInfo> {
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .map(str::to_string);
+    let assets = assets_of(obj, &tag);
     Some(ReleaseInfo {
         tag,
         version,
         url,
         notes,
-        assets: assets_of(obj),
+        assets,
     })
 }
 
@@ -189,6 +201,31 @@ pub async fn latest_release(paths: &DataPaths) -> Result<Option<ReleaseInfo>, Do
     let Some((info, obj)) = select_release(&json, identity) else {
         mmcl_log::std(&t!("log.updateCheck.emptyApiResponse"));
         return Ok(None);
+    };
+    // Files are installed in-app only with hashes from the release's signed file list. Without
+    // a valid one the release is still shown, as a link to its page.
+    let fetch = |url: String, max: u64| async move {
+        crate::bounded::download_string_bounded(&url, max)
+            .await
+            .map(String::into_bytes)
+            .map_err(|e| e.to_string())
+    };
+    let info = match crate::update_manifest::with_verified_hashes(
+        info.clone(),
+        fetch,
+        crate::update_manifest::PRODUCTION_KEYS,
+    )
+    .await
+    {
+        Ok(verified) => verified,
+        Err(why) => {
+            mmcl_log::warn_silent(&mmcl_i18n::tf!(
+                "log.updateCheck.unverified",
+                info.version.as_str(),
+                why.message().as_str()
+            ));
+            crate::update_manifest::without_hashes(info)
+        }
     };
     let file = paths.update_info_file();
     let text = serde_json::to_string_pretty(&obj).unwrap_or_default();
@@ -293,30 +330,34 @@ mod tests {
 
     /// Java `LauncherReleaseTest`.
     #[test]
-    fn release_keeps_notes_and_assets_with_their_digests() {
+    fn release_keeps_notes_and_assets_from_its_own_downloads_without_digests() {
         let hex = "4208A1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e";
+        let base = download_prefix("2026.11.20");
         let j = json!({
             "tag_name": "2026.11.20",
             "html_url": "https://github.com/x/releases/2026.11.20",
             "body": "  Fixes  ",
             "assets": [
-                {"name": "a-user.msi", "browser_download_url": "https://g/a", "size": 1234,
-                 "digest": format!("sha256:{hex}")},
-                {"name": "b.dmg", "browser_download_url": "https://g/b", "digest": "sha1:abc"},
-                {"name": "c.deb", "browser_download_url": "https://g/c"},
-                {"name": "", "browser_download_url": "https://g/d"},
+                {"name": "a-user.msi", "browser_download_url": format!("{base}a-user.msi"),
+                 "size": 1234, "digest": format!("sha256:{hex}")},
+                {"name": "b.dmg", "browser_download_url": format!("{base}b.dmg"), "digest": "sha1:abc"},
+                {"name": "c.deb", "browser_download_url": format!("{base}c.deb")},
+                {"name": "x.msi", "browser_download_url": "https://elsewhere.example/x.msi"},
+                {"name": "y.msi", "browser_download_url": download_prefix("2026.11.19") + "y.msi"},
+                {"name": "", "browser_download_url": format!("{base}d")},
                 {"name": "e.rpm"},
                 "not an object"
             ]
         });
         let (r, _) = select_release(&j, &JAVA_RELEASE).unwrap();
         assert_eq!(r.notes.as_deref(), Some("Fixes"));
-        assert_eq!(r.assets.len(), 3);
-        assert_eq!(r.assets[0].size, Some(1234));
         assert_eq!(
-            r.assets[0].sha256.as_deref(),
-            Some(hex.to_ascii_lowercase().as_str())
+            r.assets.len(),
+            3,
+            "files from elsewhere or another tag are dropped"
         );
+        assert_eq!(r.assets[0].size, Some(1234));
+        assert_eq!(r.assets[0].sha256, None, "the API digest is not trusted");
         assert!(r.assets[0].name_ends_with("-USER.msi"));
         assert_eq!(r.assets[1].sha256, None);
         assert_eq!(r.assets[2].sha256, None);
