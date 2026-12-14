@@ -389,6 +389,45 @@ public class Logger
     }
 
     /**
+     * Redacts a log message and keeps it on one log entry: a line break inside it becomes an
+     * indented continuation line, so text from a pack, a server or the game cannot start a line
+     * that looks like a launcher entry of its own, and other control characters (including the
+     * escape that starts terminal colour and cursor sequences) become U+FFFD.
+     *
+     * @param message the message
+     *
+     * @return the text to print after the prefix
+     *
+     * @since 2026.12
+     */
+    static String logLine( String message )
+    {
+        String redacted = SensitiveDataRedactor.redact( message );
+        if ( redacted == null ) {
+            return "null";
+        }
+        StringBuilder out = null;
+        for ( int i = 0; i < redacted.length(); i++ ) {
+            char c = redacted.charAt( i );
+            boolean control = ( c < 0x20 && c != '\t' ) || ( c >= 0x7f && c <= 0x9f );
+            if ( !control ) {
+                if ( out != null ) {
+                    out.append( c );
+                }
+                continue;
+            }
+            if ( out == null ) {
+                out = new StringBuilder( redacted.length() + 16 ).append( redacted, 0, i );
+            }
+            if ( c == '\r' && i + 1 < redacted.length() && redacted.charAt( i + 1 ) == '\n' ) {
+                continue;
+            }
+            out.append( c == '\n' || c == '\r' ? "\n    " : "\uFFFD" );
+        }
+        return out == null ? redacted : out.toString();
+    }
+
+    /**
      * Log a silent error with its prefix.
      *
      * @param errorLog silent error to log
@@ -396,7 +435,7 @@ public class Logger
      * @since 1.0
      */
     public static void logErrorSilent( String errorLog ) {
-        System.err.println( logErrorPrefix + SensitiveDataRedactor.redact( errorLog ) );
+        System.err.println( logErrorPrefix + logLine( errorLog ) );
     }
 
     /**
@@ -407,7 +446,7 @@ public class Logger
      * @since 1.0
      */
     public static void logStd( String log ) {
-        System.out.println( logStdPrefix + SensitiveDataRedactor.redact( log ) );
+        System.out.println( logStdPrefix + logLine( log ) );
     }
 
     /** Whether {@link #logDebug} is allowed to consult {@link ConfigManager}
@@ -471,14 +510,14 @@ public class Logger
         // bootstrap has progressed far enough that consulting
         // ConfigManager is safe — see configBackedDebugReady doc above.
         if ( LauncherConstants.LAUNCHER_IS_DEV ) {
-            System.out.println( logDebugPrefix + SensitiveDataRedactor.redact( debugLog ) );
+            System.out.println( logDebugPrefix + logLine( debugLog ) );
             return;
         }
         if ( !configBackedDebugReady ) {
             return;
         }
         if ( debugLoggingEnabled ) {
-            System.out.println( logDebugPrefix + SensitiveDataRedactor.redact( debugLog ) );
+            System.out.println( logDebugPrefix + logLine( debugLog ) );
         }
     }
 
@@ -534,7 +573,7 @@ public class Logger
      * @since 1.0
      */
     public static void logWarningSilent( String warningLog ) {
-        System.err.println( logWarnPrefix + SensitiveDataRedactor.redact( warningLog ) );
+        System.err.println( logWarnPrefix + logLine( warningLog ) );
     }
 
     /**
