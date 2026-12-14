@@ -111,10 +111,11 @@ pub fn read(path: &Path) -> Option<Endpoint> {
 }
 
 /// [`read`], then `None` when the recorded process is gone (a stale file from a crashed
-/// launcher would send a client to a port nobody owns). A file with no pid counts as live.
+/// launcher would send a client to a port nobody owns). A file with no pid (or a pid of 0 or
+/// less) is stale too: both launchers write their pid.
 pub fn read_live(path: &Path) -> Option<Endpoint> {
     let e = read(path)?;
-    if e.pid > 0 && !is_process_alive(e.pid) {
+    if e.pid <= 0 || !is_process_alive(e.pid) {
         return None;
     }
     Some(e)
@@ -252,13 +253,16 @@ mod tests {
     }
 
     #[test]
-    fn missing_pid_and_version_take_defaults_and_count_as_live() {
+    fn missing_pid_and_version_take_defaults_and_a_missing_pid_is_stale() {
         let dir = tempfile::tempdir().unwrap();
         let p = dir.path().join("x.json");
         fs::write(&p, r#"{"port":5,"token":"abc"}"#).unwrap();
-        let e = read_live(&p).unwrap();
+        let e = read(&p).unwrap();
         assert_eq!(e.pid, -1);
         assert_eq!(e.launcher_version, "");
+        assert!(read_live(&p).is_none());
+        fs::write(&p, r#"{"port":5,"token":"abc","pid":0}"#).unwrap();
+        assert!(read_live(&p).is_none());
     }
 
     #[test]

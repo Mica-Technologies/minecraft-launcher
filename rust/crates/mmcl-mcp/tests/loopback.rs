@@ -77,14 +77,52 @@ fn a_persisted_token_is_used() {
 }
 
 #[test]
-fn a_busy_port_falls_back_to_an_os_assigned_one() {
+fn a_busy_port_is_refused_not_moved() {
     let holder = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let busy = holder.local_addr().unwrap().port();
     let (gate, _e, _r) = Gate::new();
     let server = server_with(gate);
-    let port = server.start(busy, None, "").unwrap();
-    assert_ne!(port, busy);
-    assert!(port > 0);
+    assert!(matches!(
+        server.start(busy, None, ""),
+        Err(mmcl_mcp::McpError::PortInUse(p)) if p == busy
+    ));
+    assert!(!server.is_running());
+}
+
+#[test]
+fn a_challenge_is_answered_with_the_proof_whatever_the_status() {
+    let r = start();
+    let challenge = "00112233445566778899aabbccddeeff";
+    let reply = http(
+        r.port,
+        "POST",
+        "/mcp",
+        &[
+            ("Content-Type", "application/json"),
+            ("Mmcl-Launcher-Challenge", challenge),
+        ],
+        b"",
+    );
+    assert_eq!(reply.status, 401);
+    assert_eq!(
+        reply.proof.as_deref(),
+        Some(mmcl_mcp::transport::proof::proof(&r.token, challenge).as_str())
+    );
+    let bad = http(
+        r.port,
+        "POST",
+        "/mcp",
+        &[("Mmcl-Launcher-Challenge", "NOT-HEX")],
+        b"",
+    );
+    assert!(bad.proof.is_none());
+    let plain = post(
+        r.port,
+        &r.token,
+        None,
+        r#"{"jsonrpc":"2.0","id":1,"method":"ping"}"#,
+    );
+    assert!(plain.proof.is_none());
 }
 
 #[test]

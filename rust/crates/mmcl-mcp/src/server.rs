@@ -359,7 +359,9 @@ impl McpServer {
         *self.core.secrets.write() = list;
     }
 
-    /// Binds `requested_port` (a busy port falls back to an OS-assigned one), writes the
+    /// Binds `requested_port` (0 = OS-assigned; a busy port fails with
+    /// [`McpError::PortInUse`], never moving to another port, since clients and the relay find
+    /// the launcher by its port), writes the
     /// endpoint file when a path is given, and returns the bound port. A blank token is
     /// replaced by a fresh one (test paths); production passes the persisted token.
     pub fn start(
@@ -381,13 +383,8 @@ impl McpServer {
         };
         let listener = match bind_loopback(requested_port) {
             Ok(l) => l,
-            Err(_) => {
-                logging::warn(
-                    "log.mcpServer.portUnavailable",
-                    &[&requested_port.to_string()],
-                );
-                bind_loopback(0)?
-            }
+            Err(_) if requested_port != 0 => return Err(McpError::PortInUse(requested_port)),
+            Err(e) => return Err(e.into()),
         };
 
         let (tx, rx) = mpsc::channel::<Job>();

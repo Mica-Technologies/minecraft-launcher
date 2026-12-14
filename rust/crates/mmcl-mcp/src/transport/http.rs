@@ -23,6 +23,7 @@ use hyper_util::rt::{TokioIo, TokioTimer};
 use socket2::{Domain, Protocol, Socket, Type};
 
 use super::guard::{self, DRAIN_LIMIT, MAX_BODY_BYTES, RequestMeta, Verdict};
+use super::proof;
 use crate::logging;
 use crate::server::Core;
 
@@ -217,7 +218,28 @@ async fn read_capped(body: &mut Incoming) -> BodyRead {
     }
 }
 
+/// Serves one request; a request carrying a relay challenge gets the launcher's proof in its
+/// response, whatever the status.
 async fn serve(
+    req: Request<Incoming>,
+    peer: SocketAddr,
+    core: Arc<Core>,
+    token: Arc<String>,
+) -> Result<HttpResponse, Infallible> {
+    let proof = proof::answer(
+        &token,
+        first_header(req.headers(), proof::CHALLENGE_HEADER).as_deref(),
+    );
+    let Ok(mut r) = serve_request(req, peer, core, token).await;
+    if let Some(p) = proof
+        && let Ok(v) = HeaderValue::from_str(&p)
+    {
+        r.headers_mut().insert(proof::PROOF_HEADER, v);
+    }
+    Ok(r)
+}
+
+async fn serve_request(
     req: Request<Incoming>,
     peer: SocketAddr,
     core: Arc<Core>,

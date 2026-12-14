@@ -12,6 +12,10 @@
 //! yields nothing (Java wrote an error with `id: null`); on a connection failure or a 401 the
 //! endpoint file is re-read once, so a launcher restart (new port or token) is picked up; and
 //! lines end in `\n` only.
+//!
+//! Before it sends the token, and again before every message, the relay asks the program on
+//! the port to prove it knows the token (see [`crate::transport::proof`]); a program that
+//! cannot is never sent anything.
 
 use std::io::{self, BufRead, BufReader, Write};
 use std::net::{Ipv4Addr, SocketAddr, SocketAddrV4, TcpStream};
@@ -23,16 +27,22 @@ use serde_json::Value;
 use crate::endpoint::{self, Endpoint};
 use crate::protocol::{codec, codes, methods};
 use crate::transport::http::{PATH, SESSION_HEADER};
+use crate::transport::proof;
 
 /// No running launcher with the server enabled was found.
 pub const EXIT_NO_LAUNCHER: i32 = 2;
 /// stdin failed.
 pub const EXIT_IO_ERROR: i32 = 1;
+/// The program on the endpoint's port could not prove it is the launcher.
+pub const EXIT_NOT_LAUNCHER: i32 = 3;
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 /// Must exceed the 120 s consent deadline.
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(180);
 const DELETE_TIMEOUT: Duration = Duration::from_secs(5);
+
+const NOT_LAUNCHER: &str = "The program on the launcher's MCP port did not prove it is the launcher, so nothing was sent to it. Restart the launcher, then reconnect.";
+const NOT_LAUNCHER_NOW: &str = "The program on the launcher's MCP port did not prove it is the launcher, so this message was not sent. Restart the launcher, then reconnect.";
 
 const NO_LAUNCHER: &str = "No running Mica Minecraft Launcher with the MCP server enabled was found. Start the launcher and turn on Settings \u{2192} Security \u{2192} Enable MCP server, then reconnect.";
 
@@ -41,6 +51,7 @@ const NO_LAUNCHER: &str = "No running Mica Minecraft Launcher with the MCP serve
 struct HttpReply {
     status: u16,
     session_id: Option<String>,
+    proof: Option<String>,
     body: String,
 }
 
@@ -53,7 +64,8 @@ struct Relayed {
 }
 
 /// Runs the relay until stdin closes. Returns the process exit code: 0 on EOF,
-/// [`EXIT_IO_ERROR`] on a read error, [`EXIT_NO_LAUNCHER`] when no live endpoint is found.
+/// [`EXIT_IO_ERROR`] on a read error, [`EXIT_NO_LAUNCHER`] when no live endpoint is found,
+/// [`EXIT_NOT_LAUNCHER`] when the program on its port cannot prove it is the launcher.
 pub fn run(
     endpoint_path: &Path,
     stdin: impl BufRead,
@@ -65,11 +77,17 @@ pub fn run(
         let _ = stderr.flush();
         return EXIT_NO_LAUNCHER;
     };
+    if check_launcher(endpoint.port, &endpoint.token).is_err() {
+        let _ = writeln!(stderr, "{NOT_LAUNCHER}");
+        let _ = stderr.flush();
+        return EXIT_NOT_LAUNCHER;
+    }
     let mut relay = Relay {
         endpoint,
         endpoint_path: endpoint_path.to_path_buf(),
         session_id: None,
         initialize_line: None,
+        last_check_ok: true,
         stderr: &mut stderr,
     };
     let mut reader = stdin;
@@ -110,6 +128,8 @@ struct Relay<'a, E: Write> {
     endpoint_path: std::path::PathBuf,
     session_id: Option<String>,
     initialize_line: Option<String>,
+    /// Whether the last proof check passed; the closing DELETE is sent only then.
+    last_check_ok: bool,
     stderr: &'a mut E,
 }
 
@@ -151,11 +171,17 @@ impl<E: Write> Relay<'_, E> {
         relayed.body
     }
 
-    fn post(&self, body: &str, session: Option<&str>) -> io::Result<HttpReply> {
+    /// Checks the launcher's proof, then POSTs; a failed check sends nothing and is an
+    /// [`io::ErrorKind::PermissionDenied`] error.
+    fn post(&mut self, body: &str, session: Option<&str>) -> io::Result<HttpReply> {
+        let checked = check_launcher(self.endpoint.port, &self.endpoint.token);
+        self.last_check_ok = checked.is_ok();
+        checked?;
         http_request(
             self.endpoint.port,
             "POST",
-            &self.endpoint.token,
+            Some(&self.endpoint.token),
+            None,
             session,
             Some(body),
             REQUEST_TIMEOUT,
@@ -186,12 +212,21 @@ impl<E: Write> Relay<'_, E> {
         }
         match reply {
             Err(e) => {
-                let _ = writeln!(self.stderr, "MCP relay: {:?}", e.kind());
+                let refused = e.kind() == io::ErrorKind::PermissionDenied;
+                if refused {
+                    let _ = writeln!(self.stderr, "MCP relay: {NOT_LAUNCHER_NOW}");
+                } else {
+                    let _ = writeln!(self.stderr, "MCP relay: {:?}", e.kind());
+                }
                 Relayed {
                     body: (!notification).then(|| {
                         transport_error(
                             id.as_ref(),
-                            "Could not reach the launcher. It may have been closed.",
+                            if refused {
+                                NOT_LAUNCHER_NOW
+                            } else {
+                                "Could not reach the launcher. It may have been closed."
+                            },
                         )
                     }),
                     ..Relayed::default()
@@ -263,11 +298,14 @@ impl<E: Write> Relay<'_, E> {
     }
 
     fn end_session(&mut self) {
-        if let Some(sid) = self.session_id.take() {
+        if let Some(sid) = self.session_id.take()
+            && self.last_check_ok
+        {
             let _ = http_request(
                 self.endpoint.port,
                 "DELETE",
-                &self.endpoint.token,
+                Some(&self.endpoint.token),
+                None,
                 Some(&sid),
                 None,
                 DELETE_TIMEOUT,
@@ -281,11 +319,36 @@ fn transport_error(id: Option<&Value>, msg: &str) -> String {
     codec::encode(&codec::error(id, codes::INTERNAL_ERROR, msg, None))
 }
 
-/// One HTTP/1.1 exchange with `127.0.0.1:<port>/mcp` (`Connection: close`).
+/// Asks the program on `port` to prove it knows `token`, without sending the token: a POST
+/// with a fresh challenge, no Authorization header and an empty body. `Ok` only when the
+/// answer is the right proof; a wrong or missing proof is a
+/// [`io::ErrorKind::PermissionDenied`] error, no connection the connection's error.
+fn check_launcher(port: u16, token: &str) -> io::Result<()> {
+    let challenge = proof::new_challenge();
+    let denied = || io::Error::new(io::ErrorKind::PermissionDenied, "launcher proof failed");
+    let reply = http_request(
+        port,
+        "POST",
+        None,
+        Some(&challenge),
+        None,
+        Some(""),
+        DELETE_TIMEOUT,
+    )?;
+    if proof::is_valid(token, &challenge, reply.proof.as_deref()) {
+        Ok(())
+    } else {
+        Err(denied())
+    }
+}
+
+/// One HTTP/1.1 exchange with `127.0.0.1:<port>/mcp` (`Connection: close`). The bearer
+/// token is sent only when given.
 fn http_request(
     port: u16,
     method: &str,
-    token: &str,
+    token: Option<&str>,
+    challenge: Option<&str>,
     session: Option<&str>,
     body: Option<&str>,
     timeout: Duration,
@@ -296,9 +359,15 @@ fn http_request(
     stream.set_write_timeout(Some(timeout))?;
     let body = body.unwrap_or("");
     let mut req = format!(
-        "{method} {PATH} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nAuthorization: Bearer {token}\r\nAccept: application/json\r\nConnection: close\r\nContent-Length: {}\r\n",
+        "{method} {PATH} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nAccept: application/json\r\nConnection: close\r\nContent-Length: {}\r\n",
         body.len()
     );
+    if let Some(t) = token {
+        req.push_str(&format!("Authorization: Bearer {t}\r\n"));
+    }
+    if let Some(c) = challenge {
+        req.push_str(&format!("{}: {c}\r\n", proof::CHALLENGE_HEADER));
+    }
     if method == "POST" {
         req.push_str("Content-Type: application/json\r\n");
     }
@@ -324,6 +393,7 @@ fn read_response(mut r: impl BufRead) -> io::Result<HttpReply> {
     let mut length: Option<usize> = None;
     let mut chunked = false;
     let mut session_id = None;
+    let mut proof_header = None;
     loop {
         line.clear();
         if r.read_line(&mut line)? == 0 {
@@ -343,6 +413,8 @@ fn read_response(mut r: impl BufRead) -> io::Result<HttpReply> {
             chunked = v.to_ascii_lowercase().contains("chunked");
         } else if k.eq_ignore_ascii_case(SESSION_HEADER) && !v.is_empty() {
             session_id = Some(v.to_string());
+        } else if k.eq_ignore_ascii_case(proof::PROOF_HEADER) {
+            proof_header = Some(v.to_string());
         }
     }
     let mut body = Vec::new();
@@ -370,6 +442,7 @@ fn read_response(mut r: impl BufRead) -> io::Result<HttpReply> {
     Ok(HttpReply {
         status,
         session_id,
+        proof: proof_header,
         body: String::from_utf8_lossy(&body).into_owned(),
     })
 }

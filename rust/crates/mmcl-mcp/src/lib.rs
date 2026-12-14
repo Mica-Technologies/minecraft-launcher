@@ -71,6 +71,9 @@ pub enum McpError {
     /// A socket or file operation failed.
     #[error(transparent)]
     Io(#[from] std::io::Error),
+    /// The configured port is held by another program; the server does not move elsewhere.
+    #[error("port {0} is in use by another program")]
+    PortInUse(u16),
 }
 
 /// Milliseconds since the Unix epoch.

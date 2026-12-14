@@ -2304,6 +2304,8 @@ impl SettingsScreen {
                 ),
                 tf!("settings.mcp.status.sessions", sessions.len() as i64)
             )
+        } else if let Some(port) = panel.as_ref().and_then(|p| p.port_in_use()) {
+            tf!("settings.mcp.status.portInUse", port.to_string())
         } else {
             t!("settings.mcp.status.stopped").into_owned()
         };

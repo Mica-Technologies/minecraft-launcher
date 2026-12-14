@@ -124,6 +124,20 @@ pub fn file_md5(path: &Path) -> Option<String> {
     file_hash(path, HashAlgorithm::Md5)
 }
 
+/// Lower-case hex HMAC-SHA256 of `msg` under `key`.
+pub fn hmac_sha256_hex(key: &[u8], msg: &[u8]) -> String {
+    hex::encode(hmac_sha256(key, msg))
+}
+
+/// HMAC-SHA256 of `msg` under `key`.
+pub fn hmac_sha256(key: &[u8], msg: &[u8]) -> [u8; 32] {
+    use hmac::{Hmac, Mac};
+    let mut mac =
+        <Hmac<sha2::Sha256> as Mac>::new_from_slice(key).expect("HMAC accepts a key of any length");
+    mac.update(msg);
+    mac.finalize().into_bytes().into()
+}
+
 /// Compares two hex strings case-insensitively in time independent of where they differ.
 /// Different lengths are unequal.
 pub fn constant_time_hex_eq(a: &str, b: &str) -> bool {
@@ -320,6 +334,14 @@ mod tests {
         std::fs::write(&p, &data).unwrap();
         assert_eq!(file_sha256(&p).unwrap(), sha256_hex(&data));
         assert_eq!(file_md5(&p).unwrap(), md5_hex(&data));
+    }
+
+    #[test]
+    fn hmac_matches_rfc_4231_case_2() {
+        assert_eq!(
+            hmac_sha256_hex(b"Jefe", b"what do ya want for nothing?"),
+            "5bdcc146bf60754e6a042426089575c75a003f089d2739839dec58b964ec3843"
+        );
     }
 
     #[test]

@@ -211,9 +211,9 @@ fn launcher_gone_yields_an_error_with_the_id_and_notifications_stay_silent() {
 }
 
 #[test]
-fn a_401_mid_run_yields_an_error_line() {
+fn a_program_that_cannot_prove_the_token_is_never_sent_it() {
     let (server, _d, path) = running();
-    // The token changed (regenerated) while the relay still holds the old one.
+    // The endpoint file names a token the program on the port does not hold.
     endpoint::write(
         &path,
         &Endpoint {
@@ -224,14 +224,44 @@ fn a_401_mid_run_yields_an_error_line() {
         },
     )
     .unwrap();
+    let p = Proxy::spawn(&path);
+    assert!(p.nothing_for(100));
+    let (code, err) = p.close();
+    assert_eq!(code, relay::EXIT_NOT_LAUNCHER);
+    assert!(err.contains("did not prove"), "{err}");
+}
+
+#[test]
+fn a_port_taken_over_mid_run_gets_no_messages() {
+    let (server, _d, path) = running();
+    let port = server.port();
     let mut p = Proxy::spawn(&path);
+    p.send(INIT);
+    p.recv();
+    // The launcher stops and another program with a different token takes its port; the
+    // endpoint file still names the old token.
+    let saved = std::fs::read(&path).unwrap();
+    server.stop();
+    std::fs::write(&path, saved).unwrap();
+    let (gate, _e, _r) = Gate::new();
+    let other = server_with(gate);
+    other.start(port, None, &"1".repeat(64)).unwrap();
     p.send(r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#);
     assert!(p.nothing_for(200), "a refused notification stays silent");
     p.send(r#"{"jsonrpc":"2.0","id":7,"method":"ping"}"#);
     let v = p.recv();
     assert_eq!(v["id"], json!(7));
     assert_eq!(v["error"]["code"], json!(-32603));
-    assert!(v["error"]["message"].as_str().unwrap().contains("HTTP 401"));
+    assert!(
+        v["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("did not prove")
+    );
+    assert!(
+        other.sessions().is_empty(),
+        "nothing reached the other program"
+    );
     p.close();
 }
 

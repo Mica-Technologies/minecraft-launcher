@@ -4,7 +4,10 @@
 //! the config key `mcpToolPolicies`.
 //!
 //! Every read failure means "unset", never a policy: a corrupted config must degrade to
-//! "ask", never silently grant standing permission to delete modpacks.
+//! "ask", never silently grant standing permission to delete modpacks. An `ALWAYS_ALLOW` is
+//! honoured only when the stored string carries the launcher's signature
+//! (`mcpToolPoliciesMac`), so one written into the config by anything but a launcher on this
+//! machine is ignored; `ASK` and `DISABLED` only ever restrict and are always kept.
 
 use std::collections::BTreeMap;
 
@@ -16,7 +19,10 @@ use crate::BoxError;
 /// Where the JSON string lives.
 pub trait PolicyBacking: Send + Sync {
     fn read(&self) -> Result<String, BoxError>;
+    /// Stores `json`, signed by the launcher.
     fn write(&self, json: &str) -> Result<(), BoxError>;
+    /// Whether the stored string carries the launcher's signature.
+    fn is_signed(&self) -> bool;
 }
 
 /// The policy store.
@@ -62,12 +68,26 @@ impl PolicyStore {
         self.load()
     }
 
+    /// Whether a stored `ALWAYS_ALLOW` is being ignored because the policies are not signed.
+    pub fn ignores_unsigned_always_allow(&self) -> bool {
+        !self.backing.is_signed() && self.parse().values().any(|p| *p == Policy::AlwaysAllow)
+    }
+
     /// Removes every policy.
     pub fn clear(&self) {
         self.save(&BTreeMap::new());
     }
 
     fn load(&self) -> BTreeMap<String, Policy> {
+        let mut all = self.parse();
+        if !all.values().any(|p| *p == Policy::AlwaysAllow) || self.backing.is_signed() {
+            return all;
+        }
+        all.retain(|_, p| *p != Policy::AlwaysAllow);
+        all
+    }
+
+    fn parse(&self) -> BTreeMap<String, Policy> {
         let mut out = BTreeMap::new();
         let Ok(raw) = self.backing.read() else {
             return out;
@@ -115,6 +135,7 @@ mod tests {
         value: Arc<Mutex<String>>,
         fail_read: bool,
         fail_write: bool,
+        unsigned: bool,
     }
 
     impl PolicyBacking for Mem {
@@ -131,6 +152,29 @@ mod tests {
             *self.value.lock() = json.to_string();
             Ok(())
         }
+        fn is_signed(&self) -> bool {
+            !self.unsigned
+        }
+    }
+
+    #[test]
+    fn always_allow_needs_the_launchers_signature_but_restrictions_never_do() {
+        let m = Mem {
+            unsigned: true,
+            ..Mem::default()
+        };
+        *m.value.lock() = r#"{"a":"ALWAYS_ALLOW","b":"DISABLED","c":"ASK"}"#.into();
+        let s = PolicyStore::new(Box::new(m.clone()));
+        assert_eq!(s.policy_for("a"), None);
+        assert_eq!(s.policy_for("b"), Some(Policy::Disabled));
+        assert_eq!(s.policy_for("c"), Some(Policy::Ask));
+        assert!(s.ignores_unsigned_always_allow());
+        let signed = PolicyStore::new(Box::new(Mem {
+            unsigned: false,
+            ..m
+        }));
+        assert_eq!(signed.policy_for("a"), Some(Policy::AlwaysAllow));
+        assert!(!signed.ignores_unsigned_always_allow());
     }
 
     fn store_with(raw: &str) -> (PolicyStore, Mem) {

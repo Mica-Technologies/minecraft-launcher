@@ -25,7 +25,7 @@ use crate::resources::{ResourceRegistry, launcher as launcher_resources};
 use crate::server::McpServer;
 use crate::session::SessionSnapshot;
 use crate::tools::{LauncherActions, LauncherView, ToolRegistry, mutating, read_only};
-use crate::{BoxError, logging, now_ms, token};
+use crate::{BoxError, McpError, logging, now_ms, token};
 
 /// The six config keys the MCP server reads.
 pub trait McpConfig: Send + Sync {
@@ -37,7 +37,10 @@ pub trait McpConfig: Send + Sync {
     fn auto_approve_read_only(&self) -> bool;
     /// `mcpToolPolicies`, a JSON object as a string.
     fn tool_policies(&self) -> String;
+    /// Stores the policies with the launcher's signature (both in one change).
     fn set_tool_policies(&self, json: &str);
+    /// Whether the stored policies carry the launcher's signature.
+    fn tool_policies_signed(&self) -> bool;
     /// `mcpPort`.
     fn port(&self) -> u16;
     /// `mcpToken`.
@@ -82,6 +85,9 @@ impl PolicyBacking for ConfigPolicies {
         self.0.set_tool_policies(json);
         Ok(())
     }
+    fn is_signed(&self) -> bool {
+        self.0.tool_policies_signed()
+    }
 }
 
 struct ConfigSettings {
@@ -105,6 +111,7 @@ impl Settings for ConfigSettings {
 pub struct McpBootstrap {
     host: Arc<dyn McpHost>,
     server: Mutex<Option<McpServer>>,
+    port_in_use: Mutex<Option<u16>>,
     grants: Arc<GrantStore>,
     activity: Arc<ActivityLog>,
     policies: Arc<PolicyStore>,
@@ -116,6 +123,7 @@ impl McpBootstrap {
         McpBootstrap {
             host,
             server: Mutex::new(None),
+            port_in_use: Mutex::new(None),
             grants: Arc::new(GrantStore::new()),
             activity: Arc::new(ActivityLog::new()),
             policies,
@@ -137,9 +145,18 @@ impl McpBootstrap {
                 return;
             }
         }
-        match self.build_and_start(config) {
+        *self.port_in_use.lock() = None;
+        match self.build_and_start(config.clone()) {
             Ok(server) => *guard = Some(server),
-            Err(e) => logging::error_with("log.mcpBootstrap.startFailed", &[], &e),
+            Err(e) => match e.downcast_ref::<McpError>() {
+                Some(McpError::PortInUse(port)) => {
+                    // A client may already have sent the token to whatever holds the port.
+                    config.set_token(&token::generate());
+                    *self.port_in_use.lock() = Some(*port);
+                    logging::error("log.mcpBootstrap.portInUse", &[&port.to_string()]);
+                }
+                _ => logging::error_with("log.mcpBootstrap.startFailed", &[], &e),
+            },
         }
     }
 
@@ -176,6 +193,9 @@ impl McpBootstrap {
         let token = self.ensure_token();
         let endpoint = self.host.endpoint_file();
         server.start(config.port(), Some(&endpoint), &token)?;
+        if self.policies.ignores_unsigned_always_allow() {
+            logging::warn("log.mcpBootstrap.unsignedPolicyIgnored", &[]);
+        }
         Ok(server)
     }
 
@@ -195,6 +215,11 @@ impl McpBootstrap {
     pub fn refresh(&self) {
         self.stop();
         self.start_if_enabled();
+    }
+
+    /// The configured port when the last start failed because another program holds it.
+    pub fn port_in_use(&self) -> Option<u16> {
+        *self.port_in_use.lock()
     }
 
     pub fn is_running(&self) -> bool {
@@ -286,6 +311,7 @@ mod tests {
         writes: Mutex<bool>,
         policies: Mutex<String>,
         token: Mutex<String>,
+        port: u16,
         unreadable: bool,
     }
 
@@ -308,8 +334,11 @@ mod tests {
         fn set_tool_policies(&self, json: &str) {
             *self.policies.lock() = json.into();
         }
+        fn tool_policies_signed(&self) -> bool {
+            true
+        }
         fn port(&self) -> u16 {
-            0
+            self.port
         }
         fn token(&self) -> String {
             self.token.lock().clone()
@@ -374,6 +403,34 @@ mod tests {
         assert_eq!(b.port(), 0);
         assert!(h.cfg.token.lock().is_empty());
         assert!(!h.endpoint_file().exists());
+        b.stop();
+    }
+
+    #[test]
+    fn a_taken_port_keeps_the_server_off_and_replaces_the_token() {
+        let holder = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = holder.local_addr().unwrap().port();
+        let cfg = Cfg {
+            port,
+            ..Cfg::default()
+        };
+        *cfg.enabled.lock() = true;
+        let (b, h) = boot(cfg);
+        let before = b.ensure_token();
+        b.start_if_enabled();
+        assert!(!b.is_running());
+        assert_eq!(b.port_in_use(), Some(port));
+        assert!(
+            !h.endpoint_file().exists(),
+            "no endpoint names the other program"
+        );
+        let after = h.cfg.token.lock().clone();
+        assert!(token::is_well_formed(&after));
+        assert_ne!(after, before);
+        drop(holder);
+        b.start_if_enabled();
+        assert!(b.is_running());
+        assert_eq!(b.port_in_use(), None);
         b.stop();
     }
 

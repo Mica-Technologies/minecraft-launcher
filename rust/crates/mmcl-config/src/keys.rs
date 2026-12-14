@@ -185,6 +185,9 @@ pub const MCP_AUTO_APPROVE_READ_ONLY_KEY: &str = "mcpAutoApproveReadOnly";
 pub const MCP_AUTO_APPROVE_READ_ONLY_DEFAULT: bool = true;
 pub const MCP_TOOL_POLICIES_KEY: &str = "mcpToolPolicies";
 pub const MCP_TOOL_POLICIES_DEFAULT: &str = "";
+/// The launcher's signature over `mcpToolPolicies` (shared with the Java launcher): lower-case
+/// hex HMAC-SHA256 keyed from `machine-key.bin`; see [`crate::Config::mcp_policy_mac`].
+pub const MCP_TOOL_POLICIES_MAC_KEY: &str = "mcpToolPoliciesMac";
 pub const MCP_ALLOW_STATE_CHANGES_KEY: &str = "mcpAllowStateChanges";
 pub const MCP_ALLOW_STATE_CHANGES_DEFAULT: bool = false;
 /// The MCP port. Its default comes from the active `AppIdentity` (release/dev, Rust/Java).
@@ -326,6 +329,7 @@ pub const ALL_KEYS: &[&str] = &[
     MCP_SERVER_ENABLED_KEY,
     MCP_AUTO_APPROVE_READ_ONLY_KEY,
     MCP_TOOL_POLICIES_KEY,
+    MCP_TOOL_POLICIES_MAC_KEY,
     MCP_ALLOW_STATE_CHANGES_KEY,
     MCP_PORT_KEY,
     MCP_TOKEN_KEY,

@@ -116,6 +116,7 @@ pub struct Reply {
     pub status: u16,
     pub session: Option<String>,
     pub content_type: Option<String>,
+    pub proof: Option<String>,
     pub body: String,
 }
 
@@ -140,6 +141,7 @@ pub fn http(port: u16, method: &str, path: &str, headers: &[(&str, &str)], body:
     let status = line.split_whitespace().nth(1).unwrap().parse().unwrap();
     let mut session = None;
     let mut content_type = None;
+    let mut proof = None;
     let mut len = 0usize;
     loop {
         line.clear();
@@ -153,6 +155,7 @@ pub fn http(port: u16, method: &str, path: &str, headers: &[(&str, &str)], body:
         match k.to_ascii_lowercase().as_str() {
             "mcp-session-id" => session = Some(v),
             "content-type" => content_type = Some(v),
+            "mmcl-launcher-proof" => proof = Some(v),
             "content-length" => len = v.parse().unwrap(),
             _ => {}
         }
@@ -163,6 +166,7 @@ pub fn http(port: u16, method: &str, path: &str, headers: &[(&str, &str)], body:
         status,
         session,
         content_type,
+        proof,
         body: String::from_utf8(b).unwrap(),
     }
 }

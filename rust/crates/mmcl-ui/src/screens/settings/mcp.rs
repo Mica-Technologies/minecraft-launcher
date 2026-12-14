@@ -123,6 +123,10 @@ pub trait McpPanel {
     fn refresh(&self);
     /// Whether the server is listening.
     fn is_running(&self) -> bool;
+    /// The configured port when the server could not start because another program holds it.
+    fn port_in_use(&self) -> Option<u16> {
+        None
+    }
     /// The endpoint URL for the bound (or configured) port.
     fn endpoint_url(&self) -> String;
     /// The connected sessions.

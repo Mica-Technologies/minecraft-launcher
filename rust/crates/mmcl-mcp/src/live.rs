@@ -741,6 +741,9 @@ impl McpConfig for EngineMcpConfig {
     fn set_tool_policies(&self, json: &str) {
         self.engine.config().set_mcp_tool_policies(json);
     }
+    fn tool_policies_signed(&self) -> bool {
+        self.engine.config().mcp_tool_policies_signed()
+    }
     fn port(&self) -> u16 {
         let p = self.engine.config().mcp_port();
         u16::try_from(p)

@@ -5611,6 +5611,7 @@ version = "0.1.0"
 dependencies = [
  "chrono",
  "hex",
+ "hmac",
  "indexmap",
  "md-5",
  "mmcl-core",

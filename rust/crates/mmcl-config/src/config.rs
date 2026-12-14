@@ -464,14 +464,61 @@ impl Config {
         MCP_AUTO_APPROVE_READ_ONLY_KEY,
         MCP_AUTO_APPROVE_READ_ONLY_DEFAULT
     );
-    init_string!(
-        /// `mcpToolPolicies`: a JSON object as a string, `{tool: ALWAYS_ALLOW|ASK|DISABLED}`.
-        /// An unreadable value means no policies (the MCP layer fails closed).
-        mcp_tool_policies,
-        set_mcp_tool_policies,
-        MCP_TOOL_POLICIES_KEY,
-        MCP_TOOL_POLICIES_DEFAULT
-    );
+    /// `mcpToolPolicies`: a JSON object as a string, `{tool: ALWAYS_ALLOW|ASK|DISABLED}`.
+    /// An unreadable value means no policies (the MCP layer fails closed).
+    pub fn mcp_tool_policies(&self) -> String {
+        self.store
+            .get_or_init_string(MCP_TOOL_POLICIES_KEY, MCP_TOOL_POLICIES_DEFAULT)
+    }
+
+    /// Sets [`mcp_tool_policies`](Self::mcp_tool_policies) and, in the same change, its
+    /// signature `mcpToolPoliciesMac` (empty when the install secret cannot be read).
+    pub fn set_mcp_tool_policies(&self, value: &str) {
+        let mac = self
+            .policy_secret()
+            .map(|s| Self::mcp_policy_mac(&s, value))
+            .unwrap_or_default();
+        self.store.mutate(|d| {
+            d.insert(MCP_TOOL_POLICIES_KEY.to_string(), Value::from(value));
+            d.insert(MCP_TOOL_POLICIES_MAC_KEY.to_string(), Value::from(mac));
+        });
+    }
+
+    /// Whether the stored `mcpToolPolicies` carries this install's signature (made by a
+    /// launcher on this machine, not written into the file by something else). `false` when
+    /// the signature is missing or wrong, or the install secret cannot be read.
+    pub fn mcp_tool_policies_signed(&self) -> bool {
+        let Some(secret) = self.policy_secret() else {
+            return false;
+        };
+        let (policies, mac) = self.store.read(|d| {
+            let s = |k: &str| d.get(k).and_then(Value::as_str).unwrap_or("").to_string();
+            (s(MCP_TOOL_POLICIES_KEY), s(MCP_TOOL_POLICIES_MAC_KEY))
+        });
+        !mac.is_empty()
+            && mmcl_util::hash::constant_time_hex_eq(
+                &mac,
+                &Self::mcp_policy_mac(&secret, &policies),
+            )
+    }
+
+    /// The signature of a `mcpToolPolicies` string under the install secret:
+    /// `hex(HMAC-SHA256(HMAC-SHA256(secret, "mmcl-mcp-policy-v1"), policies))`.
+    pub fn mcp_policy_mac(secret: &[u8], policies: &str) -> String {
+        let key = mmcl_util::hash::hmac_sha256(secret, b"mmcl-mcp-policy-v1");
+        mmcl_util::hash::hmac_sha256_hex(&key, policies.as_bytes())
+    }
+
+    /// The raw bytes of `machine-key.bin` beside the config file (at least 32), never created
+    /// here.
+    fn policy_secret(&self) -> Option<Vec<u8>> {
+        let path = self
+            .store
+            .path()?
+            .parent()?
+            .join(mmcl_core::paths::INSTALL_SECRET_FILE_NAME);
+        std::fs::read(path).ok().filter(|b| b.len() >= 32)
+    }
     init_bool!(
         /// `mcpAllowStateChanges`.
         mcp_allow_state_changes,

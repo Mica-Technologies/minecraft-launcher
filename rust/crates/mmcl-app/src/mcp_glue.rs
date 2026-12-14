@@ -86,6 +86,10 @@ impl McpPanel for PanelAdapter {
         self.mcp.is_running()
     }
 
+    fn port_in_use(&self) -> Option<u16> {
+        self.mcp.port_in_use()
+    }
+
     fn endpoint_url(&self) -> String {
         client_setup::endpoint_url(self.port())
     }
