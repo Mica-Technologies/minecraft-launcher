@@ -52,6 +52,20 @@ pub(crate) fn ascii_alnum_only(s: &str) -> String {
     s.chars().filter(|c| c.is_ascii_alphanumeric()).collect()
 }
 
+/// Whether a pack name holds a control character (C0, DEL or C1) or a double quote. A pack name
+/// ends up in folder names, shortcuts and Steam launch options, where neither belongs.
+pub fn has_forbidden_name_chars(name: &str) -> bool {
+    name.chars()
+        .any(|c| c < '\u{20}' || c == '\u{7f}' || ('\u{80}'..='\u{9f}').contains(&c) || c == '"')
+}
+
+/// Whether a pack name can name a pack: at least one ASCII letter or digit (a name made only of
+/// other characters has no folder of its own), and no [`has_forbidden_name_chars`] character
+/// (Java `GameModPackMetadata.isUsablePackName`).
+pub fn is_usable_pack_name(name: &str) -> bool {
+    !ascii_alnum_only(name).is_empty() && !has_forbidden_name_chars(name)
+}
+
 /// Case-insensitive equality in the spirit of Java's `equalsIgnoreCase`.
 pub(crate) fn eq_ignore_case(a: &str, b: &str) -> bool {
     a == b || a.to_lowercase() == b.to_lowercase()
@@ -60,4 +74,24 @@ pub(crate) fn eq_ignore_case(a: &str, b: &str) -> bool {
 /// `Some(trimmed)` when the value has non-whitespace content.
 pub(crate) fn non_blank(s: Option<&str>) -> Option<&str> {
     s.map(str::trim).filter(|t| !t.is_empty())
+}
+
+#[cfg(test)]
+mod name_tests {
+    #[test]
+    fn names_with_control_characters_or_quotes_are_refused() {
+        use super::is_usable_pack_name as ok;
+        assert!(ok("Paddington's Dream"));
+        assert!(ok("Forge 1.12.2"));
+        assert!(ok("Caf\u{e9} \u{4e16}\u{754c} 2"));
+        assert!(!ok("Alto\" --mcp"));
+        assert!(!ok("Alto\nline"));
+        assert!(!ok("Alto\tTab"));
+        assert!(!ok("Alto\u{7f}"));
+        assert!(!ok("Alto\u{9b}"));
+        assert!(!ok("Alto\u{80}"));
+        assert!(ok("Alto\u{a0}"));
+        assert!(!ok("\u{4e16}\u{754c}"), "no ASCII letter or digit");
+        assert!(!ok(""));
+    }
 }

@@ -76,6 +76,26 @@ fn short_url_rule() {
 }
 
 #[test]
+fn a_name_with_a_quote_or_control_character_has_no_pack_root() {
+    let d = tempfile::tempdir().unwrap();
+    for name in ["Alto\" --mcp", "Alto\nline", "Alto\u{9b}"] {
+        let p = manifest_pack(d.path(), name, None);
+        assert!(
+            matches!(
+                p.checked_pack_root(),
+                Err(ModpackError::NameForbiddenCharacters(ref shown)) if !shown.contains('\n')
+            ),
+            "{name:?}"
+        );
+    }
+    assert!(
+        manifest_pack(d.path(), "Paddington's Dream", None)
+            .checked_pack_root()
+            .is_ok()
+    );
+}
+
+#[test]
 fn empty_sanitized_name_is_refused() {
     let d = tempfile::tempdir().unwrap();
     let p = manifest_pack(d.path(), "日本語", None);

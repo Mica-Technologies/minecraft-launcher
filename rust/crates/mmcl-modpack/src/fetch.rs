@@ -313,6 +313,8 @@ impl ManifestFetcher {
                     .collect::<Vec<_>>(),
             ))
         })?;
+        // A name that cannot name a pack is refused when the manifest is read.
+        crate::error::check_usable_pack_name(parsed.manifest.pack_name.as_deref().unwrap_or(""))?;
         if parsed.syntax == Syntax::Lenient {
             mmcl_log::warn_silent(&tf!(mmcl_manifest::LOG_KEY_LENIENT_SYNTAX, url));
         }
@@ -637,6 +639,19 @@ mod tests {
             r#"{"etag":"\"v1\""}"#
         );
         assert!(f.get_from_cache(URL, false).is_some());
+    }
+
+    #[tokio::test]
+    async fn a_manifest_whose_name_cannot_name_a_pack_is_refused() {
+        for name in [r#"Alto\" --mcp"#, r"Alto\nline", r"Alto\u009b", "!!!", ""] {
+            let d = tempfile::tempdir().unwrap();
+            let http = FakeHttp::new();
+            let body = format!(r#"{{"packName":"{name}","packVersion":"1"}}"#);
+            http.on(URL, Reply::Body(body.into_bytes()));
+            let f = fetcher(d.path(), http);
+            let p = f.get(URL, false).await;
+            assert!(p.is_failed_load(), "{name}");
+        }
     }
 
     #[tokio::test]

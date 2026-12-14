@@ -136,10 +136,8 @@ pub async fn import_zip(manager: &Arc<ModPackManager>, zip_file: &Path) -> Resul
     .ok_or_else(|| ModpackError::Import(t!("zipImporter.error.noPackName").into_owned()))?;
     // The install folder must be the one the manifest's name resolves to, or the pack would
     // launch from a different (empty) folder.
+    crate::error::check_usable_pack_name(&name)?;
     let folder = alnum(&name);
-    if folder.is_empty() {
-        return Err(ModpackError::EmptyFolderName(name));
-    }
     let manifest_file = format!("zip-{}.json", sanitize_file_part(Some(&folder), "unknown"));
     super::ensure_folder_free(manager, &name, &manifest_file)?;
     let paths = manager.paths().clone();

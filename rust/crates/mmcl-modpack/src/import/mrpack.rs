@@ -525,12 +525,7 @@ pub fn build_manifest(
     let loader_version = index.dep(loader_key).unwrap_or("");
     let installer_url = loader_installer_url(loader_type, mc, loader_version);
     let mut m = Map::new();
-    let name = index
-        .name
-        .clone()
-        .filter(|n| !n.trim().is_empty())
-        .unwrap_or_else(|| "Imported Modrinth Pack".into());
-    m.insert("packName".into(), name.into());
+    m.insert("packName".into(), mrpack_pack_name(index).into());
     m.insert(
         "packVersion".into(),
         normalize_imported_version(index.version_id.as_deref()).into(),
@@ -593,14 +588,20 @@ pub struct PreparedMrpack {
     overrides: Vec<ContentFile>,
 }
 
+/// The pack name an imported `.mrpack` gets: the index's name, or `Imported Modrinth Pack` when
+/// it has none or one that cannot name a pack.
+fn mrpack_pack_name(index: &ModrinthIndex) -> String {
+    index
+        .name
+        .clone()
+        .filter(|n| mmcl_manifest::is_usable_pack_name(n))
+        .unwrap_or_else(|| "Imported Modrinth Pack".into())
+}
+
 impl PreparedMrpack {
     /// The pack name the manifest will carry (`Imported Modrinth Pack` when the index has none).
     pub fn pack_name(&self) -> String {
-        self.index
-            .name
-            .clone()
-            .filter(|n| !n.trim().is_empty())
-            .unwrap_or_else(|| "Imported Modrinth Pack".into())
+        mrpack_pack_name(&self.index)
     }
 
     /// The pack version the manifest will carry ([`normalize_imported_version`]).

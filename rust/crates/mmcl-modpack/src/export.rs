@@ -295,7 +295,7 @@ mod tests {
         let paths = Arc::new(DataPaths::at_root(d.path(), GameMode::Client));
         let f = ManifestFetcher::new(paths.clone(), FakeHttp::new());
         let mf = d.path().join("m.json");
-        let body = r#"{"packName":"Exp \"Q\"","packVersion":"1"}"#;
+        let body = r#"{"packName":"Exp \\Q's","packVersion":"1"}"#;
         fs::write(&mf, body).unwrap();
         let m = mmcl_manifest::PackManifest::parse(body).unwrap();
         let p =
@@ -333,7 +333,7 @@ mod tests {
         io::Read::read_to_string(&mut z.by_name(MARKER_FILENAME).unwrap(), &mut marker).unwrap();
         let v: Value = serde_json::from_str(&marker).unwrap();
         assert_eq!(v["format"], EXPORT_FORMAT_V2);
-        assert_eq!(v["packName"], "Exp \"Q\"");
+        assert_eq!(v["packName"], "Exp \\Q's");
         assert_eq!(v["loader"], "forge");
         assert_eq!(v["worldsIncluded"], false);
         export_to_zip(&p, &f, &out, true, |_| {}).unwrap();

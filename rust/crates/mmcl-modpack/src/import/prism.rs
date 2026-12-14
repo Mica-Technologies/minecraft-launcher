@@ -204,6 +204,12 @@ pub async fn import_instance(manager: &Arc<ModPackManager>, instance_dir: &Path)
                 .map(|n| n.to_string_lossy().into_owned())
                 .unwrap_or_default()
         });
+    // A name that cannot name a pack takes a plain one instead.
+    let name = if mmcl_manifest::is_usable_pack_name(&name) {
+        name
+    } else {
+        "Prism Instance".to_string()
+    };
     let text = String::from_utf8_lossy(&read_capped(&pack_json, "mmc-pack.json")?).into_owned();
     let components = parse_components(&text)?;
     let manifest = build_manifest(&name, &components);

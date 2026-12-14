@@ -368,6 +368,7 @@ impl GameModPack {
         if self.sanitized_name().is_empty() {
             return Err(ModpackError::EmptyFolderName(self.name()));
         }
+        crate::error::check_usable_pack_name(&self.name())?;
         Ok(self.pack_root())
     }
 

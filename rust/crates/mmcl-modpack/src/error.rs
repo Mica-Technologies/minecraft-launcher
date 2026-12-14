@@ -68,6 +68,9 @@ pub enum ModpackError {
     /// The pack name has no ASCII letters or digits, so it has no folder of its own.
     #[error("{}", tf!("modpack.error.emptyFolderName", .0))]
     EmptyFolderName(String),
+    /// The pack name holds a control character or a double quote (shown escaped).
+    #[error("{}", tf!("modpack.error.nameForbiddenCharacters", .0))]
+    NameForbiddenCharacters(String),
     /// The pack's folder already belongs to an installed pack from another manifest.
     #[error("{}", tf!("modpack.error.folderInUse", .pack, .owner))]
     FolderInUse { pack: String, owner: String },
@@ -120,6 +123,7 @@ impl ModpackError {
             ModpackError::UnsupportedLoader(_) => "modpack.error.unsupportedLoader",
             ModpackError::NoLoaderFactory => "modpack.error.noLoaderFactory",
             ModpackError::EmptyFolderName(_) => "modpack.error.emptyFolderName",
+            ModpackError::NameForbiddenCharacters(_) => "modpack.error.nameForbiddenCharacters",
             ModpackError::FolderInUse { .. } => "modpack.error.folderInUse",
             ModpackError::Download { .. } => "modpack.error.downloadFailed",
             ModpackError::NotAvailable(_) => "modpack.error.notAvailable",
@@ -146,6 +150,7 @@ impl ModpackError {
             | ModpackError::ModsFailed(s)
             | ModpackError::UnsupportedLoader(s)
             | ModpackError::EmptyFolderName(s)
+            | ModpackError::NameForbiddenCharacters(s)
             | ModpackError::NotAvailable(s)
             | ModpackError::PackRunning(s) => vec![s.clone()],
             ModpackError::HashFailed {
@@ -184,3 +189,18 @@ impl ModpackError {
 
 /// The crate's result type.
 pub type Result<T, E = ModpackError> = std::result::Result<T, E>;
+
+/// Refuses a pack name that cannot name a pack: one with no ASCII letter or digit
+/// ([`ModpackError::EmptyFolderName`]) or one holding a control character or a double quote
+/// ([`ModpackError::NameForbiddenCharacters`], with the name escaped for display).
+pub fn check_usable_pack_name(name: &str) -> Result<()> {
+    if mmcl_manifest::has_forbidden_name_chars(name) {
+        return Err(ModpackError::NameForbiddenCharacters(
+            name.escape_debug().to_string(),
+        ));
+    }
+    if !mmcl_manifest::is_usable_pack_name(name) {
+        return Err(ModpackError::EmptyFolderName(name.to_string()));
+    }
+    Ok(())
+}

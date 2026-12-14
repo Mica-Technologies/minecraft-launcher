@@ -241,7 +241,7 @@ pub async fn import_zip(manager: &Arc<ModPackManager>, zip_file: &Path) -> Resul
         .unwrap_or_default();
     let (mut name, version) = name_and_version(&file_name);
     let mut folder = alnum(&name);
-    if folder.is_empty() {
+    if !mmcl_manifest::is_usable_pack_name(&name) {
         // Keep the manifest name and the folder in step, or the pack root would be wrong.
         name = "TechnicPack".into();
         folder = name.clone();

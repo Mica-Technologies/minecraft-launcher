@@ -49,6 +49,7 @@ pub fn stage(paths: &DataPaths, file: &Path) -> Result<PathBuf> {
     }
     .filter(|n| !n.trim().is_empty())
     .ok_or_else(|| ModpackError::Import(t!("mmcjsonImporter.error.noPackName").into_owned()))?;
+    crate::error::check_usable_pack_name(&name)?;
     let path = write_imported_manifest(
         paths,
         &format!(
@@ -117,5 +118,13 @@ mod tests {
         assert!(stage(&paths, &f).is_err());
         fs::write(&f, r#"{"packName":{"a":1}}"#).unwrap();
         assert!(stage(&paths, &f).is_err());
+        // A name with a double quote or a control character is refused too.
+        for name in [r#"Alto\" --mcp"#, r"Alto\u0007"] {
+            fs::write(&f, format!(r#"{{"packName":"{name}"}}"#)).unwrap();
+            assert!(matches!(
+                stage(&paths, &f),
+                Err(ModpackError::NameForbiddenCharacters(_))
+            ));
+        }
     }
 }
