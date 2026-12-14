@@ -1091,6 +1091,8 @@ class GameModLoaderForge extends ManagedGameFile implements GameModLoader
             try {
                 ProcessBuilder pb = new ProcessBuilder( command );
                 pb.directory( new File( parentModPack.getPackRootFolder() ) );
+                // Same environment filtering as the game process: processors get no secrets.
+                com.micatechnologies.minecraft.launcher.utilities.ProcessUtilities.stripSensitiveEnv( pb.environment() );
                 pb.inheritIO();
                 process = pb.start();
                 boolean completed = process.waitFor( 10, java.util.concurrent.TimeUnit.MINUTES );
