@@ -260,6 +260,7 @@ public final class AccountManager
             // A cached user is only this folder's identity when it names this folder's account.
             User cachedUser = store.readCachedUser( entry.uuid() );
             session.user = ( cachedUser != null && entry.uuid().equals( cachedUser.uuid() ) ) ? cachedUser : null;
+            registerTokenForRedaction( session.user );
             session.renewedAtMs = store.readRenewalMs( entry.uuid() );
             session.lastUsedMs = entry.lastUsedMs();
             session.displayName = session.user != null ? session.user.name() : entry.displayName();
@@ -561,6 +562,7 @@ public final class AccountManager
             long now = clock.getAsLong();
             Session session = sessions.computeIfAbsent( user.uuid(), Session::new );
             session.user = user;
+            registerTokenForRedaction( user );
             session.displayName = user.name();
             session.renewedAtMs = now;
             session.lastUsedMs = now;
@@ -777,6 +779,7 @@ public final class AccountManager
                 if ( renewal != null ) {
                     long now = clock.getAsLong();
                     session.user = renewal.user();
+                    registerTokenForRedaction( renewal.user() );
                     session.displayName = renewal.user().name();
                     session.renewedAtMs = now;
                     session.status = Status.READY;
@@ -839,6 +842,14 @@ public final class AccountManager
         List< Session > list = new ArrayList<>( sessions.values() );
         list.sort( Comparator.comparingLong( ( Session s ) -> s.lastUsedMs ).reversed() );
         return list;
+    }
+
+    /** Makes the logs redact an account's access token wherever it appears. */
+    private static void registerTokenForRedaction( User user )
+    {
+        if ( user != null ) {
+            com.micatechnologies.minecraft.launcher.utilities.SensitiveDataRedactor.registerSecret( user.accessToken() );
+        }
     }
 
     /**

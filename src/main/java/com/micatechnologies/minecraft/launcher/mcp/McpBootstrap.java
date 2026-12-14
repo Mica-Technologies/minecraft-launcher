@@ -366,7 +366,9 @@ public final class McpBootstrap
      */
     public static String ensureToken()
     {
-        return McpAccessToken.ensure( ConfigManager::getMcpToken, ConfigManager::setMcpToken );
+        String token = McpAccessToken.ensure( ConfigManager::getMcpToken, ConfigManager::setMcpToken );
+        com.micatechnologies.minecraft.launcher.utilities.SensitiveDataRedactor.registerSecret( token );
+        return token;
     }
 
     /**
@@ -380,6 +382,7 @@ public final class McpBootstrap
     public static synchronized String regenerateToken()
     {
         String fresh = McpAccessToken.generate();
+        com.micatechnologies.minecraft.launcher.utilities.SensitiveDataRedactor.registerSecret( fresh );
         ConfigManager.setMcpToken( fresh );
         Logger.logStd( LocalizationManager.get( "log.mcpBootstrap.tokenRegenerated" ) );
         refresh();

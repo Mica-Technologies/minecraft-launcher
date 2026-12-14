@@ -279,4 +279,42 @@ class SensitiveDataRedactorTest
         assertEquals( "/x", SensitiveDataRedactor.redactStrict( "/x", "/" ) );
         assertEquals( "/x", SensitiveDataRedactor.redactStrict( "/x", "" ) );
     }
+
+    @org.junit.jupiter.api.Test
+    void aRegisteredSecretIsRedactedInAnyShape()
+    {
+        String token = "liveToken-0123456789abcdef";
+        SensitiveDataRedactor.registerSecret( token );
+        try {
+            for ( String line : new String[] { "-Dfoo=" + token, "positional " + token + " arg",
+                                               "{\"t\":\"" + token + "\"}" } ) {
+                org.junit.jupiter.api.Assertions.assertFalse( SensitiveDataRedactor.redact( line ).contains( token ), line );
+            }
+        }
+        finally {
+            SensitiveDataRedactor.forgetSecret( token );
+        }
+        org.junit.jupiter.api.Assertions.assertEquals( "short", SensitiveDataRedactor.redact( "short" ) );
+    }
+
+    @org.junit.jupiter.api.Test
+    void commonTokenShapesAreRedacted()
+    {
+        String jwt = "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.c2lnbmF0dXJlLXZhbHVl";
+        String[][] cases = {
+                { "header " + jwt, jwt },
+                { "Authorization: Bearer abc.def-123", "abc.def-123" },
+                { "XBL3.0 x=1234567;tokenvalue123", "tokenvalue123" },
+                { "{\"access_token\": \"secret-at\", \"refresh_token\":\"secret-rt\"}", "secret-rt" },
+                { "https://login.example/cb?state=1&code=M.C507_abc", "M.C507_abc" },
+                { "https://user:p4ss@host.example/x", "p4ss" } };
+        for ( String[] c : cases ) {
+            String out = SensitiveDataRedactor.redact( c[ 0 ] );
+            org.junit.jupiter.api.Assertions.assertFalse( out.contains( c[ 1 ] ), out );
+        }
+        org.junit.jupiter.api.Assertions.assertFalse(
+                SensitiveDataRedactor.redact( "{\"access_token\": \"secret-at\"}" ).contains( "secret-at" ) );
+        String plain = "Downloading https://maven.minecraftforge.net/x.jar?ver=2 for pack Alto";
+        org.junit.jupiter.api.Assertions.assertEquals( plain, SensitiveDataRedactor.redact( plain ) );
+    }
 }

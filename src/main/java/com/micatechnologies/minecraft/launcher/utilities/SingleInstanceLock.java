@@ -243,6 +243,7 @@ public class SingleInstanceLock
             hex.append( String.format( "%02x", b ) );
         }
         String token = hex.toString();
+        SensitiveDataRedactor.registerSecret( token );
         try {
             Path tokenPath = ipcTokenPath();
             Files.createDirectories( tokenPath.getParent() );

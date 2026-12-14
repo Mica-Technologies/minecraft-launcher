@@ -69,6 +69,32 @@ public final class SensitiveDataRedactor
     private static final Pattern LEGACY_SESSION_PATTERN = Pattern.compile(
             "token:[A-Za-z0-9._-]+:([0-9a-fA-F-]{32,36})" );
 
+    /** A JSON Web Token (Microsoft and Xbox tokens, and Minecraft access tokens, have this shape). */
+    private static final Pattern JWT_PATTERN = Pattern.compile(
+            "\\beyJ[A-Za-z0-9_-]{8,}\\.[A-Za-z0-9_-]{8,}\\.[A-Za-z0-9_-]+" );
+
+    /** {@code Bearer <token>} in a header or message. */
+    private static final Pattern BEARER_PATTERN = Pattern.compile( "(?i)(\\bBearer\\s+)[^\\s\"',;]+" );
+
+    /** Xbox Live authorization header value {@code XBL3.0 x=<hash>;<token>}. */
+    private static final Pattern XBL_PATTERN = Pattern.compile( "(XBL3\\.0 x=)[^;\\s]+;[^\\s\"',]+" );
+
+    /** OAuth token fields in JSON text: access, refresh and id tokens. */
+    private static final Pattern JSON_TOKEN_PATTERN = Pattern.compile(
+            "(\"(?:access|refresh|id)_token\"\\s*:\\s*\")[^\"]+(\")" );
+
+    /** An OAuth authorization code in a URL query. */
+    private static final Pattern AUTH_CODE_PATTERN = Pattern.compile( "([?&]code=)[^&\\s\"']+" );
+
+    /** A user name and password inside a URL ({@code scheme://user:password@host}). */
+    private static final Pattern URL_USERINFO_PATTERN = Pattern.compile( "(://)[^/\\s:@]+:[^/\\s@]+@" );
+
+    /** Shortest secret value worth redacting by value; shorter ones would hit ordinary text. */
+    private static final int MIN_SECRET_LENGTH = 12;
+
+    /** Secrets this run holds (access tokens, the MCP and IPC tokens), redacted wherever they appear. */
+    private static final java.util.Set< String > LIVE_SECRETS = java.util.concurrent.ConcurrentHashMap.newKeySet();
+
     /** Canonical dashed UUID form (8-4-4-4-12). Word-boundary anchored so it can't
      *  match a slice out of a longer hex run. Used only by {@link #redactStrict}. */
     private static final Pattern UUID_DASHED_PATTERN = Pattern.compile(
@@ -89,6 +115,36 @@ public final class SensitiveDataRedactor
     private SensitiveDataRedactor() { /* static-only */ }
 
     /**
+     * Registers a secret this run holds, so that every later {@link #redact(String)} replaces it
+     * wherever it appears, whatever form the text around it takes. Values shorter than
+     * {@value #MIN_SECRET_LENGTH} characters are ignored.
+     *
+     * @param secret the secret value; {@code null} is ignored
+     *
+     * @since 2026.12
+     */
+    public static void registerSecret( String secret )
+    {
+        if ( secret != null && secret.length() >= MIN_SECRET_LENGTH ) {
+            LIVE_SECRETS.add( secret );
+        }
+    }
+
+    /**
+     * Forgets a secret registered with {@link #registerSecret(String)}.
+     *
+     * @param secret the secret value
+     *
+     * @since 2026.12
+     */
+    static void forgetSecret( String secret )
+    {
+        if ( secret != null ) {
+            LIVE_SECRETS.remove( secret );
+        }
+    }
+
+    /**
      * Returns a copy of {@code input} with any embedded auth tokens replaced by
      * a placeholder. Null and empty inputs are passed through unchanged. The
      * input is never modified.
@@ -101,9 +157,21 @@ public final class SensitiveDataRedactor
         if ( input == null || input.isEmpty() ) {
             return input;
         }
-        String out = ACCESS_TOKEN_PATTERN.matcher( input ).replaceAll( "$1$2" + REDACTED );
+        String out = input;
+        for ( String secret : LIVE_SECRETS ) {
+            if ( out.contains( secret ) ) {
+                out = out.replace( secret, REDACTED );
+            }
+        }
+        out = ACCESS_TOKEN_PATTERN.matcher( out ).replaceAll( "$1$2" + REDACTED );
         out = CLIENT_TOKEN_PATTERN.matcher( out ).replaceAll( "$1$2" + REDACTED );
         out = LEGACY_SESSION_PATTERN.matcher( out ).replaceAll( "token:" + REDACTED + ":$1" );
+        out = JWT_PATTERN.matcher( out ).replaceAll( REDACTED );
+        out = BEARER_PATTERN.matcher( out ).replaceAll( "$1" + REDACTED );
+        out = XBL_PATTERN.matcher( out ).replaceAll( "$1" + REDACTED );
+        out = JSON_TOKEN_PATTERN.matcher( out ).replaceAll( "$1" + REDACTED + "$2" );
+        out = AUTH_CODE_PATTERN.matcher( out ).replaceAll( "$1" + REDACTED );
+        out = URL_USERINFO_PATTERN.matcher( out ).replaceAll( "$1" + REDACTED + "@" );
         return out;
     }
 
