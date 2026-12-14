@@ -88,7 +88,17 @@ fn try_append(file: &Path, message: &str) -> std::io::Result<()> {
         std::process::id(),
         redact(message)
     );
-    let mut f = OpenOptions::new().create(true).append(true).open(file)?;
+    // Owner-only from creation where the file system has Unix permissions (an existing file
+    // keeps its own). Self-contained: this runs before the language is set up. On Windows the
+    // file inherits the user profile folder's owner-only ACL.
+    let mut opts = OpenOptions::new();
+    opts.create(true).append(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(0o600);
+    }
+    let mut f = opts.open(file)?;
     f.write_all(line.as_bytes())
 }
 
@@ -96,6 +106,17 @@ fn try_append(file: &Path, message: &str) -> std::io::Result<()> {
 mod tests {
     //! Port of `StartupDiagnosticsTest`.
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn a_new_startup_log_is_owner_only() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("startup.log");
+        append(&file, "x");
+        let mode = fs::metadata(&file).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600);
+    }
 
     fn lines(p: &Path) -> Vec<String> {
         fs::read_to_string(p)
