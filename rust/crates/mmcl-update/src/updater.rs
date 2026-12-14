@@ -228,6 +228,7 @@ pub fn install(
             let exe = std::env::current_exe()?;
             let args = windows_msi::HelperArgs {
                 msi: staged.file.clone(),
+                sha256: staged.sha256.clone(),
                 wait_pids: vec![pid],
                 elevate: staged.kind == UpdateKind::WindowsMsiSystem,
                 log,
