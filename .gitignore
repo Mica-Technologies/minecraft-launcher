@@ -143,3 +143,6 @@ docs/agent-progress-plans/
 tools/perf/results/
 
 /.claude/settings.local.json
+
+# Build output from an IDE artifact build; never tracked.
+/META-INF/
