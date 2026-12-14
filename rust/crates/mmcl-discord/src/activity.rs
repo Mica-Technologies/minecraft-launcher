@@ -297,7 +297,10 @@ mod tests {
         assert_eq!(build_join_secret("https://example.com/p.mmcjson#t"), None);
         assert!(!may_offer_join("https://example.com/p.mmcjson?sig=abc"));
         assert!(!may_offer_join("C:/Users/x/p.mmcjson"));
-        assert!(may_offer_join(&format!("https://example.com/{}", "a".repeat(200))));
+        assert!(may_offer_join(&format!(
+            "https://example.com/{}",
+            "a".repeat(200)
+        )));
         // The copied invite link is not a secret shown to strangers: it keeps the query.
         assert!(build_invite_link("https://example.com/p.mmcjson?v=2").is_some());
         let secret = build_join_secret("https://packs.example.com/private/p.mmcjson").unwrap();
