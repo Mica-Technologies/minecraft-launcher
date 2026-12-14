@@ -401,4 +401,16 @@ class CrashReportAnalyzerTest
         }
         org.junit.jupiter.api.Assertions.assertEquals( "a\nb", CrashReportAnalyzer.boundForAnalysis( "a\nb" ) );
     }
+
+    @Test
+    void webSearchTextLeavesNoUserProfilePath()
+    {
+        String home = "C:\\Users\\alice";
+        String phrase = "java.io.FileNotFoundException: C:\\Users\\alice\\.MicaMinecraftLauncher\\x.jar and c:/users/alice/y";
+        String scrubbed = CrashReportAnalyzer.scrubForWebSearch( phrase, home );
+        org.junit.jupiter.api.Assertions.assertFalse( scrubbed.toLowerCase().contains( "alice" ), scrubbed );
+        org.junit.jupiter.api.Assertions.assertTrue( scrubbed.startsWith( "java.io.FileNotFoundException: ~" ), scrubbed );
+        String other = CrashReportAnalyzer.scrubForWebSearch( "at /home/bob/pack and /Users/carol/pack", null );
+        org.junit.jupiter.api.Assertions.assertEquals( "at ~/pack and ~/pack", other );
+    }
 }

@@ -931,6 +931,31 @@ public final class CrashReportAnalyzer
         } ) );
     }
 
+    /**
+     * Takes the local account out of text that is about to leave the computer in a web search:
+     * the home folder becomes {@code ~}, as does any other user-profile path
+     * ({@code C:\Users\name}, {@code /home/name}, {@code /Users/name}).
+     *
+     * @param text the crash phrase
+     * @param home this account's home folder, or {@code null}
+     *
+     * @return the text without user-profile paths
+     */
+    static String scrubForWebSearch( String text, String home )
+    {
+        String out = text;
+        if ( home != null && home.length() > 3 ) {
+            out = Pattern.compile( Pattern.quote( home ), Pattern.CASE_INSENSITIVE ).matcher( out ).replaceAll( "~" );
+            String other = home.indexOf( '\\' ) >= 0 ? home.replace( '\\', '/' ) : home.replace( '/', '\\' );
+            out = Pattern.compile( Pattern.quote( other ), Pattern.CASE_INSENSITIVE ).matcher( out ).replaceAll( "~" );
+        }
+        return USER_PROFILE_PATH.matcher( out ).replaceAll( "~" );
+    }
+
+    /** A user-profile folder on any platform, up to (not including) the separator after the name. */
+    private static final Pattern USER_PROFILE_PATH = Pattern.compile(
+            "(?i)(?:[a-z]:)?[\\\\/](?:users|home|documents and settings)[\\\\/][^\\\\/\\s:*?\"<>|]++" );
+
     /** Opens a Google search pre-filled with the pack name + a short snippet from the crash
      *  text. Useful as a last-resort hint on diagnoses where the launcher can't suggest a
      *  concrete fix; surfaced from the GUI's fallback panel rather than wired into specific
@@ -941,7 +966,7 @@ public final class CrashReportAnalyzer
             return null;
         }
         String query = ( pack != null && pack.getPackName() != null ? pack.getPackName() + " " : "" )
-                + crashPhrase;
+                + scrubForWebSearch( crashPhrase, System.getProperty( "user.home" ) );
         String encoded = URLEncoder.encode( query, StandardCharsets.UTF_8 );
         String url = "https://www.google.com/search?q=" + encoded;
         return Suggestion.of( LocalizationManager.get( "crash.action.searchWeb" ), () -> SystemUtilities.spawnNewTask( () -> {
