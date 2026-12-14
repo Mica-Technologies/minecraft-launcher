@@ -524,6 +524,8 @@ public final class GameLog
         }
         try {
             Files.createDirectories( file.getParent() );
+            // Game logs can carry user names and mod debug output: owner-only from creation.
+            FilePermissions.createOwnerOnly( file );
             synchronized ( writerLock ) {
                 writer = Files.newBufferedWriter( file, StandardCharsets.UTF_8 );
                 fileComplete = true;

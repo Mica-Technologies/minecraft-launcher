@@ -325,8 +325,8 @@ public final class MachineSecretCipher
                 byte[] fresh = new byte[ INSTALL_SECRET_BYTES ];
                 new SecureRandom().nextBytes( fresh );
                 Files.createDirectories( secretPath.getParent() );
-                Files.write( secretPath, fresh );
-                FilePermissions.applyOwnerOnly( secretPath );
+                FilePermissions.restrictDirectoryOnPosix( secretPath.getParent() );
+                FilePermissions.writeOwnerOnly( secretPath, fresh );
                 cachedInstallSecret = bytesToHex( fresh );
                 return cachedInstallSecret;
             }

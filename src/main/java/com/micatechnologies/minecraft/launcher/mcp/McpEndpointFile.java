@@ -107,13 +107,10 @@ public final class McpEndpointFile
         if ( parent != null ) {
             Files.createDirectories( parent );
         }
-        Files.writeString( path, JSONUtilities.getGson().toJson( json ), StandardCharsets.UTF_8 );
-
-        // Permissions are applied after the write rather than at creation because the helper
-        // is shared with the IPC token path and is platform-aware (POSIX modes on Unix, ACLs
-        // on Windows). The window between the two is why the file lives in a config directory
-        // that is itself owner-only.
-        FilePermissions.applyOwnerOnly( path );
+        // Created owner-only before the token is written into it (POSIX mode at creation,
+        // owner-only ACL on Windows).
+        FilePermissions.writeOwnerOnly( path,
+                JSONUtilities.getGson().toJson( json ).getBytes( StandardCharsets.UTF_8 ) );
     }
 
     /**

@@ -246,8 +246,7 @@ public class SingleInstanceLock
         try {
             Path tokenPath = ipcTokenPath();
             Files.createDirectories( tokenPath.getParent() );
-            Files.writeString( tokenPath, token, StandardCharsets.UTF_8 );
-            applyOwnerOnlyPermissions( tokenPath );
+            FilePermissions.writeOwnerOnly( tokenPath, token.getBytes( StandardCharsets.UTF_8 ) );
         }
         catch ( IOException e ) {
             Logger.logWarningSilent( LocalizationManager.format( "log.singleInstance.tokenPersistFailed",

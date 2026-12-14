@@ -522,8 +522,7 @@ final class AccountStore
     private static void writeAtomically( Path target, byte[] bytes ) throws IOException
     {
         Path tmp = target.resolveSibling( target.getFileName() + ".tmp" );
-        Files.write( tmp, bytes );
-        FilePermissions.applyOwnerOnly( tmp );
+        FilePermissions.writeOwnerOnly( tmp, bytes );
         try {
             Files.move( tmp, target, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE );
         }

@@ -81,6 +81,66 @@ public final class FilePermissions
      *
      * @since 2026.5
      */
+    /**
+     * Creates {@code path} as a new, empty file that only the owner can read or write from
+     * the moment it exists. On POSIX systems the mode is set at creation, so there is no
+     * window in which another local user could open it; elsewhere the owner-only ACL is
+     * applied straight after. A file or link already at {@code path} is removed first (the
+     * link itself, not its target), so a link planted at a predictable temp name is never
+     * followed.
+     *
+     * @param path the file to create
+     *
+     * @throws IOException when it cannot be created
+     *
+     * @since 2026.12
+     */
+    public static void createOwnerOnly( Path path ) throws IOException
+    {
+        Files.deleteIfExists( path );
+        try {
+            Files.createFile( path, java.nio.file.attribute.PosixFilePermissions.asFileAttribute(
+                    EnumSet.of( PosixFilePermission.OWNER_READ, PosixFilePermission.OWNER_WRITE ) ) );
+        }
+        catch ( UnsupportedOperationException notPosix ) {
+            Files.createFile( path );
+        }
+        applyOwnerOnly( path );
+    }
+
+    /**
+     * Writes {@code bytes} to a file created by {@link #createOwnerOnly(Path)}.
+     *
+     * @param path  the file to write
+     * @param bytes its contents
+     *
+     * @throws IOException when it cannot be written
+     *
+     * @since 2026.12
+     */
+    public static void writeOwnerOnly( Path path, byte[] bytes ) throws IOException
+    {
+        createOwnerOnly( path );
+        Files.write( path, bytes, java.nio.file.StandardOpenOption.WRITE,
+                     java.nio.file.StandardOpenOption.TRUNCATE_EXISTING );
+    }
+
+    /**
+     * Makes a folder owner-only (0700) on POSIX systems, and leaves it alone elsewhere: a
+     * Windows user profile folder is already private, and replacing a folder's ACL there
+     * would also lock out SYSTEM and Administrators.
+     *
+     * @param path the folder
+     *
+     * @since 2026.12
+     */
+    public static void restrictDirectoryOnPosix( Path path )
+    {
+        if ( path != null && java.nio.file.FileSystems.getDefault().supportedFileAttributeViews().contains( "posix" ) ) {
+            applyOwnerOnlyDirectory( path );
+        }
+    }
+
     public static void applyOwnerOnlyDirectory( Path path )
     {
         applyOwnerOnly( path, true );
