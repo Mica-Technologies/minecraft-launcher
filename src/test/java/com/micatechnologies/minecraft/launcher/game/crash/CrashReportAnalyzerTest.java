@@ -378,4 +378,27 @@ class CrashReportAnalyzerTest
         assertEquals( CrashDiagnosis.Category.UNKNOWN, diag.category() );
         assertTrue( diag.suggestions().size() >= 1, "un-diagnosed crash should carry a search suggestion" );
     }
+
+    @org.junit.jupiter.api.Test
+    void hugeHostileOutputIsAnalysedQuickly()
+    {
+        String dotted = "a.".repeat( 2_500_000 );          // 5 MB, one line, no exception type
+        String mentions = "jei-1 ".repeat( 500_000 );      // many JEI mentions and no REI
+        long start = System.nanoTime();
+        CrashReportAnalyzer.analyze( dotted, null, 1 );
+        CrashReportAnalyzer.analyze( mentions, null, 1 );
+        long ms = ( System.nanoTime() - start ) / 1_000_000;
+        org.junit.jupiter.api.Assertions.assertTrue( ms < 5_000, "took " + ms + " ms" );
+    }
+
+    @org.junit.jupiter.api.Test
+    void analysedTextIsBounded()
+    {
+        String bounded = CrashReportAnalyzer.boundForAnalysis( "x".repeat( 10_000 ) + "\nshort\n" + "y".repeat( 3 * 1024 * 1024 ) );
+        org.junit.jupiter.api.Assertions.assertTrue( bounded.length() <= CrashReportAnalyzer.MAX_ANALYSED_CHARS );
+        for ( String line : bounded.split( "\n" ) ) {
+            org.junit.jupiter.api.Assertions.assertTrue( line.length() <= CrashReportAnalyzer.MAX_ANALYSED_LINE );
+        }
+        org.junit.jupiter.api.Assertions.assertEquals( "a\nb", CrashReportAnalyzer.boundForAnalysis( "a\nb" ) );
+    }
 }
