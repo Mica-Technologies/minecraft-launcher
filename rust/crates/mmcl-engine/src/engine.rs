@@ -2471,6 +2471,25 @@ mod tests {
     }
 
     #[test]
+    fn the_detail_window_hands_rgb_its_installed_pack() {
+        let d = tempfile::tempdir().unwrap();
+        let (_rt, e) = quiet_engine(d.path());
+        assert!(e.pack_ref_of(&PackId::new("nope")).is_none());
+        let e2 = e.clone();
+        let id = e
+            .block_on(e.spawn(async move { e2.create_pack("Glow", Some("fabric"), None).await }))
+            .unwrap()
+            .unwrap();
+        let r = e.pack_ref_of(&id).expect("installed");
+        assert_eq!(r.key, id.as_str());
+        assert!(r.friendly_name.starts_with("Glow"), "{}", r.friendly_name);
+        assert!(!r.vanilla);
+        // Without RGB running these do nothing (and never block the caller).
+        e.rgb_focus_pack(Some(&id));
+        e.rgb_focus_pack(None);
+    }
+
+    #[test]
     fn footprint_counts_worlds_and_bytes() {
         let d = tempfile::tempdir().unwrap();
         std::fs::create_dir_all(d.path().join("saves/World1/region")).unwrap();

@@ -233,6 +233,11 @@ impl DetailModal {
         };
         this.load_details(cx);
         this.load_optional_mods(cx);
+        // RGB shows this pack while the window is open and the theme accent again once it is
+        // gone, however it closes (Esc, backdrop, ✕, Play or Connect).
+        this.engine.rgb_focus_pack(Some(&this.id));
+        cx.on_release(|this: &mut Self, _| this.engine.rgb_focus_pack(None))
+            .detach();
         this
     }
 
