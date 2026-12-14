@@ -22,11 +22,11 @@
 
     <rect x="8" y="136" width="420" height="40" rx="4" fill="#ffffff" stroke="#d9dce2"/>
     <text x="22" y="153" font-weight="700">3 · Explicit per-tool policy = ALWAYS_ALLOW</text>
-    <text x="22" y="169" font-size="10" fill="#6b7280">survives restarts; not undone by the auto-approve toggle</text>
+    <text x="22" y="169" font-size="10" fill="#6b7280">counts only if the launcher signed it; survives restarts</text>
 
     <rect x="8" y="190" width="420" height="40" rx="4" fill="#ffffff" stroke="#d9dce2"/>
     <text x="22" y="207" font-weight="700">4 · Unexpired session grant</text>
-    <text x="22" y="223" font-size="10" fill="#6b7280">keyed to client name + tool, 8 h TTL, cleared on server stop</text>
+    <text x="22" y="223" font-size="10" fill="#6b7280">same session, tool and argument values; ends with it, max 8 h</text>
 
     <rect x="8" y="244" width="420" height="40" rx="4" fill="#ffffff" stroke="#d9dce2"/>
     <text x="22" y="261" font-weight="700">5 · READ_ONLY and auto-approve is on</text>
