@@ -61,9 +61,10 @@ pub fn files(grid_folder: &Path, grid_id: u32) -> Vec<PathBuf> {
     .collect()
 }
 
-/// Reads an image file; `None` when it is missing or not an image the decoder knows.
+/// Reads an image file; `None` when it is missing, not an image the decoder knows, or declares
+/// a picture larger than the launcher reads.
 pub fn read(file: Option<&Path>) -> Option<RgbaImage> {
-    image::open(file?).ok().map(|i| i.to_rgba8())
+    mmcl_archive::image::open_bounded(file?).map(|i| i.to_rgba8())
 }
 
 /// Decodes an image from memory (the launcher's bundled icon and background).

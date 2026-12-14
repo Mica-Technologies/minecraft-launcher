@@ -268,7 +268,12 @@ fn logo_icon(root: &Path) -> Option<String> {
         return None;
     }
     let encoded = (|| -> Result<String, String> {
-        let img = image::open(&logo).map_err(|e| e.to_string())?;
+        let img = mmcl_archive::image::open_bounded(&logo).ok_or_else(|| {
+            mmcl_i18n::tf!(
+                "image.error.tooLarge",
+                mmcl_archive::image::MAX_IMAGE_SIDE.to_string()
+            )
+        })?;
         let small = img.resize_exact(64, 64, image::imageops::FilterType::CatmullRom);
         let mut buf = std::io::Cursor::new(Vec::new());
         small

@@ -459,7 +459,7 @@ impl PackEnvironment {
                 .map(Resolved::Sha);
         }
         if let Some(known) = sidecar_sha1(existing, url)
-            && meta.join(format!("{known}.png")).exists()
+            && mmcl_archive::image::has_safe_dimensions(&meta.join(format!("{known}.png")))
         {
             return Ok(Resolved::Sha(known.to_string()));
         }
@@ -507,10 +507,12 @@ async fn resolve_declared_image(
     meta: &Path,
 ) -> std::result::Result<String, String> {
     let (d, decl) = (dest.to_path_buf(), declared.to_string());
-    let matches =
-        blocking(move || mmcl_util::hash::verify(&d, &decl, mmcl_util::hash::HashAlgorithm::Sha1))
-            .await
-            .map_err(|e| e.to_string())?;
+    let matches = blocking(move || {
+        mmcl_util::hash::verify(&d, &decl, mmcl_util::hash::HashAlgorithm::Sha1)
+            && mmcl_archive::image::has_safe_dimensions(&d)
+    })
+    .await
+    .map_err(|e| e.to_string())?;
     if matches {
         let d = dest.to_path_buf();
         blocking(move || {
@@ -523,7 +525,10 @@ async fn resolve_declared_image(
         return Ok(declared.to_string());
     }
     // Transcoded earlier: its hash no longer matches the WebP source, but it renders.
-    if dest.exists() && mmcl_archive::image::is_natively_decodable(dest) {
+    if dest.exists()
+        && mmcl_archive::image::is_natively_decodable(dest)
+        && mmcl_archive::image::has_safe_dimensions(dest)
+    {
         return Ok(declared.to_string());
     }
     if let Some(p) = tmp.parent() {
@@ -546,9 +551,17 @@ async fn resolve_declared_image(
         return hash_and_store(url, tmp, meta).await;
     }
     let t = tmp.to_path_buf();
-    blocking(move || mmcl_archive::image::ensure_decodable(&t))
-        .await
-        .map_err(|e| e.to_string())?;
+    blocking(move || {
+        // Checked from the header before anything decodes it.
+        mmcl_archive::image::require_safe_dimensions(&t)?;
+        mmcl_archive::image::ensure_decodable(&t);
+        Ok::<(), String>(())
+    })
+    .await
+    .map_err(|e| e.to_string())?
+    .inspect_err(|_| {
+        let _ = fs::remove_file(tmp);
+    })?;
     fs::create_dir_all(meta).map_err(|e| e.to_string())?;
     if dest.exists() {
         let _ = fs::remove_file(tmp);
@@ -577,6 +590,15 @@ async fn download_and_hash(
 
 /// Transcodes the downloaded `tmp` when needed, then moves it to `metadata/<sha1>.png`.
 async fn hash_and_store(url: &str, tmp: &Path, meta: &Path) -> std::result::Result<String, String> {
+    let t = tmp.to_path_buf();
+    if let Err(e) = blocking(move || mmcl_archive::image::require_safe_dimensions(&t))
+        .await
+        .map_err(|e| e.to_string())
+        .and_then(|r| r)
+    {
+        let _ = fs::remove_file(tmp);
+        return Err(e);
+    }
     let t = tmp.to_path_buf();
     let sha = blocking(move || {
         mmcl_archive::image::ensure_decodable(&t);
@@ -719,6 +741,64 @@ mod tests {
             http.count("DL https://img/a.png") + http.count("DL https://img/c.png"),
             before
         );
+    }
+
+    /// A PNG that declares a 60000 x 60000 picture in a few dozen bytes.
+    fn huge_png() -> Vec<u8> {
+        fn crc32(bytes: &[u8]) -> u32 {
+            let mut crc = 0xFFFF_FFFFu32;
+            for b in bytes {
+                crc ^= u32::from(*b);
+                for _ in 0..8 {
+                    crc = if crc & 1 == 1 {
+                        (crc >> 1) ^ 0xEDB8_8320
+                    } else {
+                        crc >> 1
+                    };
+                }
+            }
+            !crc
+        }
+        let mut ihdr = b"IHDR".to_vec();
+        ihdr.extend_from_slice(&60_000u32.to_be_bytes());
+        ihdr.extend_from_slice(&60_000u32.to_be_bytes());
+        ihdr.extend_from_slice(&[8, 6, 0, 0, 0]);
+        let mut out = vec![0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A, 0, 0, 0, 13];
+        out.extend_from_slice(&ihdr);
+        out.extend_from_slice(&crc32(&ihdr).to_be_bytes());
+        out.extend_from_slice(&[0, 0, 0, 0]);
+        out.extend_from_slice(b"IDAT");
+        out.extend_from_slice(&crc32(b"IDAT").to_be_bytes());
+        out
+    }
+
+    #[tokio::test]
+    async fn an_image_declaring_an_oversized_picture_is_not_cached_or_reused() {
+        let d = tempfile::tempdir().unwrap();
+        let p = pack(
+            d.path(),
+            &["https://img/a.png"],
+            &["https://img/huge.png", "https://img/c.png"],
+            None,
+        );
+        let http = FakeHttp::new();
+        http.body("https://img/a.png", PNG.to_vec());
+        http.body("https://img/huge.png", huge_png());
+        http.body("https://img/c.png", PNG.to_vec());
+        assert!(p.environment().cache_images(&p, http.as_ref()).await);
+        let bgs = p.environment().background_paths_raw(&p);
+        assert_eq!(bgs.len(), 1, "only the readable background");
+        let huge_sha = mmcl_util::hash::sha1_hex(&huge_png());
+        let meta = d.path().join("metadata");
+        assert!(!meta.join(format!("{huge_sha}.png")).exists());
+        // An oversized file put in the cache under a declared name is not reused.
+        let declared = "0123456789abcdef0123456789abcdef01234567";
+        fs::write(meta.join(format!("{declared}.png")), huge_png()).unwrap();
+        let q = pack(d.path(), &["https://img/q.png"], &[], Some(declared));
+        let http = FakeHttp::new();
+        http.body("https://img/q.png", PNG.to_vec());
+        assert!(q.environment().cache_images(&q, http.as_ref()).await);
+        assert_eq!(http.count("DL https://img/q.png"), 1, "fetched again");
     }
 
     #[tokio::test]

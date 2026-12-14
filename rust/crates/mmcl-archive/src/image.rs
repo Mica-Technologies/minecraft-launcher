@@ -37,6 +37,53 @@ pub enum ImageError {
     Io(#[from] io::Error),
 }
 
+/// Largest width or height of a pack image that is read.
+pub const MAX_IMAGE_SIDE: u32 = 8192;
+/// Largest pixel count of a pack image that is read (40 megapixels: 8K UHD still fits).
+pub const MAX_IMAGE_PIXELS: u64 = 40 * 1024 * 1024;
+
+/// Whether the image at `path` declares, in its header, a size within [`MAX_IMAGE_SIDE`] and
+/// [`MAX_IMAGE_PIXELS`]. Only the header is read, so a tiny file that declares a huge picture
+/// never gets decoded. `false` for a missing file or one no reader recognises.
+pub fn has_safe_dimensions(path: &Path) -> bool {
+    if !path.is_file() {
+        return false;
+    }
+    let Ok(reader) = image::ImageReader::open(path).and_then(|r| r.with_guessed_format()) else {
+        return false;
+    };
+    if reader.format().is_none() {
+        return false;
+    }
+    match reader.into_dimensions() {
+        Ok((w, h)) => {
+            w > 0
+                && h > 0
+                && w <= MAX_IMAGE_SIDE
+                && h <= MAX_IMAGE_SIDE
+                && u64::from(w) * u64::from(h) <= MAX_IMAGE_PIXELS
+        }
+        Err(_) => false,
+    }
+}
+
+/// [`has_safe_dimensions`] as a result carrying the localized `image.error.tooLarge`.
+pub fn require_safe_dimensions(path: &Path) -> Result<(), String> {
+    if has_safe_dimensions(path) {
+        Ok(())
+    } else {
+        Err(tf!("image.error.tooLarge", MAX_IMAGE_SIDE.to_string()))
+    }
+}
+
+/// Decodes the image at `path` only when [`has_safe_dimensions`] holds.
+pub fn open_bounded(path: &Path) -> Option<DynamicImage> {
+    if !has_safe_dimensions(path) {
+        return None;
+    }
+    image::open(path).ok()
+}
+
 /// The ICO sizes, largest first, as Java writes them.
 pub const ICO_SIZES: [u32; 4] = [256, 48, 32, 16];
 
@@ -72,7 +119,7 @@ pub fn is_natively_decodable(path: &Path) -> bool {
 /// image is written as PNG to `<file>.transcode.tmp`, then renamed over the file. The temp
 /// file never outlives the call.
 pub fn ensure_decodable(path: &Path) -> bool {
-    if !path.is_file() {
+    if !path.is_file() || !has_safe_dimensions(path) {
         return false;
     }
     if is_natively_decodable(path) {
@@ -216,6 +263,11 @@ fn open_image(src: &Path) -> Result<DynamicImage, ImageError> {
         path: src.to_path_buf(),
         source,
     };
+    if !has_safe_dimensions(src) {
+        return Err(read_err(image::ImageError::Limits(
+            image::error::LimitError::from_kind(image::error::LimitErrorKind::DimensionError),
+        )));
+    }
     image::ImageReader::open(src)
         .map_err(|e| read_err(image::ImageError::IoError(e)))?
         .with_guessed_format()
@@ -252,6 +304,59 @@ fn write_atomically(dst: &Path, bytes: &[u8]) -> Result<(), ImageError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn crc32(bytes: &[u8]) -> u32 {
+        let mut crc = 0xFFFF_FFFFu32;
+        for b in bytes {
+            crc ^= u32::from(*b);
+            for _ in 0..8 {
+                crc = if crc & 1 == 1 {
+                    (crc >> 1) ^ 0xEDB8_8320
+                } else {
+                    crc >> 1
+                };
+            }
+        }
+        !crc
+    }
+
+    /// A PNG whose header declares `w` x `h`, with no pixel data (only the header is read).
+    fn png_header(w: u32, h: u32) -> Vec<u8> {
+        let mut ihdr = b"IHDR".to_vec();
+        ihdr.extend_from_slice(&w.to_be_bytes());
+        ihdr.extend_from_slice(&h.to_be_bytes());
+        ihdr.extend_from_slice(&[8, 6, 0, 0, 0]);
+        let crc = crc32(&ihdr);
+        let mut out = vec![0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A, 0, 0, 0, 13];
+        out.extend_from_slice(&ihdr);
+        out.extend_from_slice(&crc.to_be_bytes());
+        // An empty IDAT: readers stop at the first one once they have the header.
+        out.extend_from_slice(&[0, 0, 0, 0]);
+        out.extend_from_slice(b"IDAT");
+        out.extend_from_slice(&crc32(b"IDAT").to_be_bytes());
+        out
+    }
+
+    #[test]
+    fn an_image_declaring_a_huge_picture_is_never_decoded() {
+        let dir = tempfile::tempdir().unwrap();
+        let huge = dir.path().join("huge.png");
+        fs::write(&huge, png_header(60_000, 60_000)).unwrap();
+        assert!(!has_safe_dimensions(&huge));
+        assert!(require_safe_dimensions(&huge).is_err());
+        assert!(open_bounded(&huge).is_none());
+        assert!(!ensure_decodable(&huge));
+        assert!(png_to_ico(&huge, &dir.path().join("x.ico")).is_err());
+        let too_many = dir.path().join("many.png");
+        fs::write(&too_many, png_header(8192, 8192)).unwrap();
+        assert!(!has_safe_dimensions(&too_many), "over 40 megapixels");
+        let uhd = dir.path().join("uhd.png");
+        fs::write(&uhd, png_header(7680, 4320)).unwrap();
+        assert!(has_safe_dimensions(&uhd), "8K UHD fits");
+        let junk = dir.path().join("junk.png");
+        fs::write(&junk, b"not an image at all").unwrap();
+        assert!(!has_safe_dimensions(&junk));
+    }
 
     fn sample(dir: &Path, name: &str, format: ImageFormat) -> PathBuf {
         let img = RgbaImage::from_fn(20, 10, |x, y| {
