@@ -730,6 +730,38 @@ pub fn is_json_file(path: &std::path::Path) -> bool {
         .is_some_and(|e| e.eq_ignore_ascii_case("json"))
 }
 
+/// The settings import confirmation: its header and its body (one line per change, the
+/// values cleaned and short enough that every change fits, then how many entries are left
+/// alone). The header says when the file changes nothing.
+pub fn import_plan_text(plan: &mmcl_config::transfer::Plan) -> (String, String) {
+    const SHOWN: usize = 32;
+    let mut lines: Vec<String> = plan
+        .changes
+        .iter()
+        .map(|c| {
+            tf!(
+                "dialog.settings.import.change",
+                c.key.as_str(),
+                mmcl_util::untrusted::single_line(&c.from, SHOWN),
+                mmcl_util::untrusted::single_line(&c.to, SHOWN)
+            )
+        })
+        .collect();
+    if !plan.skipped.is_empty() {
+        lines.push(String::new());
+        lines.push(tf!(
+            "dialog.settings.import.skipped",
+            plan.skipped.len() as i64
+        ));
+    }
+    let header = if plan.changes_anything() {
+        t!("dialog.settings.import.header")
+    } else {
+        t!("dialog.settings.import.nothing")
+    };
+    (header.into_owned(), lines.join("\n").trim().to_string())
+}
+
 // ---------------------------------------------------------------------------------------------
 // MCP status
 
@@ -1274,6 +1306,33 @@ mod tests {
         assert!(is_json_file(Path::new("b.json")));
         assert!(!is_json_file(Path::new("b.txt")));
         assert!(!is_json_file(Path::new("json")));
+    }
+
+    #[test]
+    fn the_import_confirmation_lists_every_change_cleaned_and_short() {
+        let file = serde_json::json!({
+            "theme": "light\u{202e}\u{7}x",
+            "rgbBackend": "a".repeat(42),
+            "mcpToken": "t"
+        });
+        let plan = mmcl_config::transfer::plan(&mmcl_config::Document::new(), &file).unwrap();
+        let (header, body) = import_plan_text(&plan);
+        assert_eq!(header, t!("dialog.settings.import.header"));
+        let lines: Vec<&str> = body.lines().collect();
+        assert_eq!(
+            lines[0],
+            tf!("dialog.settings.import.change", "theme", "", "lightx")
+        );
+        assert!(
+            lines[1].contains(&format!("{}\u{2026}", "a".repeat(31))),
+            "{body}"
+        );
+        assert_eq!(
+            *lines.last().unwrap(),
+            tf!("dialog.settings.import.skipped", 1i64)
+        );
+        let (nothing, _) = import_plan_text(&mmcl_config::transfer::Plan::default());
+        assert_eq!(nothing, t!("dialog.settings.import.nothing"));
     }
 
     #[test]

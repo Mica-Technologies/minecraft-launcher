@@ -1138,7 +1138,7 @@ impl Config {
 
     /// Writes the current settings to `dest` as compact JSON (owner-only, atomic).
     pub fn export_to(&self, dest: &Path) -> Result<(), ConfigError> {
-        let bytes = store::serialize_document(&self.store.snapshot());
+        let bytes = store::serialize_document(&crate::transfer::exportable(&self.store.snapshot()));
         mmcl_core::fsx::atomic_write(dest, &bytes, true)
             .map(|_| ())
             .map_err(|e| {
@@ -1147,21 +1147,27 @@ impl Config {
             })
     }
 
-    /// Replaces the settings with the document in `src`, migrates it, and writes it
-    /// immediately (Java only scheduled the write).
-    pub fn import_from(&self, src: &Path) -> Result<(), ConfigError> {
+    /// What importing the settings file `src` would change (see [`crate::transfer`]);
+    /// nothing is applied until [`Config::apply_import`].
+    pub fn plan_import(&self, src: &Path) -> Result<crate::transfer::Plan, ConfigError> {
         let doc = std::fs::read(src)
             .map_err(store::ParseError::from)
             .and_then(|b| store::parse_document(&b));
         match doc {
-            Ok(doc) => {
-                self.store.replace(doc);
-                Ok(())
-            }
+            Ok(doc) => Ok(
+                crate::transfer::plan(&self.store.snapshot(), &Value::Object(doc))
+                    .unwrap_or_default(),
+            ),
             Err(e) => {
                 mmcl_log::error_silent(&tf!("log.configManager.importFailed", e.to_string()));
                 Err(ConfigError::Import(e))
             }
         }
+    }
+
+    /// Applies a confirmed import plan and writes the settings at once.
+    pub fn apply_import(&self, plan: &crate::transfer::Plan) {
+        self.store
+            .mutate_durable(|d| crate::transfer::apply(d, plan));
     }
 }

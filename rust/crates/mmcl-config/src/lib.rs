@@ -24,6 +24,7 @@ pub mod migrate;
 pub mod scan_frequency;
 pub mod secrets;
 pub mod store;
+pub mod transfer;
 
 use std::sync::OnceLock;
 

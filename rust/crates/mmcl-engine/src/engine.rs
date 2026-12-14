@@ -1870,16 +1870,24 @@ impl Engine {
         Ok(())
     }
 
-    /// Replaces the settings from a file (Settings → System → Import).
-    pub async fn import_settings(&self, src: &Path) -> EngineResult<()> {
+    /// What importing a settings file would change (Settings → System → Import); nothing is
+    /// applied until [`Engine::apply_settings_import`], after the player has seen every change.
+    pub async fn plan_settings_import(
+        &self,
+        src: &Path,
+    ) -> EngineResult<mmcl_config::transfer::Plan> {
         let config = self.inner.config.clone();
         let src = src.to_path_buf();
-        tokio::task::spawn_blocking(move || config.import_from(&src))
+        let plan = tokio::task::spawn_blocking(move || config.plan_import(&src))
             .await
             .map_err(|e| EngineError::Other(e.to_string()))??;
-        mmcl_net::reload_proxy();
+        Ok(plan)
+    }
+
+    /// Applies a confirmed settings import.
+    pub fn apply_settings_import(&self, plan: &mmcl_config::transfer::Plan) {
+        self.inner.config.apply_import(plan);
         self.emit(EngineEvent::SettingChanged(""));
-        Ok(())
     }
 
     /// Deletes the whole data folder and asks the front end to restart

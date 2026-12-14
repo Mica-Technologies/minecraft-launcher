@@ -1394,12 +1394,47 @@ impl SettingsScreen {
             // The dialog filters on `*.json`, but a typed name can bypass it: refuse the rest.
             let ok = if logic::is_json_file(&path) {
                 let task = cx.update(|cx| {
-                    services::run(cx, move |e| async move { e.import_settings(&path).await })
+                    services::run(
+                        cx,
+                        move |e| async move { e.plan_settings_import(&path).await },
+                    )
                 });
-                match task {
-                    Some(t) => matches!(t.await, Ok(Ok(()))),
-                    None => false,
+                let plan = match task {
+                    Some(t) => match t.await {
+                        Ok(Ok(plan)) => Some(plan),
+                        _ => None,
+                    },
+                    None => None,
+                };
+                let Some(plan) = plan else {
+                    let _ = this.update(cx, |s, cx| {
+                        s.flash(false, t!("settings.importBtn.failed").into_owned(), cx)
+                    });
+                    return;
+                };
+                // Nothing applies until the player has seen every change the file would make.
+                let (header, body) = logic::import_plan_text(&plan);
+                let q = Question::new(
+                    t!("settings.fileChooser.importTitle"),
+                    header,
+                    body,
+                    if plan.changes_anything() {
+                        t!("dialog.settings.import.apply")
+                    } else {
+                        t!("dialog.button.ok")
+                    },
+                    t!("dialog.button.cancel"),
+                );
+                if dialogs::ask_multiline(cx, &q, None).await != Answer::Primary
+                    || !plan.changes_anything()
+                {
+                    return;
                 }
+                cx.update(|cx| {
+                    services::try_engine(cx)
+                        .map(|e| e.apply_settings_import(&plan))
+                        .is_some()
+                })
             } else {
                 tracing::warn!(
                     "{}",

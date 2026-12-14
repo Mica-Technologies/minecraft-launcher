@@ -340,7 +340,7 @@ fn a_java_written_file_round_trips_through_rust() {
 }
 
 #[test]
-fn import_replaces_migrates_and_writes_immediately() {
+fn import_merges_only_plain_preferences_and_writes_immediately() {
     let dir = tempfile::tempdir().unwrap();
     let file = config_file(dir.path());
     let store = ConfigStore::open_with(file.clone(), StoreHooks::silent(), options(60_000));
@@ -352,19 +352,32 @@ fn import_replaces_migrates_and_writes_immediately() {
         br#"{"configVersion":6,"theme":"Dark","jvmArgs":"-Xss2m"}"#,
     )
     .unwrap();
-    config.import_from(&src).unwrap();
+    let jvm_before = config.store().read(|d| d.get("jvmArgs").cloned());
+    let plan = config.plan_import(&src).unwrap();
+    assert_eq!(plan.changes.len(), 1);
+    assert_eq!(plan.changes[0].key, THEME_KEY);
+    assert_eq!(plan.skipped.len(), 2, "{:?}", plan.skipped);
+    config.apply_import(&plan);
     let doc = read_doc(&file);
     assert_eq!(doc[THEME_KEY], json!("Dark"));
     assert_eq!(doc[CONFIG_VERSION_KEY], json!(7));
     assert_eq!(doc[MIN_RAM_KEY], json!(512));
+    assert_eq!(doc.get("jvmArgs").cloned(), jvm_before, "never imported");
 
     let bad = dir.path().join("bad.json");
     fs::write(&bad, b"[1]").unwrap();
-    let err = config.import_from(&bad).unwrap_err();
+    let err = config.plan_import(&bad).unwrap_err();
     assert_eq!(err.key(), "config.error.importFailed");
     assert_eq!(config.theme(), "Dark", "a failed import changes nothing");
 
     let out = dir.path().join("export").join("settings.json");
     config.export_to(&out).unwrap();
-    assert_eq!(read_doc(&out), read_doc(&file));
+    let exported = read_doc(&out);
+    assert_eq!(exported[THEME_KEY], json!("Dark"));
+    assert!(exported.get(CONFIG_VERSION_KEY).is_none());
+    assert!(
+        exported
+            .keys()
+            .all(|k| mmcl_config::transfer::TRANSFERABLE_KEYS.contains(&k.as_str()))
+    );
 }

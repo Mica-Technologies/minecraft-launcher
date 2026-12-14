@@ -38,6 +38,7 @@ pub mod tasks;
 pub mod throttle;
 pub mod time;
 pub mod units;
+pub mod untrusted;
 pub mod uri;
 pub mod url_validation;
 pub mod version;
