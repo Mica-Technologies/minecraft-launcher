@@ -11,7 +11,7 @@ use crate::activity::{ActivityLog, Decision};
 use crate::approval::{Authorizer, RiskClass};
 use crate::logging;
 use crate::protocol::{JsonRpcMessage, codec, codes, methods, read_string};
-use crate::resources::{DEFAULT_GOVERNING_TOOL, ResourceRegistry};
+use crate::resources::{DEFAULT_GOVERNING_TOOL, Resource, ResourceRegistry};
 use crate::session::Session;
 use crate::tools::{Args, CallContext, Tool, ToolRegistry, ToolResult};
 use crate::{BoxError, logging::panic_text};
@@ -29,6 +29,12 @@ pub struct RequestHandler {
     activity: Arc<ActivityLog>,
     launcher_version: String,
 }
+
+/// The read-only tools whose answers a refusal reason could otherwise reveal.
+const STATE_READ_TOOLS: [&str; 3] = ["list_modpacks", "list_optional_mods", "get_launcher_status"];
+
+/// The one refusal a client gets when it may not read launcher state without asking.
+pub const GENERIC_REFUSAL: &str = "The launcher refused this request.";
 
 /// The stand-in that gates a resource whose governing tool is not registered: read-only,
 /// never invoked.
@@ -118,7 +124,18 @@ impl RequestHandler {
             methods::PING => codec::result(id, None),
             methods::TOOLS_LIST => codec::result(id, Some(self.tools.list_result())),
             methods::TOOLS_CALL => self.call_tool(message, session, now_ms),
-            methods::RESOURCES_LIST => codec::result(id, Some(self.resources.list_result())),
+            methods::RESOURCES_LIST => {
+                let ctx = session.call_context();
+                let listed = self.resources.list_result_where(|r| {
+                    let gate = self.gate_for(r);
+                    catch_unwind(AssertUnwindSafe(|| {
+                        self.authorizer
+                            .allows_without_prompt(gate.as_ref(), &ctx, &Args::new())
+                    }))
+                    .unwrap_or(false)
+                });
+                codec::result(id, Some(listed))
+            }
             methods::RESOURCES_TEMPLATES_LIST => {
                 codec::result(id, Some(self.resources.templates_list_result()))
             }
@@ -148,6 +165,40 @@ impl RequestHandler {
             "serverInfo": {"name": SERVER_NAME, "version": self.launcher_version}
         });
         codec::result(message.id.as_ref(), Some(result))
+    }
+
+    /// The tool whose approval governs reading `resource` (a read-only stand-in when that
+    /// tool is not registered).
+    fn gate_for(&self, resource: &dyn Resource) -> Arc<dyn Tool> {
+        let g = resource.governing_tool_name();
+        let gate_name = if g.trim().is_empty() {
+            DEFAULT_GOVERNING_TOOL.to_string()
+        } else {
+            g.to_string()
+        };
+        match self.tools.find(&gate_name) {
+            Some(t) => t,
+            None => Arc::new(GateTool {
+                name: gate_name,
+                title: resource.name().to_string(),
+                description: resource.description().to_string(),
+            }),
+        }
+    }
+
+    /// Whether a client may see launcher state in a refusal: only if it could call every
+    /// read-only tool that reports that state without the user being asked.
+    fn may_learn_launcher_state(&self, ctx: &CallContext) -> bool {
+        STATE_READ_TOOLS
+            .iter()
+            .all(|name| match self.tools.find(name) {
+                Some(tool) => catch_unwind(AssertUnwindSafe(|| {
+                    self.authorizer
+                        .allows_without_prompt(tool.as_ref(), ctx, &Args::new())
+                }))
+                .unwrap_or(false),
+                None => true,
+            })
     }
 
     fn authorize(&self, tool: &dyn Tool, ctx: &CallContext, args: &Args) -> Result<bool, ()> {
@@ -195,6 +246,15 @@ impl RequestHandler {
                     Some("The request could not be validated.".to_string())
                 }
             };
+        // The detailed reasons name packs, optional mods, running games and sign-in state. A
+        // client that may not read those without asking gets one answer for everything.
+        let rejection = rejection.map(|reason| {
+            if self.may_learn_launcher_state(&ctx) {
+                reason
+            } else {
+                GENERIC_REFUSAL.to_string()
+            }
+        });
         if let Some(reason) = rejection {
             logging::std(
                 "log.mcpRequestHandler.refusedBeforeApproval",
@@ -294,22 +354,8 @@ impl RequestHandler {
                 None,
             );
         };
-        let gate_name = {
-            let g = m.resource.governing_tool_name();
-            if g.trim().is_empty() {
-                DEFAULT_GOVERNING_TOOL.to_string()
-            } else {
-                g.to_string()
-            }
-        };
-        let gate: Arc<dyn Tool> = match self.tools.find(&gate_name) {
-            Some(t) => t,
-            None => Arc::new(GateTool {
-                name: gate_name.clone(),
-                title: m.resource.name().to_string(),
-                description: m.resource.description().to_string(),
-            }),
-        };
+        let gate = self.gate_for(m.resource.as_ref());
+        let gate_name = gate.name().to_string();
         let mut gate_args = Args::new();
         for (k, v) in &m.params {
             gate_args.insert(k.clone(), Value::String(v.clone()));
@@ -431,6 +477,9 @@ mod tests {
     }
 
     impl Authorizer for StubAuth {
+        fn allows_without_prompt(&self, tool: &dyn Tool, _: &CallContext, _: &Args) -> bool {
+            self.allow && self.deny_tool != Some(tool.name())
+        }
         fn authorize(&self, tool: &dyn Tool, _: &CallContext, args: &Args) -> bool {
             if self.panics {
                 panic!("auth");
@@ -723,6 +772,43 @@ mod tests {
         let e = &f.activity.recent()[0];
         assert_eq!(e.decision, Decision::Refused);
         assert_eq!(e.detail, "bad arg");
+    }
+
+    #[test]
+    fn a_client_that_would_be_asked_learns_nothing_from_a_refusal() {
+        // Everything else allowed, but listing packs would need a prompt.
+        let a = Arc::new(StubAuth {
+            allow: true,
+            panics: false,
+            seen: Mutex::new(Vec::new()),
+            deny_tool: Some("list_modpacks"),
+        });
+        let f = fx_with(a, "gate", StubView::default());
+        init(&f);
+        let r = call(&f, "counting", json!({"bad":1}));
+        assert_eq!(code(&r), codes::INVALID_PARAMS);
+        assert_eq!(r["error"]["message"], json!(GENERIC_REFUSAL));
+        assert_eq!(f.activity.recent()[0].detail, GENERIC_REFUSAL);
+        assert!(f.auth.seen.lock().is_empty(), "no prompt for the check");
+    }
+
+    #[test]
+    fn resources_list_shows_only_what_needs_no_prompt() {
+        let f = fx(false);
+        init(&f);
+        let r = send(&f, r#"{"jsonrpc":"2.0","id":1,"method":"resources/list"}"#).unwrap();
+        assert_eq!(r["result"]["resources"], json!([]));
+        assert!(f.auth.seen.lock().is_empty(), "listing never prompts");
+        // Templates carry no pack names and stay listed.
+        let r = send(
+            &f,
+            r#"{"jsonrpc":"2.0","id":1,"method":"resources/templates/list"}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            r["result"]["resourceTemplates"].as_array().unwrap().len(),
+            2
+        );
     }
 
     #[test]

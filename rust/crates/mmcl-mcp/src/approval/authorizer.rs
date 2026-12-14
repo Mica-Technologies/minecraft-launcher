@@ -16,6 +16,13 @@ use crate::tools::{Args, CallContext, Tool};
 /// Decides whether one call may run.
 pub trait Authorizer: Send + Sync {
     fn authorize(&self, tool: &dyn Tool, ctx: &CallContext, args: &Args) -> bool;
+
+    /// Whether a call would be allowed right now without asking the user: used to decide what
+    /// a client may learn from listings and refusals. Never prompts. The default allows
+    /// nothing.
+    fn allows_without_prompt(&self, _tool: &dyn Tool, _ctx: &CallContext, _args: &Args) -> bool {
+        false
+    }
 }
 
 /// The settings the authorizer reads on every call (no restart needed).
@@ -81,6 +88,17 @@ fn consent_detail_of(tool: &dyn Tool, args: &Args) -> Option<String> {
 }
 
 impl Authorizer for LauncherAuthorizer {
+    fn allows_without_prompt(&self, tool: &dyn Tool, ctx: &CallContext, args: &Args) -> bool {
+        let scope = catch_unwind(AssertUnwindSafe(|| {
+            crate::tools::arguments::grant_scope(&tool.input_schema(), args)
+        }))
+        .unwrap_or_default();
+        match catch_unwind(AssertUnwindSafe(|| self.gather(tool, ctx, &scope))) {
+            Ok(Ok((req, _))) => resolve(&req) == Decision::Allow,
+            _ => false,
+        }
+    }
+
     fn authorize(&self, tool: &dyn Tool, ctx: &CallContext, args: &Args) -> bool {
         let scope = catch_unwind(AssertUnwindSafe(|| {
             crate::tools::arguments::grant_scope(&tool.input_schema(), args)
@@ -290,6 +308,27 @@ mod tests {
                 .authorize(&tool(RiskClass::ReadOnly), &ctx("c"), &Args::new())
         );
         assert_eq!(p.asked.load(Ordering::SeqCst), 0);
+    }
+
+    #[test]
+    fn the_no_prompt_check_never_asks() {
+        let p = prompt(true, Answer::AllowForSession);
+        let f = fixture(StubSettings::default(), p.clone());
+        let c = ctx("Claude");
+        assert!(
+            f.auth
+                .allows_without_prompt(&tool(RiskClass::ReadOnly), &c, &Args::new())
+        );
+        let t = tool(RiskClass::Mutating);
+        assert!(
+            !f.auth.allows_without_prompt(&t, &c, &Args::new()),
+            "would need a prompt"
+        );
+        assert_eq!(p.asked.load(Ordering::SeqCst), 0, "never asked");
+        // Once granted for the session, the same call needs no prompt.
+        assert!(f.auth.authorize(&t, &c, &Args::new()));
+        assert!(f.auth.allows_without_prompt(&t, &c, &Args::new()));
+        assert_eq!(p.asked.load(Ordering::SeqCst), 1);
     }
 
     #[test]

@@ -141,8 +141,18 @@ impl ResourceRegistry {
 
     /// `{"resources":[…]}`: every concrete URI of every resource.
     pub fn list_result(&self) -> Value {
+        self.list_result_where(|_| true)
+    }
+
+    /// `{"resources":[…]}` with only the resources `visible` keeps. Concrete URIs can carry
+    /// pack names, so a client that may not read a resource without asking does not see its
+    /// URIs listed either.
+    pub fn list_result_where(&self, visible: impl Fn(&dyn Resource) -> bool) -> Value {
         let mut out = Vec::new();
         for r in self.resources.values() {
+            if !visible(r.as_ref()) {
+                continue;
+            }
             for u in r.concrete_uris() {
                 out.push(r.describe_concrete(&u));
             }
