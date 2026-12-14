@@ -299,19 +299,29 @@ pub fn scan_jar_archive_reporting<R: Read + Seek>(
     log: &(dyn Fn(&str) + Sync),
 ) -> (bool, Vec<String>) {
     let label = path.to_string_lossy();
+    guard_scan(&label, log, |missed| {
+        scan_archive(zip, &label, log, missed, &mut Nesting::top())
+    })
+}
+
+/// Runs one file's scan; a panic inside it (a decoder bug, an allocation failure) logs the
+/// file as failed and lists it as not read, never as clean.
+fn guard_scan(
+    label: &str,
+    log: &(dyn Fn(&str) + Sync),
+    scan: impl FnOnce(&mut Vec<String>) -> bool,
+) -> (bool, Vec<String>) {
     let mut missed = Vec::new();
-    let run = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        scan_archive(zip, &label, log, &mut missed, &mut Nesting::top())
-    }));
+    let run = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| scan(&mut missed)));
     match run {
         Ok(hit) => (hit, missed),
         Err(_) => {
             log(&tf!(
                 "scan.neko.jarFailed",
-                label.as_ref(),
+                label,
                 mmcl_i18n::t!("scan.error.scanPanicked").into_owned()
             ));
-            missed.push(label.into_owned());
+            missed.push(label.to_string());
             (false, missed)
         }
     }
@@ -776,4 +786,24 @@ pub fn check_stage2(env: &Stage2Env) -> Vec<String> {
         }
     }
     found
+}
+
+#[cfg(test)]
+mod guard_tests {
+    use super::guard_scan;
+
+    #[test]
+    fn a_scan_that_panics_lists_the_file_as_not_read() {
+        let lines = std::sync::Mutex::new(Vec::<String>::new());
+        let log = |l: &str| lines.lock().unwrap().push(l.to_string());
+        let (hit, missed) = guard_scan("mods/a.jar", &log, |missed| {
+            missed.push("mods/a.jar!x.class".into());
+            panic!("decoder bug")
+        });
+        assert!(!hit);
+        assert_eq!(missed.last().map(String::as_str), Some("mods/a.jar"));
+        assert_eq!(lines.lock().unwrap().len(), 1);
+        let (hit, missed) = guard_scan("b.jar", &log, |_| true);
+        assert!(hit && missed.is_empty());
+    }
 }

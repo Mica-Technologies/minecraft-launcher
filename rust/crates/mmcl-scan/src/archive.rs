@@ -27,7 +27,6 @@ pub const MAX_NESTING_DEPTH: usize = 4;
 /// The bytes read out of nested archives for one top-level file, all levels together.
 pub const MAX_NESTED_BYTES: u64 = 1024 * 1024 * 1024;
 
-
 /// `true` for an entry name the scanners open as an archive: `.jar`, `.zip` or `.litemod`, any
 /// case.
 pub fn is_archive_name(name: &str) -> bool {

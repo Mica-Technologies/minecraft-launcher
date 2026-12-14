@@ -417,14 +417,19 @@ pub fn scan_jar(path: &Path) -> io::Result<Vec<Finding>> {
 /// [`scan_jar_archive`]; a scan that panics part-way gives one blocking not-scanned finding
 /// for the whole file instead of a clean result.
 fn scan_jar_guarded<R: Read + Seek>(zip: &mut ZipArchive<R>, path: &Path) -> Vec<Finding> {
-    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| scan_jar_archive(zip, path)))
-        .unwrap_or_else(|_| {
-            let name = path
-                .file_name()
-                .map(|n| n.to_string_lossy().into_owned())
-                .unwrap_or_default();
-            vec![not_scanned(path, compute_file_sha256(path), &name)]
-        })
+    guard_scan(path, || scan_jar_archive(zip, path))
+}
+
+/// Runs one file's scan; a panic inside it (a decoder bug, an allocation failure) reports the
+/// file as not scanned, never as clean.
+fn guard_scan(path: &Path, scan: impl FnOnce() -> Vec<Finding>) -> Vec<Finding> {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(scan)).unwrap_or_else(|_| {
+        let name = path
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        vec![not_scanned(path, compute_file_sha256(path), &name)]
+    })
 }
 
 fn zip_to_io(e: zip::result::ZipError) -> io::Error {
@@ -1073,6 +1078,18 @@ pub fn is_excluded(root: &Path, target: &Path, exclusions: &[String]) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_scan_that_panics_reports_the_file_as_not_scanned() {
+        let dir = tempfile::tempdir().unwrap();
+        let jar = dir.path().join("a.jar");
+        std::fs::write(&jar, b"x").unwrap();
+        let found = guard_scan(&jar, || panic!("decoder bug"));
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].kind, Kind::NestedArchiveNotScanned);
+        assert_eq!(found[0].severity, Severity::High);
+        assert!(guard_scan(&jar, Vec::new).is_empty());
+    }
 
     fn quad(s: &str) -> Ipv4Match {
         // The Java test helper: a plain dotted quad, no boundaries.
