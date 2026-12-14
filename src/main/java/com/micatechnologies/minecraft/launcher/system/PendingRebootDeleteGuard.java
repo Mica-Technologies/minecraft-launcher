@@ -424,26 +424,18 @@ public final class PendingRebootDeleteGuard
     }
 
     /**
-     * Writes the removal script and the list of paths to a temp folder and runs the script
-     * elevated. The script backs up the original values beside itself before changing them, and
-     * only drops delete entries whose source is in the list.
+     * Runs the removal script elevated. The script and its list of paths travel inside the
+     * command itself ({@code -EncodedCommand}), so the elevated side reads nothing from a folder
+     * the user can write to. The script backs up the original values in Windows' own temp folder
+     * before changing them, and only drops delete entries whose source is in the list.
      *
      * @return the elevated script's exit code
      */
     private static int runElevatedRemoval( List< Path > threatened ) throws IOException, InterruptedException
     {
-        Path work = Files.createTempDirectory( "mmcl-pfro-" );
-        Path list = work.resolve( "paths.txt" );
-        Path script = work.resolve( "remove-pending-deletes.ps1" );
-        Files.write( list, threatened.stream().map( Path::toString ).toList(), StandardCharsets.UTF_8 );
-        Files.writeString( script, removalScript(), StandardCharsets.UTF_8 );
-
-        String inner = "'-NoProfile','-ExecutionPolicy','Bypass','-File','\"" + psQuote( script.toString() )
-                       + "\"','\"" + psQuote( list.toString() ) + "\"'";
-        Process process = new ProcessBuilder( "powershell.exe", "-NoProfile", "-NonInteractive", "-Command",
-                                              "try { $p = Start-Process powershell.exe -Verb RunAs -Wait -PassThru"
-                                              + " -WindowStyle Hidden -ArgumentList " + inner
-                                              + "; exit $p.ExitCode } catch { exit 1223 }" )
+        String powershell = systemPowershell();
+        String outer = elevationCommand( powershell, removalScript( threatened ) );
+        Process process = new ProcessBuilder( powershell, "-NoProfile", "-NonInteractive", "-Command", outer )
                 .redirectErrorStream( true ).start();
         process.getInputStream().transferTo( java.io.OutputStream.nullOutputStream() );
         if ( !process.waitFor( 5, TimeUnit.MINUTES ) ) {
@@ -458,19 +450,57 @@ public final class PendingRebootDeleteGuard
         return value.replace( "'", "''" );
     }
 
+    /** Windows PowerShell by its full path in System32, never looked up by name. */
+    static String systemPowershell()
+    {
+        String root = System.getenv( "SystemRoot" );
+        if ( root == null || root.isBlank() || !Path.of( root ).isAbsolute() ) {
+            root = "C:\\Windows";
+        }
+        return Path.of( root, "System32", "WindowsPowerShell", "v1.0", "powershell.exe" ).toString();
+    }
+
+    /**
+     * The non-elevated command that starts {@code script} elevated, passed whole as an encoded
+     * command.
+     *
+     * @throws IOException when the command would be too long for Windows
+     */
+    static String elevationCommand( String powershell, String script ) throws IOException
+    {
+        String encoded = java.util.Base64.getEncoder().encodeToString( script.getBytes( StandardCharsets.UTF_16LE ) );
+        String outer = "try { $p = Start-Process -FilePath '" + psQuote( powershell )
+                       + "' -Verb RunAs -Wait -PassThru -WindowStyle Hidden -ArgumentList "
+                       + "'-NoProfile','-NonInteractive','-EncodedCommand','" + encoded
+                       + "'; exit $p.ExitCode } catch { exit 1223 }";
+        if ( outer.length() > 30000 ) {
+            throw new IOException( "Too many files to fix in one step" );
+        }
+        return outer;
+    }
+
     /**
      * The elevated script. It reads each value as .NET does (empty entries kept), drops delete
      * pairs whose source is listed, writes a backup of the original first, and writes back (or
      * removes the value when nothing is left).
      */
-    static String removalScript()
+    static String removalScript( List< Path > threatened ) throws IOException
     {
+        java.io.ByteArrayOutputStream zipped = new java.io.ByteArrayOutputStream();
+        try ( java.util.zip.GZIPOutputStream gz = new java.util.zip.GZIPOutputStream( zipped ) ) {
+            gz.write( String.join( "\n", threatened.stream().map( Path::toString ).toList() )
+                            .getBytes( StandardCharsets.UTF_8 ) );
+        }
+        String list = java.util.Base64.getEncoder().encodeToString( zipped.toByteArray() );
         return """
-               param([string]$ListFile)
                $ErrorActionPreference = 'Stop'
-               $targets = @(Get-Content -LiteralPath $ListFile -Encoding UTF8 | ForEach-Object { $_.ToLowerInvariant() })
+               $zipped = New-Object System.IO.MemoryStream(,[Convert]::FromBase64String('%s'))
+               $gz = New-Object System.IO.Compression.GZipStream($zipped, [System.IO.Compression.CompressionMode]::Decompress)
+               $reader = New-Object System.IO.StreamReader($gz, [System.Text.Encoding]::UTF8)
+               $targets = @($reader.ReadToEnd() -split "\n" | Where-Object { $_ -ne '' } | ForEach-Object { $_.ToLowerInvariant() })
+               $reader.Close()
                $key = [Microsoft.Win32.Registry]::LocalMachine.OpenSubKey('%s', $true)
-               $backup = Join-Path (Split-Path -Parent $ListFile) 'backup.txt'
+               $backup = Join-Path $env:SystemRoot ('Temp\\mmcl-pending-deletes-backup-' + (Get-Date -Format 'yyyyMMddHHmmss') + '.txt')
                foreach ($name in @(%s)) {
                  $v = $key.GetValue($name, $null, 'DoNotExpandEnvironmentNames')
                  if ($null -eq $v) { continue }
@@ -488,7 +518,7 @@ public final class PendingRebootDeleteGuard
                }
                $key.Close()
                exit 0
-               """.formatted( SESSION_MANAGER_KEY,
+               """.formatted( list, SESSION_MANAGER_KEY,
                               String.join( ",", PENDING_VALUES.stream().map( v -> "'" + v + "'" ).toList() ) );
     }
 }
