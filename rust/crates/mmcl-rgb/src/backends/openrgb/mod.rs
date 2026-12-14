@@ -92,6 +92,11 @@ impl OpenRgbBackend {
             ));
         }
         let count = u32::from_le_bytes([body[0], body[1], body[2], body[3]]);
+        if count > proto::MAX_CONTROLLERS {
+            return Err(RgbError::protocol(format!(
+                "OpenRGB reports {count} controllers, more than allowed"
+            )));
+        }
         for i in 0..count {
             proto::write_packet(
                 stream,

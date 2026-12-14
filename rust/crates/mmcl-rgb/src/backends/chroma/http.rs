@@ -9,6 +9,11 @@ use std::time::Duration;
 
 use crate::error::{RgbError, RgbResult};
 
+/// Most bytes read of one response, headers included (1 MiB). The service's replies are a few
+/// hundred bytes; a peer that declares or sends more is cut off, never given a buffer of the
+/// size it claims.
+pub const MAX_RESPONSE_BYTES: usize = 1024 * 1024;
+
 /// Generic User-Agent; never carries anything about the user.
 pub const USER_AGENT: &str = "MicaMinecraftLauncher-RGB";
 
@@ -75,7 +80,8 @@ pub fn build_request(method: &str, url: &HttpUrl, body: Option<&str>) -> Vec<u8>
 /// Parses a full response (status line, headers, then a `Content-Length`, chunked, or
 /// read-to-end body).
 pub fn read_response(r: impl Read) -> RgbResult<HttpResponse> {
-    let mut r = BufReader::new(r);
+    let too_large = || RgbError::protocol("HTTP response larger than allowed");
+    let mut r = BufReader::new(r.take(MAX_RESPONSE_BYTES as u64));
     let mut line = String::new();
     r.read_line(&mut line)?;
     let status = line
@@ -114,15 +120,18 @@ pub fn read_response(r: impl Read) -> RgbResult<HttpResponse> {
             if size == 0 {
                 break;
             }
-            let start = body.len();
-            body.resize(start + size, 0);
-            r.read_exact(&mut body[start..])?;
+            if body.len().saturating_add(size) > MAX_RESPONSE_BYTES {
+                return Err(too_large());
+            }
+            read_exactly(&mut r, &mut body, size)?;
             line.clear();
             r.read_line(&mut line)?;
         }
     } else if let Some(n) = content_length {
-        body.resize(n, 0);
-        r.read_exact(&mut body)?;
+        if n > MAX_RESPONSE_BYTES {
+            return Err(too_large());
+        }
+        read_exactly(&mut r, &mut body, n)?;
     } else {
         r.read_to_end(&mut body)?;
     }
@@ -132,7 +141,18 @@ pub fn read_response(r: impl Read) -> RgbResult<HttpResponse> {
     })
 }
 
-/// Sends one request with `timeout` for connect, write and each read.
+/// Appends exactly `n` bytes read from `r` to `out`, as they arrive (no buffer of `n` up front).
+fn read_exactly(r: &mut impl Read, out: &mut Vec<u8>, n: usize) -> RgbResult<()> {
+    let got = r.take(n as u64).read_to_end(out)?;
+    if got != n {
+        return Err(RgbError::protocol("HTTP body ended early"));
+    }
+    Ok(())
+}
+
+/// Sends one request with `timeout` for connect, write and each read. Only loopback addresses
+/// are contacted: the lighting service runs on this machine, and a session URI it hands back
+/// that points anywhere else is never followed.
 pub fn request(
     method: &str,
     url: &str,
@@ -140,7 +160,16 @@ pub fn request(
     timeout: Duration,
 ) -> RgbResult<HttpResponse> {
     let url = HttpUrl::parse(url)?;
-    let addrs: Vec<_> = (url.host.as_str(), url.port).to_socket_addrs()?.collect();
+    let addrs: Vec<_> = (url.host.as_str(), url.port)
+        .to_socket_addrs()?
+        .filter(|a| a.ip().is_loopback())
+        .collect();
+    if addrs.is_empty() {
+        return Err(RgbError::protocol(format!(
+            "not a loopback address: {}",
+            url.host
+        )));
+    }
     let mut last = None;
     let mut stream = None;
     for a in addrs {
@@ -170,6 +199,38 @@ pub fn request(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_response_is_never_given_the_size_it_declares() {
+        let huge = format!(
+            "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\nabc",
+            usize::MAX / 2
+        );
+        assert!(read_response(huge.as_bytes()).is_err());
+        let chunked = "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\nfffffffffff\r\nab";
+        assert!(read_response(chunked.as_bytes()).is_err());
+        let short = "HTTP/1.1 200 OK\r\nContent-Length: 10\r\n\r\nabc";
+        assert!(read_response(short.as_bytes()).is_err());
+        let ok = "HTTP/1.1 200 OK\r\nContent-Length: 3\r\n\r\nabc";
+        assert_eq!(read_response(ok.as_bytes()).unwrap().body, "abc");
+        // A body without a length stops at the cap.
+        let mut endless = b"HTTP/1.1 200 OK\r\n\r\n".to_vec();
+        endless.extend(std::iter::repeat_n(b'x', MAX_RESPONSE_BYTES + 100));
+        let r = read_response(endless.as_slice()).unwrap();
+        assert!(r.body.len() < MAX_RESPONSE_BYTES);
+    }
+
+    #[test]
+    fn only_loopback_addresses_are_contacted() {
+        let err = request(
+            "GET",
+            "http://192.0.2.1:54235/x",
+            None,
+            Duration::from_millis(50),
+        )
+        .unwrap_err();
+        assert!(err.to_string().contains("loopback"), "{err}");
+    }
 
     #[test]
     fn url_parsing() {

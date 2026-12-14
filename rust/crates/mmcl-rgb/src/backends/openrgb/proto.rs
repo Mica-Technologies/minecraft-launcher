@@ -41,6 +41,13 @@ pub fn write_packet(
     w.flush()
 }
 
+/// Largest packet body read (4 MiB). Controller data for a large keyboard is tens of KiB; a
+/// peer that declares more ends the connection instead of getting a buffer of that size.
+pub const MAX_BODY_BYTES: usize = 4 * 1024 * 1024;
+
+/// Most controllers asked about in one session.
+pub const MAX_CONTROLLERS: u32 = 256;
+
 /// Reads one packet and returns its body. A packet with another id is drained (so the stream
 /// stays aligned) and reported as an error.
 pub fn read_packet(r: &mut impl Read, expected_id: u32) -> RgbResult<Vec<u8>> {
@@ -52,9 +59,19 @@ pub fn read_packet(r: &mut impl Read, expected_id: u32) -> RgbResult<Vec<u8>> {
     }
     let id = u32::from_le_bytes(header[8..12].try_into().unwrap_or_default());
     let len = u32::from_le_bytes(header[12..16].try_into().unwrap_or_default()) as usize;
-    let mut body = vec![0u8; len];
-    r.read_exact(&mut body)
+    if len > MAX_BODY_BYTES {
+        return Err(RgbError::protocol(format!(
+            "OpenRGB packet of {len} bytes is larger than allowed"
+        )));
+    }
+    let mut body = Vec::new();
+    let got = r
+        .take(len as u64)
+        .read_to_end(&mut body)
         .map_err(|e| RgbError::protocol(format!("OpenRGB body read failed: {e}")))?;
+    if got != len {
+        return Err(RgbError::protocol("OpenRGB body read failed: stream ended"));
+    }
     if id != expected_id {
         return Err(RgbError::protocol(format!(
             "OpenRGB: expected packet {expected_id}, got {id}"
@@ -309,6 +326,27 @@ pub(crate) mod fixture {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_packet_is_never_given_the_size_it_declares() {
+        let mut huge = MAGIC.to_vec();
+        huge.extend_from_slice(&0u32.to_le_bytes());
+        huge.extend_from_slice(&REQUEST_CONTROLLER_COUNT.to_le_bytes());
+        huge.extend_from_slice(&u32::MAX.to_le_bytes());
+        assert!(read_packet(&mut huge.as_slice(), REQUEST_CONTROLLER_COUNT).is_err());
+        let mut short = MAGIC.to_vec();
+        short.extend_from_slice(&0u32.to_le_bytes());
+        short.extend_from_slice(&REQUEST_CONTROLLER_COUNT.to_le_bytes());
+        short.extend_from_slice(&8u32.to_le_bytes());
+        short.extend_from_slice(&[1, 2]);
+        assert!(read_packet(&mut short.as_slice(), REQUEST_CONTROLLER_COUNT).is_err());
+        let mut ok = Vec::new();
+        write_packet(&mut ok, 0, REQUEST_CONTROLLER_COUNT, &[3, 0, 0, 0]).unwrap();
+        assert_eq!(
+            read_packet(&mut ok.as_slice(), REQUEST_CONTROLLER_COUNT).unwrap(),
+            vec![3, 0, 0, 0]
+        );
+    }
 
     #[test]
     fn header_round_trip() {
