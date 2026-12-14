@@ -266,7 +266,15 @@ fn install_hooks(cx: &mut App, engine: &Engine) {
     shell::set_close_app_handler(cx, close_app);
     shell::set_restart_handler(cx, restart_app);
     shell::on_theme_changed(cx, mmcl_running_games::refresh_theme);
-    shell::on_screen_shown(cx, |_id, window, cx| {
+    shell::on_screen_shown(cx, |id, window, cx| {
+        // Cold-start timing (opt-in, MMCL_PROFILE_OUTPUT): the first frame of the pack list
+        // ends the run, as Java's main_menu_painted does.
+        if id == ScreenId::HOME && mmcl_util::profiler::is_enabled() {
+            window.on_next_frame(|_, _| {
+                mmcl_util::profiler::mark(mmcl_util::profiler::phase::MAIN_MENU_PAINTED);
+                mmcl_util::profiler::write_and_maybe_exit(|| {});
+            });
+        }
         mmcl_running_games::follow_screen(cx, Some(window.window_handle()));
         mmcl_running_games::refresh_theme(cx);
         // (The main window sets the Discord text for the screen as it shows it.)
@@ -403,7 +411,9 @@ async fn session_flow(
     } else if let Some(err) = initial_error.as_deref().filter(|e| !e.trim().is_empty()) {
         gui.show_error(err.to_string()).await;
     }
+    mmcl_util::profiler::mark(mmcl_util::profiler::phase::AUTH_DONE);
 
+    mmcl_util::profiler::mark(mmcl_util::profiler::phase::MODPACK_SELECTION_START);
     if !gui.go_to(ScreenId::HOME).await {
         tracing::error!("{}", t!("log.launcherCore.mainGuiLoadFailed"));
     }

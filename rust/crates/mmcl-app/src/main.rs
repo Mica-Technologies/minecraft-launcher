@@ -51,6 +51,10 @@ fn main() {
 }
 
 fn run() -> i32 {
+    // Cold-start timing is opt-in (MMCL_PROFILE_OUTPUT) and only ever written once the main
+    // window paints, so the helpers below never write a row.
+    mmcl_util::profiler::anchor();
+    mmcl_util::profiler::mark(mmcl_util::profiler::phase::MAIN_ENTRY);
     let cl = CommandLine::from_env();
 
     // 1. Protocol helpers. The Windows update helper is a copy of this executable in the temp
@@ -126,6 +130,7 @@ fn run() -> i32 {
 
 /// The session (core-config-i18n §6.2) for an argv that passed the pre-session checks.
 fn session(cl: &CommandLine) -> i32 {
+    mmcl_util::profiler::mark(mmcl_util::profiler::phase::SESSION_START);
     let args = cl.session.clone();
     if args.invalid {
         let msg = format!(
@@ -185,6 +190,7 @@ fn session(cl: &CommandLine) -> i32 {
     mmcl_i18n::init(mmcl_i18n::locale::resolve(
         &engine.config().locale_override(),
     ));
+    mmcl_util::profiler::mark(mmcl_util::profiler::phase::LOCALE_READY);
     mmcl_log::enable_config_backed_debug(engine.config().debug_logging());
     let log_file = engine
         .paths()
@@ -192,6 +198,7 @@ fn session(cl: &CommandLine) -> i32 {
     if let Err(e) = mmcl_log::init_file_sink(&log_file) {
         startup_guard::record(&format!("Session log unavailable: {e}"));
     }
+    mmcl_util::profiler::mark(mmcl_util::profiler::phase::LOGGER_READY);
     log_session_start(cl);
 
     if cl.tui {

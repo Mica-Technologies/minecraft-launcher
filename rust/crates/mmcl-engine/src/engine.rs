@@ -463,10 +463,12 @@ impl Engine {
         let server = self.mode() == GameMode::Server;
         i.handle.spawn(async move {
             let packs = me.inner.packs.clone();
+            mmcl_util::profiler::mark(mmcl_util::profiler::phase::PACKS_LOAD_START);
             if server {
                 packs.fetch_installed(true).await;
             }
             packs.fetch_mod_pack_info().await;
+            mmcl_util::profiler::mark(mmcl_util::profiler::phase::PACKS_LOADED);
             me.emit_packs_changed_after_revalidate().await;
         });
         // RGB and Discord read the launcher through the engine; RGB starts in the background.
