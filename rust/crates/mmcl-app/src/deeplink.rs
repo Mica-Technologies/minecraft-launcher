@@ -135,7 +135,7 @@ async fn join_url(url: String, engine: Engine, cx: &mut AsyncApp) {
         return;
     }
     if let Some(pack) = find_by_url(&url, &engine.installed_packs()) {
-        if confirm_launch(&display_name(&pack), cx).await {
+        if confirm_join_launch(&display_name(&pack), &url, cx).await {
             cx.update(|cx| mmcl_ui::screens::home_browse::start_play(cx, &pack));
         }
         return;
@@ -168,12 +168,111 @@ async fn join_url(url: String, engine: Engine, cx: &mut AsyncApp) {
         .pack(&id)
         .or_else(|| find_by_url(&url, &engine.installed_packs()))
     {
-        Some(pack) => cx.update(|cx| mmcl_ui::screens::home_browse::start_play(cx, &pack)),
+        // Installing is not agreement to run: a pack from a trusted host installs without a
+        // question, so the launch is confirmed on its own, naming where the pack is from.
+        Some(pack) => {
+            if confirm_join_launch(&display_name(&pack), &url, cx).await {
+                cx.update(|cx| mmcl_ui::screens::home_browse::start_play(cx, &pack));
+            }
+        }
         None => tracing::warn!("{}", t!("log.uriHandler.joinPackNotFound")),
     }
 }
 
+/// Most characters of the pack name in the join confirmation's header.
+const JOIN_NAME_MAX_CHARS: usize = 60;
+/// Most characters of the host in that header; a longer one keeps its end.
+const JOIN_HOST_MAX_CHARS: usize = 120;
+
+/// The join confirmation's header: the pack name is capped first, so it can never push the
+/// host (where the pack comes from) out of the header; a very long host keeps its end, where
+/// the registered domain is.
+pub fn join_launch_header(name: &str, url: &str) -> String {
+    let name = mmcl_util::untrusted::single_line(name, JOIN_NAME_MAX_CHARS);
+    let name = if name.is_empty() {
+        t!("dialog.uri.confirmLaunch.unknownPack").into_owned()
+    } else {
+        name
+    };
+    let host = mmcl_util::untrusted::single_line(&deeplink::host_of(url), usize::MAX);
+    let n = host.chars().count();
+    let host = if n > JOIN_HOST_MAX_CHARS {
+        let tail: String = host.chars().skip(n - (JOIN_HOST_MAX_CHARS - 1)).collect();
+        format!("…{tail}")
+    } else {
+        host
+    };
+    tf!(
+        "dialog.uri.confirmJoin.header",
+        name.as_str(),
+        host.as_str()
+    )
+}
+
+/// Asks before starting a pack from a join link, naming the host its manifest comes from.
+async fn confirm_join_launch(name: &str, url: &str, cx: &mut AsyncApp) -> bool {
+    cx.update(mmcl_ui::shell::request_focus);
+    let q = Question::new(
+        t!("dialog.uri.confirmLaunch.title"),
+        join_launch_header(name, url),
+        t!("dialog.uri.confirmLaunch.body"),
+        t!("dialog.uri.confirmLaunch.button.launch"),
+        t!("dialog.button.cancel"),
+    );
+    let ok = mmcl_ui::dialogs::ask(cx, &q, None).await == Answer::Primary;
+    if !ok {
+        tracing::info!("{}", tf!("log.uriHandler.userDeclinedLaunch", name));
+    }
+    ok
+}
+
+/// Whether a `vanilla=` value looks like a Minecraft version id: 1 to 64 characters,
+/// starting with a letter or digit, of letters, digits, `. _ -` and space, never `..`.
+pub fn is_plausible_vanilla_id(id: &str) -> bool {
+    let mut chars = id.chars();
+    let Some(first) = chars.next() else {
+        return false;
+    };
+    first.is_ascii_alphanumeric()
+        && id.chars().count() <= 64
+        && chars.all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | ' ' | '-'))
+        && !id.contains("..")
+}
+
+fn refuse_vanilla_id(id: &str) {
+    let shown = mmcl_util::untrusted::value(id);
+    tracing::warn!("{}", tf!("log.uriHandler.refuseVanillaId", shown.as_str()));
+    notify::error(
+        &t!("notification.uri.discordJoinFailed.title"),
+        &tf!("notification.uri.vanillaUnknown.body", shown.as_str()),
+    );
+}
+
 async fn join_vanilla(version: String, engine: Engine, cx: &mut AsyncApp) {
+    if !is_plausible_vanilla_id(&version) {
+        refuse_vanilla_id(&version);
+        return;
+    }
+    // Only a version Mojang lists is asked about, and only it is ever recorded as installed:
+    // a made-up id would otherwise stay in the config as a broken entry.
+    let e = engine.clone();
+    let Ok(versions) = engine
+        .spawn(async move { e.vanilla_versions("").await })
+        .await
+    else {
+        return;
+    };
+    if versions.is_empty() {
+        notify::error(
+            &t!("notification.uri.discordJoinFailed.title"),
+            &t!("notification.uri.vanillaListUnavailable.body"),
+        );
+        return;
+    }
+    if !versions.iter().any(|v| v.id == version) {
+        refuse_vanilla_id(&version);
+        return;
+    }
     if !ready_to_launch(&engine, cx) {
         return;
     }
@@ -314,6 +413,54 @@ mod tests {
         let mut p = crate::server::tests_support::pack(name, friendly, false);
         p.manifest_url = url.map(str::to_string);
         p
+    }
+
+    #[test]
+    fn only_plausible_vanilla_ids_are_looked_up() {
+        for ok in [
+            "1.20.1",
+            "24w14a",
+            "1.21 Pre-Release 1",
+            "b1.7.3",
+            "rd-132211",
+        ] {
+            assert!(is_plausible_vanilla_id(ok), "{ok}");
+        }
+        for bad in [
+            "",
+            ".1",
+            "../x",
+            "1..2",
+            "a/b",
+            "a\\b",
+            "x\u{202e}",
+            &"1".repeat(65),
+        ] {
+            assert!(!is_plausible_vanilla_id(bad), "{bad}");
+        }
+        assert!(is_plausible_vanilla_id(&"1".repeat(64)));
+    }
+
+    #[test]
+    fn the_join_header_always_keeps_the_host() {
+        let long_name = "N".repeat(500);
+        let h = join_launch_header(&long_name, "https://Packs.Example/p.json");
+        assert!(
+            h.contains("packs.example") || h.contains("Packs.Example"),
+            "{h}"
+        );
+        assert!(h.chars().count() < 300);
+        let long_host = format!("https://{}.example.com/p.json", "a".repeat(300));
+        let h = join_launch_header("Pack", &long_host);
+        assert!(h.contains("a.example.com"), "{h}");
+        assert_eq!(
+            join_launch_header("", "https://x.example/p"),
+            tf!(
+                "dialog.uri.confirmJoin.header",
+                t!("dialog.uri.confirmLaunch.unknownPack").as_ref(),
+                deeplink::host_of("https://x.example/p").as_str()
+            )
+        );
     }
 
     #[test]

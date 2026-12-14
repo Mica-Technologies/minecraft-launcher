@@ -177,9 +177,36 @@ pub fn import_mmcjson(path: PathBuf, cx: &mut App) {
         .file_name()
         .map(|n| n.to_string_lossy().into_owned())
         .unwrap_or_default();
-    let e = engine.clone();
-    let task = engine.spawn(async move { e.import(ImportRequest::ManifestFile(path)).await });
-    cx.spawn(async move |cx| match task.await {
+    cx.spawn(async move |cx| {
+        // A file opened from outside the launcher asks before the pack is added.
+        cx.update(crate::shell::request_focus);
+        let q = crate::dialogs::Question::new(
+            t!("dialog.mmcjson.confirm.title"),
+            tf!(
+                "dialog.mmcjson.confirm.header",
+                mmcl_util::untrusted::single_line(&name, mmcl_util::untrusted::VALUE_CAP)
+            ),
+            t!("dialog.mmcjson.confirm.body"),
+            t!("dialog.mmcjson.confirm.button"),
+            t!("dialog.button.cancel"),
+        );
+        if crate::dialogs::ask(cx, &q, None).await != crate::dialogs::Answer::Primary {
+            tracing::info!("{}", tf!("log.menu.mmcjsonDeclined", name.as_str()));
+            return;
+        }
+        let e = engine.clone();
+        let task = engine.spawn(async move { e.import(ImportRequest::ManifestFile(path)).await });
+        report_mmcjson_import(task.await, name, cx);
+    })
+    .detach();
+}
+
+fn report_mmcjson_import(
+    result: Result<mmcl_engine::EngineResult<mmcl_engine::ImportOutcome>, mmcl_engine::TaskAborted>,
+    name: String,
+    cx: &mut gpui::AsyncApp,
+) {
+    match result {
         Ok(Ok(_)) => {
             notify::success(
                 &t!("notification.uri.modpackAdded.title"),
@@ -210,8 +237,7 @@ pub fn import_mmcjson(path: PathBuf, cx: &mut App) {
                 &t!("notification.uri.modpackAddFailed.body"),
             );
         }
-    })
-    .detach();
+    }
 }
 
 #[cfg(test)]
