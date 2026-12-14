@@ -37,7 +37,7 @@ class LauncherReleaseTest
     }
 
     @Test
-    void readsTagPageAndAssetsWithTheirDigests()
+    void readsTagPageAndAssetsButNotTheirDigests()
     {
         Optional< LauncherRelease > release = LauncherRelease.fromJson( json( """
                 {
@@ -46,9 +46,14 @@ class LauncherReleaseTest
                   "assets": [
                     { "name": "launcher-2026.10.10-jar-with-dependencies.jar", "size": 92905264,
                       "digest": "sha256:%s",
-                      "browser_download_url": "https://example.invalid/launcher.jar" },
+                      "browser_download_url": "https://github.com/Mica-Technologies/minecraft-launcher/releases/download/2026.10.10/launcher.jar" },
                     { "name": "Mica.Minecraft.Launcher-26.10.10-user.msi", "size": 10,
-                      "browser_download_url": "https://example.invalid/user.msi" }
+                      "browser_download_url": "https://github.com/Mica-Technologies/minecraft-launcher/releases/download/2026.10.10/user.msi" },
+                    { "name": "elsewhere.msi", "browser_download_url": "https://example.invalid/user.msi" },
+                    { "name": "other-tag.msi",
+                      "browser_download_url": "https://github.com/Mica-Technologies/minecraft-launcher/releases/download/2026.10.09/x.msi" },
+                    { "name": "plain.msi",
+                      "browser_download_url": "http://github.com/Mica-Technologies/minecraft-launcher/releases/download/2026.10.10/x.msi" }
                   ]
                 }
                 """.formatted( HEX.toUpperCase() ) ) );
@@ -60,8 +65,8 @@ class LauncherReleaseTest
         ReleaseAsset jar = release.get().assets().get( 0 );
         assertEquals( "launcher-2026.10.10-jar-with-dependencies.jar", jar.name() );
         assertEquals( 92905264L, jar.size() );
-        assertEquals( HEX, jar.sha256(), "digests are lowercased" );
-        assertNull( release.get().assets().get( 1 ).sha256(), "no digest (a release before 2025)" );
+        assertNull( jar.sha256(), "the API digest is not trusted" );
+        assertTrue( release.get().asset( "Mica.Minecraft.Launcher-26.10.10-user.msi" ).isPresent() );
     }
 
     @Test

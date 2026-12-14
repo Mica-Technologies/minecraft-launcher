@@ -83,16 +83,47 @@ public record LauncherRelease( String version, String pageUrl, List< ReleaseAsse
                 JsonObject asset = element.getAsJsonObject();
                 String name = string( asset, "name" );
                 String url = string( asset, "browser_download_url" );
-                if ( name == null || url == null ) {
+                if ( name == null || url == null || !url.startsWith( downloadPrefix( version ) ) ) {
                     continue;
                 }
                 JsonElement size = asset.get( "size" );
                 long bytes = size != null && size.isJsonPrimitive() && size.getAsJsonPrimitive().isNumber()
                              ? size.getAsLong() : -1;
-                assets.add( new ReleaseAsset( name, url, bytes, sha256Of( string( asset, "digest" ) ) ) );
+                // The API digest comes from the same place as the file, so it is not used: the
+                // expected hash comes only from the release's signed file list (UpdateManifest).
+                assets.add( new ReleaseAsset( name, url, bytes, null ) );
             }
         }
         return Optional.of( new LauncherRelease( version, pageUrl, assets ) );
+    }
+
+    /**
+     * The only place release files are downloaded from: this repository's release downloads for
+     * the given tag.
+     *
+     * @param tag the release's tag
+     *
+     * @return the URL prefix every asset URL must start with
+     *
+     * @since 2026.12
+     */
+    static String downloadPrefix( String tag )
+    {
+        return "https://github.com/Mica-Technologies/minecraft-launcher/releases/download/" + tag + "/";
+    }
+
+    /**
+     * The release file with exactly this name.
+     *
+     * @param name the file name
+     *
+     * @return the asset, if the release has it
+     *
+     * @since 2026.12
+     */
+    public Optional< ReleaseAsset > asset( String name )
+    {
+        return assets.stream().filter( a -> a.name().equals( name ) ).findFirst();
     }
 
     /**

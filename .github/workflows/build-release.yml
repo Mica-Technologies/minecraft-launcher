@@ -337,9 +337,47 @@ jobs:
           path: build/target/bom.*
 
   # --- Step 3: Create GitHub Release ---
+  sign:
+    name: Sign Update Manifest
+    needs: [prepare, build-windows, build-macos-arm, build-macos-intel, build-linux]
+    runs-on: ubuntu-latest
+    # The only job that sees the update signing key. Its environment is protected (required
+    # reviewers, main only), and it cannot write to the repository or its releases. The launchers
+    # install an update only when this job's signed SHA256SUMS lists it.
+    environment: release
+    permissions:
+      contents: read
+    steps:
+      - name: Check out the signing script
+        uses: actions/checkout@v7
+        with:
+          path: sign-src
+          sparse-checkout: tools/release
+          sparse-checkout-cone-mode: false
+
+      - name: Download all artifacts
+        uses: actions/download-artifact@v8
+        with:
+          path: artifacts
+
+      - name: Write and sign SHA256SUMS
+        env:
+          UPDATE_SIGNING_KEY: ${{ secrets.UPDATE_SIGNING_KEY }}
+          TAG: ${{ needs.prepare.outputs.tag }}
+        run: |
+          # The same files the release job uploads, under the names they are uploaded as.
+          mapfile -t files < <(find artifacts -type f \( -name "*.msi" -o -name "*.exe" -o -name "*.dmg" -o -name "*.pkg" -o -name "*.deb" -o -name "*.rpm" -o -name "*.AppImage" -o -name "*-jar-with-dependencies.jar" \) | sort)
+          node sign-src/tools/release/sign-update-manifest.mjs "$TAG" signed "${files[@]}"
+
+      - name: Upload the signed manifest
+        uses: actions/upload-artifact@v7
+        with:
+          name: update-manifest
+          path: signed/
+
   release:
     name: Create Release
-    needs: [prepare, build-windows, build-macos-arm, build-macos-intel, build-linux]
+    needs: [prepare, build-windows, build-macos-arm, build-macos-intel, build-linux, sign]
     runs-on: ubuntu-latest
     # Only this job needs to create / upload release assets. Other jobs in the
     # workflow run with the default contents: read declared at the top.
@@ -412,6 +450,8 @@ jobs:
             artifacts/**/*.rpm
             artifacts/**/*.AppImage
             artifacts/**/*-jar-with-dependencies.jar
+            artifacts/update-manifest/SHA256SUMS
+            artifacts/update-manifest/SHA256SUMS.sig
 
       - name: Create Pre-Release
         if: needs.prepare.outputs.is_release != 'true'
@@ -444,3 +484,5 @@ jobs:
             artifacts/**/*.rpm
             artifacts/**/*.AppImage
             artifacts/**/*-jar-with-dependencies.jar
+            artifacts/update-manifest/SHA256SUMS
+            artifacts/update-manifest/SHA256SUMS.sig
