@@ -24,11 +24,10 @@ jobs:
   prepare:
     name: Prepare Version
     runs-on: ubuntu-latest
-    # Releases come only from main. The binding control is the release environment's
-    # deployment-branch rule and required reviewers (repository settings); this guard stops
-    # an accidental run from another branch.
+    # Releases come only from main. This job only computes the version and pushes the tag; the
+    # signing and publishing jobs run in the protected release environment, whose reviewers and
+    # branch rule (repository settings) are the binding control.
     if: github.ref == 'refs/heads/main'
-    environment: release
     # The "Create git tag" step pushes the computed tag back to the repo, which
     # needs write access to refs. The workflow-level default is contents: read
     # so other jobs can't accidentally write — grant write only on this job,
