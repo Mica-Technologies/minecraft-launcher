@@ -269,14 +269,11 @@ fn rust_releases_are_guarded_approved_and_pinned() {
         .expect("the release checks the signed list");
     let publish = steps.len() - 1;
     assert!(check < publish);
-    // Every action but the cache is pinned to a commit.
+    // Every action is pinned to a commit.
     for line in text.lines().filter(|l| l.contains("uses:")) {
         let at = line.split('@').nth(1).unwrap_or("");
         let pinned = at.len() >= 40 && at[..40].bytes().all(|b| b.is_ascii_hexdigit());
-        assert!(
-            pinned || line.contains("actions/cache@"),
-            "unpinned: {line}"
-        );
+        assert!(pinned, "unpinned: {line}");
     }
 }
 
