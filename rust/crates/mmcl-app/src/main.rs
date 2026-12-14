@@ -50,6 +50,11 @@ fn main() {
 }
 
 fn run() -> i32 {
+    // 0. DLL search hardening before anything else, helpers included: the RGB helper loads
+    // vendor SDK DLLs by name, and every helper below runs in its own process.
+    #[cfg(windows)]
+    mmcl_platform::win::harden_dll_search();
+
     let cl = CommandLine::from_env();
 
     // 1. Protocol helpers. The Windows update helper is a copy of this executable in the temp

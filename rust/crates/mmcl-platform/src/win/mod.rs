@@ -280,6 +280,12 @@ mod tests {
     const WS_SYSMENU_BIT: isize = 0x0008_0000;
 
     #[test]
+    fn dll_search_hardening_succeeds_and_can_repeat() {
+        assert!(harden_dll_search());
+        assert!(harden_dll_search());
+    }
+
+    #[test]
     fn startup_steps_are_safe_to_repeat() {
         enable_per_monitor_v2();
         allow_any_foreground();
