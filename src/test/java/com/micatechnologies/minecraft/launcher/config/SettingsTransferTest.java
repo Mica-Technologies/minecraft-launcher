@@ -71,7 +71,7 @@ class SettingsTransferTest
         JsonObject current = json( "{\"theme\":\"light\",\"maxRAM\":4096,\"debug\":false}" );
         JsonObject file = json( "{\"theme\":\"dark\",\"maxRAM\":4096,\"mcpServerEnabled\":true,"
                                         + "\"mcpToolPolicies\":\"{\\\"launch_modpack\\\":\\\"ALWAYS_ALLOW\\\"}\","
-                                        + "\"jvmArgs\":\"-javaagent:evil.jar\",\"debug\":\"yes\"}" );
+                                        + "\"jvmArgs\":\"-javaagent:agent.jar\",\"debug\":\"yes\"}" );
         SettingsTransfer.Plan plan = SettingsTransfer.plan( current, file );
 
         assertEquals( List.of( new SettingsTransfer.Change( "theme", "light", "dark" ) ), plan.changes() );

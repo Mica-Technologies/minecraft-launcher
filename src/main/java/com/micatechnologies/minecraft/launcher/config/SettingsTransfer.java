@@ -89,7 +89,7 @@ public final class SettingsTransfer
             ConfigConstants.IMAGE_CYCLE_SHUFFLE_KEY ) ) );
 
     /** Longest imported text value accepted, in characters. */
-    static final int MAX_VALUE_LENGTH = 256;
+    static final int MAX_VALUE_LENGTH = 64;
 
     /**
      * One setting an import would change.

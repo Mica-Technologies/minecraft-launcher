@@ -2932,9 +2932,10 @@ public class MCLauncherSettingsGui extends MCLauncherAbstractGui
         String title = LocalizationManager.get( "settings.fileChooser.importTitle" );
         StringBuilder body = new StringBuilder();
         for ( var change : plan.changes() ) {
+            // Values are capped short so every change fits in the dialog: none may be hidden.
             body.append( LocalizationManager.format( "dialog.settings.import.change", change.key(),
-                    com.micatechnologies.minecraft.launcher.utilities.UntrustedText.value( change.from() ),
-                    com.micatechnologies.minecraft.launcher.utilities.UntrustedText.value( change.to() ) ) )
+                    com.micatechnologies.minecraft.launcher.utilities.UntrustedText.singleLine( change.from(), 32 ),
+                    com.micatechnologies.minecraft.launcher.utilities.UntrustedText.singleLine( change.to(), 32 ) ) )
                 .append( '\n' );
         }
         if ( !plan.skipped().isEmpty() ) {
