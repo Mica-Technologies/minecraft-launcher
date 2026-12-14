@@ -564,16 +564,16 @@ impl RuntimeManager {
                 component: component.to_string(),
             });
         }
+        // The index must name the file list's SHA-1; a list without one, or that does not
+        // match it, is not used.
+        let Some(sha1) = entry.manifest.sha1.as_deref().filter(|s| is_sha1_hex(s)) else {
+            return Err(RuntimeError::ManifestNoHash {
+                component: component.to_string(),
+            });
+        };
         self.fetch(&entry.manifest.url, &manifest_file, None, cancel)
             .await?;
-        // The index names the file list's SHA-1; a list that does not match it is not used.
-        if let Some(sha1) = entry
-            .manifest
-            .sha1
-            .as_deref()
-            .filter(|s| !s.trim().is_empty())
-            && !hash_ok(&manifest_file, Digest::Sha1, sha1).await
-        {
+        if !hash_ok(&manifest_file, Digest::Sha1, sha1).await {
             let _ = fs::remove_file(&manifest_file);
             return Err(RuntimeError::ManifestHash {
                 component: component.to_string(),
@@ -633,6 +633,12 @@ impl RuntimeManager {
                         .sha1
                         .clone()
                         .ok_or_else(|| RuntimeError::Json(format!("{rel}: missing sha1")))?;
+                    // Every runtime file comes from an https address, or nothing is installed.
+                    if !is_https(&raw.url) {
+                        return Err(RuntimeError::FileNotHttps {
+                            component: component.to_string(),
+                        });
+                    }
                     // An earlier install's link at a path that is now a file: hashing it
                     // would read the link's target, and the bytes must land here, not there.
                     if fs::symlink_metadata(&resolved).is_ok_and(|m| m.file_type().is_symlink()) {
@@ -1409,6 +1415,11 @@ fn remove_dir_if_exists(p: &Path) -> io::Result<()> {
     } else {
         Ok(())
     }
+}
+
+/// Whether `s` is a SHA-1 in hex: exactly 40 hex digits, either case.
+pub(crate) fn is_sha1_hex(s: &str) -> bool {
+    s.len() == 40 && s.bytes().all(|b| b.is_ascii_hexdigit())
 }
 
 /// Whether `url` is an https address (scheme compared without case).

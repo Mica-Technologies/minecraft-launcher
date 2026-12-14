@@ -91,6 +91,12 @@ pub enum RuntimeError {
     /// A component file list did not match the SHA-1 the runtime index names for it.
     #[error("{}", localized(self))]
     ManifestHash { component: String },
+    /// A runtime index gave no 40-hex SHA-1 for a component file list.
+    #[error("{}", localized(self))]
+    ManifestNoHash { component: String },
+    /// A component file list named a file that is not on an https address.
+    #[error("{}", localized(self))]
+    FileNotHttps { component: String },
 }
 
 impl RuntimeError {
@@ -130,6 +136,8 @@ impl RuntimeError {
             RuntimeError::BadComponent { .. } => "runtime.error.badComponent",
             RuntimeError::ManifestNotHttps { .. } => "runtime.error.manifestNotHttps",
             RuntimeError::ManifestHash { .. } => "runtime.error.manifestHash",
+            RuntimeError::ManifestNoHash { .. } => "runtime.error.manifestNoHash",
+            RuntimeError::FileNotHttps { .. } => "runtime.error.fileNotHttps",
         }
     }
 
@@ -143,7 +151,9 @@ impl RuntimeError {
             | RuntimeError::UnsupportedComponent { component }
             | RuntimeError::BadComponent { component }
             | RuntimeError::ManifestNotHttps { component }
-            | RuntimeError::ManifestHash { component } => {
+            | RuntimeError::ManifestHash { component }
+            | RuntimeError::ManifestNoHash { component }
+            | RuntimeError::FileNotHttps { component } => {
                 vec![component.clone()]
             }
             RuntimeError::InstallFailed { component, cause } => {

@@ -181,6 +181,51 @@ async fn a_file_list_off_https_or_off_its_checksum_is_not_used() {
 }
 
 #[tokio::test]
+async fn a_file_list_without_a_checksum_is_not_downloaded() {
+    for sha1 in ["", "x", "abc", &"g".repeat(40), &"a".repeat(41)] {
+        let e = env(presets::linux_x64());
+        serve_mojang(&e.fake, "17.0.8");
+        e.fake.unserve(RUNTIME_INDEX_URL);
+        e.fake.serve(
+            RUNTIME_INDEX_URL,
+            index_json_with("17.0.8", MANIFEST_URL, sha1),
+        );
+        let r = e
+            .mgr
+            .verify("java-runtime-gamma", None, &CancelToken::new())
+            .await;
+        let msg = format!("{r:?}");
+        assert!(msg.contains("ManifestNoHash"), "{sha1:?}: {msg}");
+        assert_eq!(e.fake.count(MANIFEST_URL), 0, "{sha1:?}");
+    }
+    assert!(crate::manager::is_sha1_hex(
+        &"aB3".repeat(13).chars().chain(['f']).collect::<String>()
+    ));
+}
+
+#[tokio::test]
+async fn a_runtime_file_off_https_stops_the_install() {
+    let e = env(presets::linux_x64());
+    serve_mojang(&e.fake, "17.0.8");
+    let list = manifest_json().replace("https://f.test/modules", "http://f.test/modules");
+    e.fake.unserve(RUNTIME_INDEX_URL);
+    e.fake.serve(
+        RUNTIME_INDEX_URL,
+        index_json_with("17.0.8", MANIFEST_URL, &sha1_hex(list.as_bytes())),
+    );
+    e.fake.unserve(MANIFEST_URL);
+    e.fake.serve(MANIFEST_URL, list);
+    let r = e
+        .mgr
+        .verify("java-runtime-gamma", None, &CancelToken::new())
+        .await;
+    let msg = format!("{r:?}");
+    assert!(msg.contains("FileNotHttps"), "{msg}");
+    assert_eq!(e.fake.count("https://f.test/java"), 0, "nothing installed");
+    assert_eq!(e.fake.count("http://f.test/modules"), 0);
+}
+
+#[tokio::test]
 async fn the_network_fetcher_refuses_plain_http() {
     use crate::fetch::{Fetcher, NetFetcher};
     let dir = tempfile::tempdir().unwrap();
