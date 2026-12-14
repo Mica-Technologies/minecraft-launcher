@@ -384,12 +384,12 @@ impl AccountManager {
     pub fn remove(&self, uuid: &str) -> bool {
         {
             let mut st = self.inner.lock_loaded();
-            let Some(session) = st.sessions.shift_remove(uuid) else {
+            if st.sessions.shift_remove(uuid).is_none() {
                 return false;
-            };
-            if session.remembered {
-                self.inner.store.remove(uuid);
             }
+            // Also when the account was held in memory only: a partly written folder from a
+            // failed save must not bring it back on the next start.
+            self.inner.store.remove(uuid);
             if st.default_uuid.as_deref() == Some(uuid) {
                 st.default_uuid = st.by_recent_use().first().map(|s| s.uuid.clone());
                 self.inner.persist_default(&st);
@@ -756,6 +756,9 @@ impl Inner {
                 mmcl_log::error_async(&tf!("log.accountStore.persistFailed", e.to_string()));
                 session.remembered = false;
                 session.memory_auth_file = Some(auth_file_gz);
+                // Drop what was written before the failure, so a partial account does not come
+                // back on the next start (best effort).
+                self.store.remove(&uuid);
             }
         } else {
             session.memory_auth_file = Some(auth_file_gz);
@@ -1009,6 +1012,46 @@ mod tests {
 
     fn token(u: &User) -> &str {
         u.access_token.as_deref().unwrap()
+    }
+
+    /// Encrypts once, then fails: the second file of a save cannot be written.
+    struct SecondEncryptFails(std::sync::atomic::AtomicUsize);
+
+    impl Cipher for SecondEncryptFails {
+        fn encrypt(&self, plaintext: &[u8]) -> Result<Vec<u8>, mmcl_secure::CipherError> {
+            if self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst) >= 1 {
+                return Err(mmcl_secure::CipherError::Crypto);
+            }
+            FakeCipher.encrypt(plaintext)
+        }
+
+        fn decrypt(&self, envelope: &[u8]) -> Result<Option<Vec<u8>>, mmcl_secure::CipherError> {
+            FakeCipher.decrypt(envelope)
+        }
+    }
+
+    #[test]
+    fn a_save_that_fails_part_way_leaves_nothing_behind() {
+        let fx = Fixture::new();
+        let failing = AccountStore::new(
+            fx.dir.path().join(PROFILES_DIR),
+            Arc::new(SecondEncryptFails(Default::default())),
+        );
+        let m = AccountManager::new(
+            failing,
+            fx.legacy(),
+            Arc::new(FakeCipher),
+            fx.defaults.clone(),
+            fx.renewer.clone(),
+            fx.clock.as_fn(),
+            Arc::new(crate::spawn::InlineSpawner),
+            INTERVAL,
+        );
+        assert!(m.add_signed_in(user('a', "token-a"), auth_file("a"), true, true));
+        assert_eq!(m.accounts().len(), 1, "usable for this run");
+        assert!(!fx.dir.path().join(PROFILES_DIR).join(uuid('a')).exists());
+        assert!(fx.inline().accounts().is_empty(), "gone after a restart");
+        assert!(m.remove(&uuid('a')));
     }
 
     #[test]
