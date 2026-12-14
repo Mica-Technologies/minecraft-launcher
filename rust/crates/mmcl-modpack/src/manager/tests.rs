@@ -303,3 +303,23 @@ async fn a_refreshed_manifest_never_moves_a_pack_into_another_packs_folder() {
     let names: Vec<String> = m2.installed_snapshot().iter().map(|p| p.name()).collect();
     assert_eq!(names, ["Alto", "Beta"]);
 }
+
+#[tokio::test]
+async fn an_install_expecting_a_manifest_hash_refuses_a_different_manifest() {
+    let d = tempfile::tempdir().unwrap();
+    let (m, http) = mgr(d.path());
+    let manifest = body("A", "1");
+    let sha = mmcl_util::hash::sha256_hex(manifest.as_bytes());
+    http.body("https://h/b.mmcjson", body("A", "2"));
+    http.body("https://h/a.mmcjson", manifest);
+    assert!(
+        m.install_by_url_expecting("https://h/b.mmcjson", Some(&sha))
+            .await
+            .is_err()
+    );
+    assert!(m.config().installed_mod_packs().is_empty());
+    m.install_by_url_expecting("https://h/a.mmcjson", Some(&sha.to_uppercase()))
+        .await
+        .unwrap();
+    assert_eq!(m.config().installed_mod_packs(), ["https://h/a.mmcjson"]);
+}

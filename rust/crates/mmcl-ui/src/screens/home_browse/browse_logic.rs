@@ -499,15 +499,39 @@ pub fn import_confirm_totals(t: &mmcl_engine::ImportTotals) -> String {
     text
 }
 
-/// One row of the import confirmation's mod list: `[size]  name` (the size left out when
-/// unknown). A mod placed in a sub-folder of `mods` shows its path below `mods`, and a file
-/// copied out of the imported archive or folder (not downloaded) says so.
+/// The files the import confirmation lists by name: every mod, and every jar copied out of the
+/// imported archive or folder wherever it lands.
+pub fn import_confirm_listed(
+    p: &mmcl_engine::ImportPreview,
+) -> impl Iterator<Item = &mmcl_engine::ImportFileView> {
+    p.files.iter().filter(|f| {
+        f.category == mmcl_engine::ImportFileCategory::Mod
+            || (f.from_archive && f.path.to_ascii_lowercase().ends_with(".jar"))
+    })
+}
+
+/// The confirmation's line about the files copied out of the imported archive or folder (how
+/// many, and their size); `None` when there are none.
+pub fn import_confirm_archive_summary(p: &mmcl_engine::ImportPreview) -> Option<String> {
+    let (count, bytes) = p
+        .files
+        .iter()
+        .filter(|f| f.from_archive)
+        .fold((0i64, 0u64), |(n, b), f| (n + 1, b.saturating_add(f.size)));
+    (count > 0).then(|| {
+        tf!(
+            "importConfirm.archiveFiles",
+            count,
+            mmcl_util::units::bytes(i64::try_from(bytes).unwrap_or(i64::MAX))
+        )
+    })
+}
+
+/// One row of the import confirmation's list: `[size]  name` (the size left out when
+/// unknown). A mod shows its path below `mods`, any other file its path in the pack folder,
+/// and a file copied out of the imported archive or folder (not downloaded) says so.
 pub fn import_confirm_row(f: &mmcl_engine::ImportFileView) -> String {
-    let name = f
-        .path
-        .strip_prefix("mods/")
-        .filter(|rest| *rest != f.file_name)
-        .unwrap_or(&f.file_name);
+    let name = f.path.strip_prefix("mods/").unwrap_or(&f.path);
     let row = if f.size > 0 {
         let size = mmcl_util::units::bytes(i64::try_from(f.size).unwrap_or(i64::MAX));
         format!("[{size}]  {name}")
@@ -559,8 +583,11 @@ pub fn import_confirm_text(p: &mmcl_engine::ImportPreview) -> (String, String) {
     if let Some(hosts) = import_confirm_hosts(&p.hosts) {
         lines.push(hosts);
     }
+    if let Some(archive) = import_confirm_archive_summary(p) {
+        lines.push(archive);
+    }
     lines.push(String::new());
-    let mods: Vec<String> = p.mods().map(import_confirm_row).collect();
+    let mods: Vec<String> = import_confirm_listed(p).map(import_confirm_row).collect();
     if mods.is_empty() {
         lines.push(t!("importConfirm.empty").into_owned());
     } else {
@@ -723,6 +750,36 @@ mod tests {
             tf!("importConfirm.row.fromArchive", "extra/b.jar")
         );
         assert_eq!(import_confirm_hosts(&[]), None);
+        let mut lib = file("coremods/x.jar", 3);
+        lib.from_archive = true;
+        let mut cfg = file("config/c.toml", 1);
+        cfg.from_archive = true;
+        let p = prepared(vec![
+            file("mods/a.jar", 0),
+            lib.clone(),
+            cfg,
+            file("config/d.toml", 1),
+        ]);
+        let listed: Vec<&str> = import_confirm_listed(&p).map(|f| f.path.as_str()).collect();
+        assert_eq!(
+            listed,
+            ["mods/a.jar", "coremods/x.jar"],
+            "every mod and every unpacked jar"
+        );
+        assert_eq!(
+            import_confirm_row(&lib),
+            tf!("importConfirm.row.fromArchive", "[3 B]  coremods/x.jar")
+        );
+        assert_eq!(
+            import_confirm_archive_summary(&p),
+            Some(tf!(
+                "importConfirm.archiveFiles",
+                2i64,
+                mmcl_util::units::bytes(4)
+            ))
+        );
+        let (_, body) = import_confirm_text(&p);
+        assert!(body.contains("coremods/x.jar"), "{body}");
     }
 
     #[test]

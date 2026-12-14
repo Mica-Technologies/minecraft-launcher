@@ -95,10 +95,20 @@ pub fn host_of(url: &str) -> String {
 }
 
 /// The files a pack manifest downloads (mods, configs, resource and shader packs, and the
-/// initial files a pack may write) and their hosts.
+/// initial files a pack may write) and their hosts, with the host of the loader installer.
 pub fn of_manifest(pm: &PackManifest) -> Contents {
     let mut files = Vec::new();
     let mut hosts = BTreeSet::new();
+    for loader in [
+        pm.pack_forge_url.as_deref(),
+        pm.pack_mod_loader_url.as_deref(),
+    ]
+    .into_iter()
+    .flatten()
+    .filter(|u| !u.trim().is_empty())
+    {
+        hosts.insert(host_of(loader));
+    }
     let mut add = |list: &[ManifestFile], folder: &str| {
         for f in list {
             let Some(local) = f.local.as_deref().or(f.name.as_deref()) else {
@@ -206,6 +216,7 @@ mod tests {
         let pm = PackManifest::parse(
             r#"{"packName":"P","packMods":[{"name":"A","remote":"https://b.example/a.jar","local":"a.jar"},
                {"name":"L","local":"local.jar"}],
+               "packForgeURL":"https://Maven.Example/forge.jar",
                "packConfigs":[{"name":"c","remote":"https://a.example/c.cfg","local":"sub/c.cfg"}],
                "packInitialFiles":[{"name":"o","remote":"https://a.example/o","local":"options.txt"},
                {"name":"x","remote":"https://evil.example/x","local":"bin/minecraft.jar"}]}"#,
@@ -226,6 +237,6 @@ mod tests {
                 ("options.txt", false)
             ]
         );
-        assert_eq!(c.hosts, ["a.example", "b.example"]);
+        assert_eq!(c.hosts, ["a.example", "b.example", "maven.example"]);
     }
 }

@@ -793,6 +793,7 @@ fn an_import_waits_for_its_confirmation() {
 
     // A manifest file lists its downloads and their hosts before anything is installed.
     let mm = dir.path().join("p.mmcjson");
+    let mm_path = mm.clone();
     std::fs::write(
         &mm,
         r#"{"packName":"Listed","packMods":[{"name":"A","remote":"https://Files.Example/a.jar","local":"a.jar"}]}"#,
@@ -808,7 +809,12 @@ fn an_import_waits_for_its_confirmation() {
     assert_eq!(preview.files.len(), 1);
     assert_eq!(preview.files[0].path, "mods/a.jar");
     assert_eq!(preview.hosts, ["files.example"]);
-    assert!(h.engine.discard_import(preview.token));
+    // A file changed after the preview is refused on confirm; nothing is installed.
+    std::fs::write(&mm_path, r#"{"packName":"Swapped","packMods":[]}"#).unwrap();
+    let token = preview.token;
+    let refused = h.run(move |e| Box::pin(async move { e.commit_import(token).await }));
+    assert!(refused.is_err());
+    assert_eq!(h.engine.installed_modpacks().len(), 1);
     assert!(
         h.run(move |e| Box::pin(async move {
             e.prepare_import(ImportRequest::Url(

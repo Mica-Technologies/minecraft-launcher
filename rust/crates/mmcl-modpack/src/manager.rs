@@ -716,10 +716,30 @@ impl ModPackManager {
     /// A pack whose folder belongs to an installed pack from another manifest is refused
     /// before anything is written to that folder.
     pub async fn install_by_url(self: &Arc<Self>, url: &str) -> Result<Arc<GameModPack>> {
+        self.install_by_url_expecting(url, None).await
+    }
+
+    /// [`ModPackManager::install_by_url`], refused before anything is written when
+    /// `expected_sha256` is given and the manifest fetched now is not the one with that hash
+    /// (the one a confirmation showed).
+    pub async fn install_by_url_expecting(
+        self: &Arc<Self>,
+        url: &str,
+        expected_sha256: Option<&str>,
+    ) -> Result<Arc<GameModPack>> {
         let pack = self.fetcher.get(url, false).await;
         if let Some(err) = pack.failed_error() {
             mmcl_log::error_silent(&tf!("log.gameModPackManager.unableToInstallModPack", url));
             return Err(ModpackError::Manifest(err.to_string()));
+        }
+        if let Some(want) = expected_sha256
+            && !pack
+                .manifest_sha256()
+                .is_some_and(|got| got.eq_ignore_ascii_case(want))
+        {
+            return Err(ModpackError::Manifest(
+                t!("modpack.error.manifestChangedSinceConfirm").into_owned(),
+            ));
         }
         self.ensure_folder_free(&pack)?;
         if let Err(e) = self.fetcher.prepare_installed(url, &pack).await {

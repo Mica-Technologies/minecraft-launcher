@@ -50,6 +50,8 @@ pub struct Shown {
     pub totals: Option<String>,
     /// `Downloads from: hosts`; `None` when nothing is downloaded or the list is not known.
     pub hosts: Option<String>,
+    /// How many files come out of the imported archive or folder; `None` when none.
+    pub archive: Option<String>,
     /// One row per mod; `None` when the file list is not known yet.
     pub rows: Option<Vec<String>>,
 }
@@ -72,7 +74,14 @@ impl Shown {
                     mmcl_ui::screens::home_browse::browse_logic::import_confirm_hosts(&p.hosts)
                 })
                 .flatten(),
-            rows: details.then(|| mod_rows(p.mods())),
+            archive: details
+                .then(|| {
+                    mmcl_ui::screens::home_browse::browse_logic::import_confirm_archive_summary(p)
+                })
+                .flatten(),
+            rows: details.then(|| {
+                mod_rows(mmcl_ui::screens::home_browse::browse_logic::import_confirm_listed(p))
+            }),
         }
     }
 
@@ -83,6 +92,7 @@ impl Shown {
             subtitle: subtitle_text(c.version.as_deref(), None, None, None),
             totals: None,
             hosts: None,
+            archive: None,
             rows: None,
         }
     }
@@ -161,7 +171,7 @@ pub fn totals_text(c: &ImportTotals) -> String {
     text
 }
 
-/// One row per mod the import installs (see
+/// One row per listed file (see
 /// [`mmcl_ui::screens::home_browse::browse_logic::import_confirm_row`]).
 pub fn mod_rows<'a>(mods: impl Iterator<Item = &'a ImportFileView>) -> Vec<String> {
     mods.map(mmcl_ui::screens::home_browse::browse_logic::import_confirm_row)
@@ -250,6 +260,7 @@ impl Render for ImportConfirmView {
                         )
                     })
                     .when_some(shown.hosts.clone(), |el, hosts| el.child(hint(hosts, cx)))
+                    .when_some(shown.archive.clone(), |el, a| el.child(hint(a, cx)))
                     .child(
                         div()
                             .id("import-mod-list")
@@ -418,12 +429,17 @@ mod tests {
                 f("config/x.toml", 10, false),
                 f("mods/b.jar", 1536, false),
                 f("mods/bundled.jar", 0, true),
+                f("coremods/lib.jar", 4, true),
             ],
             true,
         );
         let shown = Shown::of_preview(&p);
         let rows = shown.rows.expect("a prepared .mrpack has its file list");
-        assert_eq!(rows.len(), 3, "only mods/ entries are listed");
+        assert_eq!(
+            rows.len(),
+            4,
+            "mods and every jar unpacked from the archive"
+        );
         assert_eq!(rows[0], "a.jar");
         assert!(
             rows[1].starts_with('[') && rows[1].ends_with("]  b.jar"),
@@ -431,6 +447,11 @@ mod tests {
             rows[1]
         );
         assert_eq!(rows[2], tf!("importConfirm.row.fromArchive", "bundled.jar"));
+        assert_eq!(
+            rows[3],
+            tf!("importConfirm.row.fromArchive", "[4 B]  coremods/lib.jar")
+        );
+        assert!(shown.archive.is_some());
         assert_eq!(
             shown.hosts.as_deref(),
             Some(tf!("importConfirm.hosts", "cdn.modrinth.com, github.com").as_str())

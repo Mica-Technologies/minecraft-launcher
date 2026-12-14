@@ -25,8 +25,10 @@ pub(crate) const MAX_PREPARED_IMPORTS: usize = 8;
 pub(crate) enum PendingImport {
     /// A read `.mrpack` (Modrinth project or local file).
     Mrpack(Box<PreparedMrpack>),
-    /// A source that is only read on confirm (Mica URL, zip, manifest file, instance folder).
-    Deferred(ImportRequest),
+    /// A source installed only on confirm (Mica URL, zip, manifest file, instance folder), with
+    /// the SHA-256 of the manifest or file the confirmation was built from: the install is
+    /// refused if what it reads then is different.
+    Deferred(ImportRequest, Option<String>),
 }
 
 /// The rows of what an import installs, in the order the importer lists them.
@@ -88,6 +90,8 @@ pub(crate) struct DeferredDetails {
     pub pack_name: Option<String>,
     pub pack_version: Option<String>,
     pub minecraft_version: Option<String>,
+    /// The SHA-256 of what was read (the manifest, or the archive or manifest file).
+    pub fingerprint: Option<String>,
 }
 
 impl DeferredDetails {
@@ -99,6 +103,7 @@ impl DeferredDetails {
             pack_name: some(&pm.pack_name),
             pack_version: some(&pm.pack_version),
             minecraft_version: some(&pm.pack_minecraft_version),
+            fingerprint: None,
         }
     }
 }
@@ -272,8 +277,9 @@ impl Engine {
             _ => {}
         }
         let details = self.read_deferred(&request).await;
+        let fingerprint = details.as_ref().and_then(|d| d.fingerprint.clone());
         let preview = deferred_preview(self.next_import_token(), &request, details);
-        let token = self.store_prepared(PendingImport::Deferred(request));
+        let token = self.store_prepared(PendingImport::Deferred(request, fingerprint));
         Ok(ImportPreview { token, ..preview })
     }
 
@@ -286,7 +292,10 @@ impl Engine {
         match request {
             ImportRequest::Url(u) => {
                 let pack = self.inner.packs.fetcher().get(u.trim(), false).await;
-                (!pack.is_failed_load()).then(|| DeferredDetails::of_manifest(pack.manifest()))
+                (!pack.is_failed_load()).then(|| DeferredDetails {
+                    fingerprint: pack.manifest_sha256().map(str::to_string),
+                    ..DeferredDetails::of_manifest(pack.manifest())
+                })
             }
             ImportRequest::MrpackFile(_) => None,
             other => tokio::task::spawn_blocking(move || match other {
@@ -295,11 +304,15 @@ impl Engine {
                         .ok()
                         .map(|contents| DeferredDetails {
                             contents,
+                            fingerprint: mmcl_util::hash::file_sha256(&p),
                             ..Default::default()
                         })
                 }
                 ImportRequest::ManifestFile(p) => {
-                    import::mmcjson::read_mmcjson(&p).map(|pm| DeferredDetails::of_manifest(&pm))
+                    import::mmcjson::read_mmcjson(&p).map(|pm| DeferredDetails {
+                        fingerprint: mmcl_util::hash::file_sha256(&p),
+                        ..DeferredDetails::of_manifest(&pm)
+                    })
                 }
                 ImportRequest::PrismInstance(p) => Some(DeferredDetails {
                     contents: import::prism::instance_contents(&p),
@@ -310,6 +323,46 @@ impl Engine {
             .await
             .ok()
             .flatten(),
+        }
+    }
+
+    /// Installs a source read only on confirm, refusing it when the manifest or file is no
+    /// longer the one the confirmation was built from.
+    async fn commit_deferred(
+        &self,
+        request: ImportRequest,
+        fingerprint: Option<String>,
+    ) -> EngineResult<ImportOutcome> {
+        let Some(want) = fingerprint else {
+            return self.import(request).await;
+        };
+        match &request {
+            ImportRequest::Url(u) => {
+                let pack = self
+                    .inner
+                    .packs
+                    .install_by_url_expecting(u.trim(), Some(&want))
+                    .await?;
+                self.emit(EngineEvent::PacksChanged);
+                Ok(ImportOutcome {
+                    pack: PackId::of(&pack),
+                    mod_count: None,
+                })
+            }
+            ImportRequest::ZipFile(p) | ImportRequest::ManifestFile(p) => {
+                let path = p.clone();
+                let now = tokio::task::spawn_blocking(move || mmcl_util::hash::file_sha256(&path))
+                    .await
+                    .ok()
+                    .flatten();
+                if !now.is_some_and(|h| h.eq_ignore_ascii_case(&want)) {
+                    return Err(EngineError::Other(
+                        mmcl_i18n::t!("modpack.error.fileChangedSinceConfirm").into_owned(),
+                    ));
+                }
+                self.import(request).await
+            }
+            _ => self.import(request).await,
         }
     }
 
@@ -326,7 +379,9 @@ impl Engine {
             .remove(&token.0)
             .ok_or(EngineError::ImportNotPrepared(token.0))?;
         match pending {
-            PendingImport::Deferred(request) => self.import(request).await,
+            PendingImport::Deferred(request, fingerprint) => {
+                self.commit_deferred(request, fingerprint).await
+            }
             PendingImport::Mrpack(prepared) => {
                 mmcl_log::std(&mmcl_i18n::tf!(
                     "log.gameLibrary.modrinthConfirmedModList",
@@ -361,7 +416,7 @@ impl Engine {
                 (*p).discard();
                 true
             }
-            Some(PendingImport::Deferred(_)) => true,
+            Some(PendingImport::Deferred(..)) => true,
             None => false,
         }
     }
