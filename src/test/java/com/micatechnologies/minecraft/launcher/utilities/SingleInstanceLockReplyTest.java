@@ -102,4 +102,49 @@ class SingleInstanceLockReplyTest
         assertEquals( -1L, SingleInstanceLock.parseHungPid( "OK WINDOW" ) );
         assertEquals( -1L, SingleInstanceLock.parseHungPid( null ) );
     }
+
+    @org.junit.jupiter.api.Test
+    void onlyAnotherCopyOfThisLauncherMayBeOfferedForEnding()
+    {
+        org.junit.jupiter.api.Assertions.assertFalse( SingleInstanceLock.isOwnLauncherProcess( ProcessHandle.current().pid() ) );
+        org.junit.jupiter.api.Assertions.assertFalse( SingleInstanceLock.isOwnLauncherProcess( -1 ) );
+        org.junit.jupiter.api.Assertions.assertFalse( SingleInstanceLock.isOwnLauncherProcess( Long.MAX_VALUE ) );
+        ProcessHandle.Info self = ProcessHandle.current().info();
+        org.junit.jupiter.api.Assertions.assertTrue( SingleInstanceLock.sameProgramAndUser( self, self ) );
+        ProcessHandle.Info unknown = new ProcessHandle.Info()
+        {
+            public java.util.Optional< String > command() { return java.util.Optional.empty(); }
+            public java.util.Optional< String > commandLine() { return java.util.Optional.empty(); }
+            public java.util.Optional< String[] > arguments() { return java.util.Optional.empty(); }
+            public java.util.Optional< java.time.Instant > startInstant() { return java.util.Optional.empty(); }
+            public java.util.Optional< java.time.Duration > totalCpuDuration() { return java.util.Optional.empty(); }
+            public java.util.Optional< String > user() { return java.util.Optional.empty(); }
+        };
+        org.junit.jupiter.api.Assertions.assertFalse( SingleInstanceLock.sameProgramAndUser( unknown, self ) );
+    }
+
+    @org.junit.jupiter.api.Test
+    void anOverlongOrEndlessLineIsRefused()
+    {
+        long later = System.nanoTime() + 60_000_000_000L;
+        java.io.Reader endless = new java.io.Reader()
+        {
+            public int read( char[] b, int off, int len ) { java.util.Arrays.fill( b, off, off + len, 'a' ); return len; }
+            public void close() { }
+        };
+        org.junit.jupiter.api.Assertions.assertThrows( java.io.IOException.class,
+                () -> SingleInstanceLock.readCappedLine( endless, SingleInstanceLock.MAX_LINE_CHARS, later ) );
+        org.junit.jupiter.api.Assertions.assertThrows( java.io.IOException.class,
+                () -> SingleInstanceLock.readCappedLine( new java.io.StringReader( "slow line\n" ), 100, System.nanoTime() - 1 ) );
+    }
+
+    @org.junit.jupiter.api.Test
+    void ordinaryLinesAreRead() throws Exception
+    {
+        java.io.Reader r = new java.io.StringReader( "token\nmmcl://open\n" );
+        long later = System.nanoTime() + 60_000_000_000L;
+        assertEquals( "token", SingleInstanceLock.readCappedLine( r, 100, later ) );
+        assertEquals( "mmcl://open", SingleInstanceLock.readCappedLine( r, 100, later ) );
+        org.junit.jupiter.api.Assertions.assertNull( SingleInstanceLock.readCappedLine( r, 100, later ) );
+    }
 }
