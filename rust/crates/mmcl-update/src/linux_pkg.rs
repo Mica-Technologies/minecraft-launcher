@@ -130,7 +130,10 @@ mod tests {
         let none = |_: &Path| false;
         let f = Path::new("/home/u/.M/updates/x.deb");
         let sum = "ab".repeat(32);
-        let path = std::path::absolute(f).unwrap().to_string_lossy().into_owned();
+        let path = std::path::absolute(f)
+            .unwrap()
+            .to_string_lossy()
+            .into_owned();
         let deb = command(UpdateKind::LinuxDeb, f, &sum, &all).unwrap();
         assert_eq!(
             deb[..8],
