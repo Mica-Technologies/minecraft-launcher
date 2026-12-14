@@ -37,6 +37,36 @@ thread_local! {
     /// Set while a handler runs under `catch_unwind`: its panic is logged, not fatal, so the
     /// panic hook must leave the terminal alone.
     static GUARDED: Cell<bool> = const { Cell::new(false) };
+    /// Keeps one handler that keeps failing from filling the log at the loop's 20 Hz.
+    static FAILURES: std::cell::RefCell<RepeatLimiter> =
+        const { std::cell::RefCell::new(RepeatLimiter::new()) };
+}
+
+/// How often the same failure is logged again while it keeps repeating.
+const REPEAT_LOG_EVERY: Duration = Duration::from_secs(5);
+
+/// Logs the first of a run of the same failure, then at most once every
+/// [`REPEAT_LOG_EVERY`]; a different failure is always logged.
+pub(crate) struct RepeatLimiter {
+    last: Option<(String, Instant)>,
+}
+
+impl RepeatLimiter {
+    pub(crate) const fn new() -> Self {
+        Self { last: None }
+    }
+
+    /// Whether `signature` should be logged at `now`; records it when so.
+    pub(crate) fn should_log(&mut self, signature: &str, now: Instant) -> bool {
+        let log = match &self.last {
+            Some((last, at)) => last != signature || now.duration_since(*at) > REPEAT_LOG_EVERY,
+            None => true,
+        };
+        if log {
+            self.last = Some((signature.to_string(), now));
+        }
+        log
+    }
 }
 
 /// Leaves raw mode and the alternate screen (best-effort; safe to call twice).
@@ -82,10 +112,10 @@ fn install_panic_hook() {
     let previous = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
         if GUARDED.with(Cell::get) {
-            tracing::error!(
-                "{}",
-                mmcl_i18n::tf!("log.tui.handlerPanicked", info.to_string())
-            );
+            let message = info.to_string();
+            if FAILURES.with(|f| f.borrow_mut().should_log(&message, Instant::now())) {
+                tracing::error!("{}", mmcl_i18n::tf!("log.tui.handlerPanicked", message));
+            }
             return;
         }
         restore();
@@ -140,7 +170,10 @@ fn event_loop(
             dirty = true;
         }
         if dirty {
-            terminal.draw(|f| app.render(f))?;
+            terminal.draw(|f| {
+                app.render(f);
+                crate::format::clean_buffer(f.buffer_mut());
+            })?;
             dirty = false;
         }
         if app.should_quit() {
@@ -168,5 +201,23 @@ fn event_loop(
             guarded(|| app.tick());
             dirty = true;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_repeating_failure_is_logged_once_then_every_few_seconds() {
+        let mut l = RepeatLimiter::new();
+        let t0 = Instant::now();
+        assert!(l.should_log("boom", t0));
+        for ms in (50..5_000).step_by(50) {
+            assert!(!l.should_log("boom", t0 + Duration::from_millis(ms)));
+        }
+        assert!(l.should_log("other", t0 + Duration::from_millis(5_000)));
+        assert!(l.should_log("boom", t0 + Duration::from_millis(5_050)));
+        assert!(l.should_log("boom", t0 + Duration::from_millis(10_100)));
     }
 }

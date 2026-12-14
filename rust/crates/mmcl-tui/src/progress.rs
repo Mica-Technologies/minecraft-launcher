@@ -86,8 +86,8 @@ impl ProgressLines {
             percent.clamp(0.0, 100.0)
         };
         ProgressLines {
-            section: section.unwrap_or("").to_string(),
-            detail: d,
+            section: crate::format::clean(section.unwrap_or("")),
+            detail: crate::format::clean(&d),
             percent: format!("{}%", p as i64),
         }
     }

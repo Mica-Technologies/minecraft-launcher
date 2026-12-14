@@ -97,7 +97,7 @@ pub fn header_text(cols: Option<u16>, l: &Localizer) -> String {
 /// The status bar: running count, total playtime and the signed-in account.
 pub fn status_line(running: usize, total_ms: i64, user: Option<&str>, l: &Localizer) -> String {
     let user = match user.map(str::trim).filter(|u| !u.is_empty()) {
-        Some(u) => u.to_string(),
+        Some(u) => clean(u),
         None => l.get("tui.status.signedOut").into_owned(),
     };
     let count = running.to_string();
@@ -125,24 +125,65 @@ pub fn last_played(last_played_ms: i64, now_ms: i64, l: &Localizer) -> String {
     }
 }
 
-/// The name a pack row shows: the friendly name, else the pack name.
-pub fn pack_display_name(p: &PackSummary) -> &str {
-    if p.friendly_name.trim().is_empty() {
-        &p.name
-    } else {
-        &p.friendly_name
+/// Longest single piece of outside text shown in the terminal UI.
+pub const MAX_SHOWN_CHARS: usize = 200;
+
+/// Whether `c` is a control character the terminal UI never draws (C0, DEL, C1).
+pub fn is_control(c: char) -> bool {
+    c < ' ' || ('\u{7f}'..='\u{9f}').contains(&c)
+}
+
+/// Makes text from a pack, a server or an account safe to draw: a tab becomes a space, other
+/// control characters (including the escape that starts terminal sequences) become U+FFFD, and
+/// the text is cut to [`MAX_SHOWN_CHARS`] characters with an ellipsis.
+pub fn clean(text: &str) -> String {
+    let mut out: String = text
+        .chars()
+        .take(MAX_SHOWN_CHARS)
+        .map(|c| match c {
+            '\t' => ' ',
+            c if is_control(c) => '\u{FFFD}',
+            c => c,
+        })
+        .collect();
+    if text.chars().nth(MAX_SHOWN_CHARS).is_some() {
+        out.push('\u{2026}');
+    }
+    out
+}
+
+/// Replaces any control character left in a drawn frame with U+FFFD, so no text that reaches
+/// the screen by any path can send a terminal sequence.
+pub fn clean_buffer(buf: &mut ratatui::buffer::Buffer) {
+    for cell in &mut buf.content {
+        if cell.symbol().chars().any(is_control) {
+            cell.set_symbol("\u{FFFD}");
+        }
     }
 }
 
-fn version_or_unknown(v: &str) -> &str {
-    if v.trim().is_empty() { "?" } else { v }
+/// The name a pack row shows: the friendly name, else the pack name, [`clean`]ed.
+pub fn pack_display_name(p: &PackSummary) -> String {
+    if p.friendly_name.trim().is_empty() {
+        clean(&p.name)
+    } else {
+        clean(&p.friendly_name)
+    }
+}
+
+fn version_or_unknown(v: &str) -> String {
+    if v.trim().is_empty() {
+        "?".to_string()
+    } else {
+        clean(v)
+    }
 }
 
 /// One Library row: `● Name…  v1.2  last: 2 days ago  2h 30m`.
 pub fn format_pack_row(p: &PackSummary, running: bool, now_ms: i64, l: &Localizer) -> String {
     let marker = if running { "\u{25CF} " } else { "  " };
-    let name = truncate(Some(pack_display_name(p)), 28);
-    let version = truncate(Some(version_or_unknown(&p.version)), 12);
+    let name = truncate(Some(&pack_display_name(p)), 28);
+    let version = truncate(Some(&version_or_unknown(&p.version)), 12);
     let last = truncate(Some(&last_played(p.last_played_ms, now_ms, l)), 12);
     format!(
         "{marker}{}  v{}  {} {}  {}",
@@ -158,8 +199,8 @@ pub fn format_pack_row(p: &PackSummary, running: bool, now_ms: i64, l: &Localize
 pub fn format_available_row(p: &PackSummary) -> String {
     format!(
         "{}  v{}",
-        pad(&truncate(Some(pack_display_name(p)), 34), 34),
-        truncate(Some(version_or_unknown(&p.version)), 14)
+        pad(&truncate(Some(&pack_display_name(p)), 34), 34),
+        truncate(Some(&version_or_unknown(&p.version)), 14)
     )
 }
 
@@ -369,6 +410,28 @@ pub(crate) mod tests {
         assert_eq!(pad("ab", 4), "ab  ");
         assert_eq!(pad("\u{65E5}\u{672C}", 6), "\u{65E5}\u{672C}  ");
         assert_eq!(pad("abcdef", 3), "abcdef");
+    }
+
+    #[test]
+    fn outside_text_is_drawn_clean_and_cut() {
+        assert_eq!(
+            clean("a\u{1b}[2Jb\tc\u{9b}\u{7f}"),
+            "a\u{FFFD}[2Jb c\u{FFFD}\u{FFFD}"
+        );
+        let long = "x".repeat(MAX_SHOWN_CHARS + 5);
+        let shown = clean(&long);
+        assert_eq!(shown.chars().count(), MAX_SHOWN_CHARS + 1);
+        assert!(shown.ends_with('\u{2026}'));
+        let p = pack("Evil\u{1b}]0;title\u{7}", "https://x/y");
+        assert!(!pack_display_name(&p).chars().any(is_control));
+        let mut buf = ratatui::buffer::Buffer::empty(ratatui::layout::Rect::new(0, 0, 4, 1));
+        buf.set_string(0, 0, "a\u{1b}b", ratatui::style::Style::default());
+        clean_buffer(&mut buf);
+        assert!(
+            buf.content
+                .iter()
+                .all(|c| !c.symbol().chars().any(is_control))
+        );
     }
 
     #[test]
