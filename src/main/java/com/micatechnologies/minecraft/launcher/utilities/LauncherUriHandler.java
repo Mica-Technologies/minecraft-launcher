@@ -551,6 +551,11 @@ public final class LauncherUriHandler
         if ( host == null || host.isBlank() ) {
             return InstallUrlVerdict.REJECT;
         }
+        // A user name or password before the host has no place in a pack link, and it lets the
+        // start of a long URL read like a different host than the one it names.
+        if ( parsed.getRawUserInfo() != null ) {
+            return InstallUrlVerdict.REJECT;
+        }
         if ( TRUSTED_INSTALL_HOSTS.contains( host.toLowerCase( Locale.ROOT ) ) ) {
             return InstallUrlVerdict.ACCEPT_TRUSTED;
         }

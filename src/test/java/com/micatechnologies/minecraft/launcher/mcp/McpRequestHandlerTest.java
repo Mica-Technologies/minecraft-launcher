@@ -411,6 +411,42 @@ class McpRequestHandlerTest
         assertFalse( toolRan, "a refused call must not run" );
     }
 
+    /** An argument the tool's schema does not declare is refused before anyone is asked. */
+    @Test
+    void anUndeclaredArgumentIsRefusedBeforeTheApprovalCheck()
+    {
+        initialized();
+        tools.register( new StubTool( "list_modpacks", null, false ) );
+
+        JsonObject params = toolCallParams( "list_modpacks" );
+        params.getAsJsonObject( "arguments" ).addProperty( "url", "https://example.com/p.json" );
+        boolean[] askedForApproval = { false };
+        JsonObject response = handler( ( t, c, a ) -> {
+            askedForApproval[ 0 ] = true;
+            return true;
+        } ).handle( request( 1, "tools/call", params ), session, NOW );
+
+        assertEquals( McpErrors.INVALID_PARAMS, errorCodeOf( response ) );
+        assertFalse( askedForApproval[ 0 ] );
+        assertFalse( toolRan );
+    }
+
+    /** Arguments that are not an object are refused rather than read as none. */
+    @Test
+    void nonObjectArgumentsAreRefused()
+    {
+        initialized();
+        tools.register( new StubTool( "list_modpacks", null, false ) );
+
+        JsonObject params = new JsonObject();
+        params.addProperty( "name", "list_modpacks" );
+        params.add( "arguments", new com.google.gson.JsonArray() );
+        JsonObject response = handler( allow() ).handle( request( 1, "tools/call", params ), session, NOW );
+
+        assertEquals( McpErrors.INVALID_PARAMS, errorCodeOf( response ) );
+        assertFalse( toolRan );
+    }
+
     /** A content gate that throws refuses, rather than falling through to the tool. */
     @Test
     void aContentGateThatThrowsRefusesTheCall()
