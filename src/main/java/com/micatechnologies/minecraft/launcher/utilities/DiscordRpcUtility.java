@@ -162,6 +162,15 @@ public class DiscordRpcUtility
 
                     }
                 } );
+                // Connect only when every Discord endpoint belongs to this account: another
+                // account on the computer could otherwise stand in for Discord.
+                java.util.Optional< String > foreign = DiscordEndpointCheck.firstForeignEndpoint();
+                if ( foreign.isPresent() ) {
+                    Logger.logWarningSilent( LocalizationManager.format( "log.discordRpc.endpointNotOwned",
+                                                                         foreign.get() ) );
+                    discordRpcClient = null;
+                    return;
+                }
                 discordRpcClient.connect();
             }
             catch ( Exception e ) {
