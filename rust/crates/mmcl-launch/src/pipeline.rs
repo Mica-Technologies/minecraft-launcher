@@ -26,7 +26,7 @@ use mmcl_i18n::{t, tf};
 use mmcl_manifest::optional::Choices;
 use mmcl_manifest::{ServerFavorite, Side};
 use mmcl_modpack::sync::{FileSync, SyncEnv};
-use mmcl_modpack::verify_state::{DEFAULT_TTL_MS, decide_mode, should_scan};
+use mmcl_modpack::verify_state::{DEFAULT_TTL_MS, decide_mode, should_scan_with_mods};
 use mmcl_modpack::{GameModPack, PrepareContext, ScanFrequency, VerifyMode, VerifyState};
 use mmcl_mojang::Os;
 use mmcl_net::CancelToken;
@@ -665,7 +665,24 @@ async fn security_scan(
 ) -> Result<()> {
     let freq = env.config.scan_frequency_for(pack.manifest_url());
     let sha = verify_fingerprint(env, pack);
-    if !should_scan(freq, state.as_ref(), sha.as_deref(), now_ms()) {
+    // What is in mods/ now, after the content sync: a jar added without a manifest change (by
+    // hand, or by a mod at run time) makes the scan run even when the frequency would skip.
+    let mods_digest = match pack.checked_pack_root() {
+        Ok(root) => tokio::task::spawn_blocking(move || {
+            mmcl_modpack::verify_state::mods_listing_digest(&root)
+        })
+        .await
+        .ok()
+        .flatten(),
+        Err(_) => None,
+    };
+    if !should_scan_with_mods(
+        freq,
+        state.as_ref(),
+        sha.as_deref(),
+        mods_digest.as_deref(),
+        now_ms(),
+    ) {
         mmcl_log::debug(&tf!(
             "log.gameModPackLauncher.skippingScan",
             pack.name(),
@@ -691,7 +708,8 @@ async fn security_scan(
             // An incomplete scan (files it could not read, already logged and shown) lets the
             // launch go on but is not recorded, so the next launch scans again.
             if report.is_complete() {
-                let fresh = VerifyState::successful_scan(state, sha.as_deref());
+                let fresh =
+                    VerifyState::successful_scan(state, sha.as_deref(), mods_digest.as_deref());
                 pack.save_verify_state(&fresh);
             }
             step.sink

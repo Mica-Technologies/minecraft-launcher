@@ -231,6 +231,16 @@ async fn fabric_prepare_merges_classpaths_with_loader_priority() {
     // A FULL run with a manifest hash writes the verify state.
     let st = pack.load_verify_state().unwrap();
     assert_eq!(st.manifest_sha256.as_deref(), pack.manifest_sha256());
+    // Kept under the metadata folder, never in the pack folder.
+    assert!(!pack.pack_root().join(".verify_state.json").exists());
+    assert!(
+        fx.env
+            .paths
+            .metadata_dir()
+            .join("verify_state")
+            .read_dir()
+            .is_ok_and(|mut d| d.next().is_some())
+    );
 
     // Same manifest, fresh state: the next launch uses the fast path.
     assert_eq!(

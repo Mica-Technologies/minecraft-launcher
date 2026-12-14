@@ -772,15 +772,18 @@ impl GameModPack {
         }
     }
 
-    /// `.verify_state.json`.
+    /// The pack's verify and scan record, kept under the launcher's metadata folder.
     pub fn load_verify_state(&self) -> Option<VerifyState> {
-        VerifyState::load(&self.pack_root(), &self.name())
+        let root = self.checked_pack_root().ok()?;
+        let record = crate::verify_state::record_path(&self.paths.metadata_dir(), &root);
+        VerifyState::load(&record, &self.name())
     }
 
-    /// Writes `.verify_state.json`.
+    /// Writes the pack's verify and scan record (see [`GameModPack::load_verify_state`]).
     pub fn save_verify_state(&self, s: &VerifyState) {
         if let Ok(root) = self.checked_pack_root() {
-            s.save(&root, &self.name());
+            let record = crate::verify_state::record_path(&self.paths.metadata_dir(), &root);
+            s.save(&record, &self.name());
         }
     }
 }
