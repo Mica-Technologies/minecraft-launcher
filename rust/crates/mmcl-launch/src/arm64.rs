@@ -14,6 +14,7 @@ use std::path::{Path, PathBuf};
 use mmcl_i18n::{t, tf};
 use mmcl_modpack::PackHttp;
 use mmcl_mojang::Os;
+use mmcl_progress::ProgressSink;
 
 use crate::env::LaunchEnv;
 
@@ -147,18 +148,21 @@ pub async fn patch_natives(
     natives_dir: &Path,
     libraries_dir: &Path,
     cache_dir: &Path,
+    sink: &dyn ProgressSink,
 ) {
     let os = mmcl_mojang::HostInfo::detect().os;
-    patch_natives_for(http, os, natives_dir, libraries_dir, cache_dir).await
+    patch_natives_for(http, os, natives_dir, libraries_dir, cache_dir, sink).await
 }
 
-/// [`patch_natives`] for an explicit OS (tests).
+/// [`patch_natives`] for an explicit OS (tests). Each stage shows on the launch progress as
+/// Java's patcher shows it (`lwjgl2Patcher.progress.*`).
 pub async fn patch_natives_for(
     http: &dyn PackHttp,
     os: Os,
     natives_dir: &Path,
     libraries_dir: &Path,
     cache_dir: &Path,
+    sink: &dyn ProgressSink,
 ) {
     mmcl_log::std(&t!("log.lwjgl2Patcher.replacingNatives"));
     let (lwjgl_url, jinput_url, suffix) = match os {
@@ -168,35 +172,46 @@ pub async fn patch_natives_for(
     let cache = |n: &str| cache_dir.join(n);
     let res: io::Result<()> = async {
         fs::create_dir_all(cache_dir)?;
-        for (url, name, key) in [
+        for (url, name, key, stage) in [
             (
                 lwjgl_url,
                 LWJGL_CACHE,
                 "log.lwjgl2Patcher.downloadingLwjglFrom",
+                "lwjgl2Patcher.progress.downloadingLwjgl",
             ),
             (
                 jinput_url,
                 JINPUT_CACHE,
                 "log.lwjgl2Patcher.downloadingJinputFrom",
+                "lwjgl2Patcher.progress.downloadingJinput",
             ),
-            (JNA, JNA_CACHE, "log.lwjgl2Patcher.downloadingJnaFrom"),
+            (
+                JNA,
+                JNA_CACHE,
+                "log.lwjgl2Patcher.downloadingJnaFrom",
+                "lwjgl2Patcher.progress.downloadingJna",
+            ),
         ] {
             let dest = cache(name);
             if dest.is_file() {
                 continue;
             }
+            sink.submit_progress(&t!(stage), 0.0);
             mmcl_log::std(&tf!(key, url));
             http.download(url, &dest, None)
                 .await
                 .map_err(|e| io::Error::other(e.to_string()))?;
         }
-        let (libs, cache_dir, natives, suffix) = (
+        sink.submit_progress(&t!("lwjgl2Patcher.progress.replacingNativeJars"), 0.0);
+        let (libs, cache_owned, suffix) = (
             libraries_dir.to_path_buf(),
             cache_dir.to_path_buf(),
-            natives_dir.to_path_buf(),
             suffix.to_string(),
         );
-        crate::batch::blocking(move || apply_patch(&libs, &cache_dir, &natives, &suffix)).await??;
+        crate::batch::blocking(move || replace_native_jars(&libs, &cache_owned, &suffix)).await??;
+        sink.submit_progress(&t!("lwjgl2Patcher.progress.extractingNatives"), 0.0);
+        let (cache_owned, natives) = (cache_dir.to_path_buf(), natives_dir.to_path_buf());
+        crate::batch::blocking(move || extract_natives(&cache_owned, &natives)).await??;
         Ok(())
     }
     .await;
@@ -211,7 +226,7 @@ pub async fn patch_natives_for(
     }
 }
 
-fn apply_patch(libs: &Path, cache_dir: &Path, natives: &Path, suffix: &str) -> io::Result<()> {
+fn replace_native_jars(libs: &Path, cache_dir: &Path, suffix: &str) -> io::Result<()> {
     let stub = text2speech_stub_jar()?;
     let files: Vec<PathBuf> = walkdir::WalkDir::new(libs)
         .into_iter()
@@ -249,6 +264,10 @@ fn apply_patch(libs: &Path, cache_dir: &Path, natives: &Path, suffix: &str) -> i
             }
         }
     }
+    Ok(())
+}
+
+fn extract_natives(cache_dir: &Path, natives: &Path) -> io::Result<()> {
     mmcl_log::std(&tf!(
         "log.lwjgl2Patcher.extractingNativesTo",
         natives.display().to_string()
@@ -287,6 +306,19 @@ fn set_native_permissions(_natives: &Path) {}
 mod tests {
     use super::*;
     use crate::test_support::FakeHttp;
+
+    /// Records the detail text of each progress step.
+    #[derive(Default)]
+    struct Stages(parking_lot::Mutex<Vec<String>>);
+
+    impl ProgressSink for Stages {
+        fn submit_progress(&self, detail: &str, _section_delta: f64) {
+            self.0.lock().push(detail.to_string());
+        }
+        fn set_curr_text(&self, _detail: &str) {}
+        fn start_section(&self, _title: &str, _size: f64) {}
+        fn end_section(&self, _text: &str) {}
+    }
 
     #[test]
     fn lwjgl2_versions() {
@@ -378,7 +410,20 @@ mod tests {
             crate::jar::build_jar(&[("libjinput-osx.jnilib", b"j")]).unwrap(),
         );
         http.body(JNA, b"jna".to_vec());
-        patch_natives_for(http.as_ref(), Os::MacOs, &natives, &libs, &cache).await;
+        let stages = Stages::default();
+        patch_natives_for(http.as_ref(), Os::MacOs, &natives, &libs, &cache, &stages).await;
+        // The launch progress names each stage, as Java's patcher does.
+        assert_eq!(
+            *stages.0.lock(),
+            [
+                "lwjgl2Patcher.progress.downloadingLwjgl",
+                "lwjgl2Patcher.progress.downloadingJinput",
+                "lwjgl2Patcher.progress.downloadingJna",
+                "lwjgl2Patcher.progress.replacingNativeJars",
+                "lwjgl2Patcher.progress.extractingNatives",
+            ]
+            .map(|k| t!(k).into_owned())
+        );
         assert_eq!(fs::read(&target).unwrap(), arm_lwjgl);
         assert!(natives.join("liblwjgl.dylib").is_file());
         assert!(natives.join("libjinput-osx.jnilib").is_file());
@@ -394,6 +439,7 @@ mod tests {
             &d2.path().join("n"),
             d2.path(),
             &cache2,
+            &mmcl_progress::NullSink,
         )
         .await;
         assert!(!cache2.join(LWJGL_CACHE).exists());
