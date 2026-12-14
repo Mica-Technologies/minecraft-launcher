@@ -141,6 +141,7 @@ public class Main
         long stage1StartTime = System.currentTimeMillis();
         logOutput.apply( Constants.ANSI_GREEN + "Running Stage 1 Scan..." + Constants.ANSI_RESET );
         final List< String > stage1InfectionsList = new ArrayList<>();
+        final List< String > unreadableList = java.util.Collections.synchronizedList( new ArrayList<>() );
         Files.walkFileTree( dirToCheck, new FileVisitor< Path >()
         {
             /**
@@ -182,7 +183,8 @@ public class Main
                     executorService.submit( () -> {
                         try ( JarFile scannableJarFile = new JarFile( file.toFile() ) ) {
                             logOutput.apply( "Scanning Jar file for infection: " + file.getFileName() );
-                            boolean infectionDetected = Detector.scan( scannableJarFile, file, logOutput );
+                            boolean infectionDetected = Detector.scan( scannableJarFile, file, logOutput,
+                                                                       unreadableList::add );
                             if ( infectionDetected ) {
                                 synchronized ( stage1InfectionsList ) {
                                     stage1InfectionsList.add( file.toString() );
@@ -190,6 +192,7 @@ public class Main
                             }
                         }
                         catch ( Exception e ) {
+                            unreadableList.add( file.toString() );
                             if ( emitWalkErrors ) {
                                 logOutput.apply( "Failed to scan Jar file: " + file );
                                 e.printStackTrace();
@@ -286,7 +289,7 @@ public class Main
                 Constants.ANSI_GREEN + "All Scans Complete - " + Constants.ANSI_RESET + "Total " + totalTime + "ms." );
 
         // Build results and return
-        return new Results( stage1InfectionsList, stage2InfectionsList );
+        return new Results( stage1InfectionsList, stage2InfectionsList, new ArrayList<>( unreadableList ) );
     }
 
     /**

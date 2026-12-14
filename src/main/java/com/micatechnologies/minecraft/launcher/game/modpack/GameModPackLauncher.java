@@ -1144,11 +1144,12 @@ class GameModPackLauncher
             handle.startProgressSection( LocalizationManager.get( "gameModPackLauncher.progress.scanningMalware" ), 10.0 );
         }
         try {
-            pack.scanModPackRootFolder();
+            boolean complete = pack.scanModPackRootFolder();
             // Persist scan tracking so the next launch's shouldScan decision has
             // a real lastScannedAt / lastScannedManifestSha256 to look at.
-            // Read-modify-write to preserve the verify-tracking fields.
-            try {
+            // Read-modify-write to preserve the verify-tracking fields. An incomplete
+            // scan is not recorded, so the next launch scans again.
+            if ( complete ) try {
                 com.micatechnologies.minecraft.launcher.game.modpack.VerifyState existing =
                         com.micatechnologies.minecraft.launcher.game.modpack.VerifyState.loadForPack( pack );
                 com.micatechnologies.minecraft.launcher.game.modpack.VerifyState fresh =

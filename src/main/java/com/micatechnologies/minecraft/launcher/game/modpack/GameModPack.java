@@ -402,7 +402,7 @@ public class GameModPack extends GameModPackMetadata
      * @throws IOException          if any I/O errors occur while scanning
      * @throws InterruptedException if the current thread is interrupted while scanning
      */
-    public void scanModPackRootFolder() throws ModpackException, IOException, InterruptedException {
+    public boolean scanModPackRootFolder() throws ModpackException, IOException, InterruptedException {
         int halfCoreCount = Runtime.getRuntime().availableProcessors() / 2;
         int scanCoreCount = Math.max( 1, halfCoreCount );
         boolean emitWalkErrors = true;
@@ -534,6 +534,19 @@ public class GameModPack extends GameModPackMetadata
                     new Results( blockingHigh, stage2 ),
                     getPackName(), getPackRootFolder() );
         }
+
+        // Anything the scanner could not read was not scanned. That does not block the launch,
+        // but the scan is incomplete: the caller does not record it, so the next launch scans again.
+        List< String > unreadable = scanResults.getUnreadable();
+        if ( !unreadable.isEmpty() ) {
+            for ( String u : unreadable ) {
+                Logger.logWarningSilent( LocalizationManager.format( "log.gameModPack.scanUnreadable", u ) );
+            }
+            Logger.logWarning( LocalizationManager.format( "log.gameModPack.scanIncomplete",
+                                                           getPackName(), unreadable.size() ) );
+            return false;
+        }
+        return true;
     }
 
     /**

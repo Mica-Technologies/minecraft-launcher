@@ -36,6 +36,22 @@ public class Detector {
      * @return {@code true} if a signature match was found, otherwise {@code false}.
      */
     public static boolean scan(JarFile file, Path path, Function<String, String> output) {
+        return scan(file, path, output, unreadable -> { });
+    }
+
+    /**
+     * Scans like {@link #scan(JarFile, Path, Function)} and also reports each class (as
+     * {@code jar!entry}) or jar that could not be read, so the caller can treat the scan as
+     * incomplete. A class that cannot be read does not stop the rest of the jar being scanned.
+     *
+     * @param file       the {@link JarFile} to scan
+     * @param path       the jar's path
+     * @param output     log output
+     * @param unreadable called with each class or jar that could not be read
+     * @return {@code true} if a signature match was found, otherwise {@code false}
+     */
+    public static boolean scan(JarFile file, Path path, Function<String, String> output,
+                               java.util.function.Consumer<String> unreadable) {
         // Create boolean to store whether a signature match was found
         boolean signatureMatchFound = false;
 
@@ -46,10 +62,11 @@ public class Detector {
                     .filter(entry -> entry.getName().endsWith(Constants.CLASS_FILE_EXTENSION))
                     .anyMatch(entry -> {
                         try {
-                            return scanClass(getByteArray(file.getInputStream(entry)));
-                        } catch (IOException e) {
+                            return scanClassOrThrow(getByteArray(file.getInputStream(entry)));
+                        } catch (IOException | UnreadableClassException e) {
                             output.apply("Failed to scan class in Jar file [" + path + "] due to an IO error: " + entry.getName());
                             output.apply("Error:" + e.getMessage());
+                            unreadable.accept(path + "!" + entry.getName());
                             return false;
                         } catch (IllegalArgumentException e) {
                             output.apply("Failed to scan class in Jar file [" + path + "] due to a parsing error: " + entry.getName());
@@ -58,11 +75,17 @@ public class Detector {
                             output.apply("Error:" + e.getMessage());
 
                             return false;
+                        } catch (RuntimeException e) {
+                            // A truncated or broken class: skip it, keep scanning the jar.
+                            output.apply("Failed to scan class in Jar file [" + path + "]: " + entry.getName());
+                            unreadable.accept(path + "!" + entry.getName());
+                            return false;
                         }
                     });
         } catch (Exception e) {
             output.apply("Failed to scan Jar file: " + path);
             output.apply("Error:" + e.getMessage());
+            unreadable.accept(path.toString());
         } finally {
             // Close Jar file
             try {
@@ -199,7 +222,27 @@ public class Detector {
         throw new IllegalArgumentException("TYPE NOT ADDED");
     }
 
+    /** A class whose header parsed but whose body could not be read. */
+    static final class UnreadableClassException extends RuntimeException {
+        UnreadableClassException(Throwable cause) {
+            super(String.valueOf(cause), cause);
+        }
+    }
+
     public static boolean scanClass(byte[] clazz) {
+        try {
+            return scanClassOrThrow(clazz);
+        } catch (RuntimeException e) {
+            return false;
+        }
+    }
+
+    /**
+     * Like {@link #scanClass}, but a class that cannot be read throws instead of counting as
+     * clean. A class built for a newer Java than the bundled ASM reads still counts as clean,
+     * as before, so newer mods do not leave every scan incomplete.
+     */
+    static boolean scanClassOrThrow(byte[] clazz) {
         ClassReader reader;
         try {
             reader = new ClassReader(clazz);
@@ -212,7 +255,7 @@ public class Detector {
         try {
             reader.accept(node, 0);
         } catch (Exception e) {
-            return false;// Yes this is very hacky but should never happen with valid clasees
+            throw new UnreadableClassException(e);
         }
         for (MethodNode method : node.methods) {
             {
