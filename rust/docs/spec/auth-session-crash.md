@@ -74,6 +74,8 @@ Crash reports are read from `<packRoot>/crash-reports/*.txt` (owned by the modpa
 Used by `AccountStore` through the `AccountCipher` seam (`encrypt(bytes) -> bytes`, `decrypt(bytes) -> Option<bytes>`).
 Also used elsewhere in the launcher (CurseForge API key), so it belongs in a shared crate.
 
+**What it protects against.** The encryption keeps stored credentials from other OS users on the same machine and from copies of the files taken off the machine (backups, synced folders, a copied data folder). It does not protect them from code running as the same user, such as mods in a game the launcher starts: that code can read `machine-key.bin` and the launcher's memory like the launcher itself.
+
 **Envelope** = `salt[16] || iv[12] || ciphertext || tag[16]` (GCM tag appended by the cipher, as JCE does).
 
 **encrypt(plaintext)**:
