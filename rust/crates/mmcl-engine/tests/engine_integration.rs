@@ -1009,3 +1009,114 @@ fn saved_servers_and_the_auto_join_switch_are_stored_beside_the_pack() {
         Err(EngineError::PackNotInstalled(_))
     ));
 }
+
+/// Online; every manifest URL answers with the body currently set for it (404 otherwise).
+#[derive(Default)]
+struct ServedHttp {
+    bodies: parking_lot::Mutex<std::collections::HashMap<String, String>>,
+}
+
+impl ServedHttp {
+    fn serve(&self, url: &str, body: &str) {
+        self.bodies.lock().insert(url.to_string(), body.to_string());
+    }
+    fn body(&self, url: &str) -> Result<String, mmcl_net::DownloadError> {
+        self.bodies
+            .lock()
+            .get(url)
+            .cloned()
+            .ok_or_else(|| mmcl_net::DownloadError::Http {
+                status: 404,
+                url: url.to_string(),
+            })
+    }
+}
+
+impl mmcl_engine::PackHttp for ServedHttp {
+    fn is_offline(&self) -> bool {
+        false
+    }
+    fn refresh_network_availability(&self) -> BoxFuture<'_, bool> {
+        Box::pin(async { true })
+    }
+    fn get_conditional<'a>(
+        &'a self,
+        url: &'a str,
+        _max_bytes: u64,
+        _etag: Option<&'a str>,
+        _last_modified: Option<&'a str>,
+    ) -> BoxFuture<'a, Result<mmcl_net::BoundedFetchResult, mmcl_net::DownloadError>> {
+        Box::pin(async move {
+            Ok(mmcl_net::BoundedFetchResult {
+                body: Some(self.body(url)?),
+                etag: None,
+                last_modified: None,
+                not_modified: false,
+            })
+        })
+    }
+    fn get_bounded<'a>(
+        &'a self,
+        url: &'a str,
+        _max_bytes: u64,
+    ) -> BoxFuture<'a, Result<String, mmcl_net::DownloadError>> {
+        Box::pin(async move { self.body(url) })
+    }
+    fn get_string<'a>(
+        &'a self,
+        url: &'a str,
+    ) -> BoxFuture<'a, Result<String, mmcl_net::DownloadError>> {
+        Box::pin(async move { self.body(url) })
+    }
+    fn download<'a>(
+        &'a self,
+        url: &'a str,
+        dest: &'a Path,
+        tracker: Option<Arc<mmcl_net::DownloadTracker>>,
+    ) -> BoxFuture<'a, Result<(), mmcl_net::DownloadError>> {
+        OfflineHttp.download(url, dest, tracker)
+    }
+    fn download_bounded<'a>(
+        &'a self,
+        url: &'a str,
+        dest: &'a Path,
+        max_bytes: u64,
+    ) -> BoxFuture<'a, Result<(), mmcl_net::DownloadError>> {
+        OfflineHttp.download_bounded(url, dest, max_bytes)
+    }
+}
+
+#[test]
+fn a_newly_published_version_shows_once_refresh_returns() {
+    const URL: &str = "https://packs.example/served.mmcjson";
+    let manifest =
+        |v: &str| format!(r#"{{"packName":"Served","packVersion":"{v}","packMods":[]}}"#);
+    let http = Arc::new(ServedHttp::default());
+    http.serve(URL, &manifest("1.0"));
+    let h = harness_with(GameMode::Client, Some(http.clone()));
+    let id = h
+        .run(|e| Box::pin(async move { e.install_pack_by_url(URL).await }))
+        .unwrap();
+    // Let any re-check the install started finish before the new version is published.
+    h.run(|e| Box::pin(async move { e.refresh_packs().await }));
+    assert_eq!(h.engine.pack(&id).unwrap().version, "1.0");
+
+    http.serve(URL, &manifest("2.0"));
+    let mut events = h.engine.subscribe();
+    h.run(|e| Box::pin(async move { e.refresh_packs().await }));
+    assert_eq!(
+        h.engine.pack(&id).expect("still installed").version,
+        "2.0",
+        "the re-checked manifest is in place when refresh returns"
+    );
+    let mut changed = 0;
+    while let Ok(ev) = events.try_recv() {
+        if matches!(ev, EngineEvent::PacksChanged) {
+            changed += 1;
+        }
+    }
+    assert!(
+        changed >= 2,
+        "announced before and after the re-check ({changed})"
+    );
+}

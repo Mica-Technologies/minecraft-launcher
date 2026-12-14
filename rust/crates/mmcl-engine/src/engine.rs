@@ -448,13 +448,15 @@ impl Engine {
         });
         // Initial pack load. Server mode waits for the revalidation (Java step 16), so a
         // headless start always launches the latest manifest.
-        let packs = i.packs.clone();
+        let me = self.clone();
         let server = self.mode() == GameMode::Server;
         i.handle.spawn(async move {
+            let packs = me.inner.packs.clone();
             if server {
                 packs.fetch_installed(true).await;
             }
             packs.fetch_mod_pack_info().await;
+            me.emit_packs_changed_after_revalidate().await;
         });
         // RGB and Discord read the launcher through the engine; RGB starts in the background.
         self.start_presence();
@@ -767,9 +769,22 @@ impl Engine {
     }
 
     /// Reloads the installed and available lists from their sources.
+    /// Returns once the network re-check of the installed packs has finished, so a newly
+    /// published version shows when it returns.
     pub async fn refresh_packs(&self) {
         self.inner.packs.fetch_mod_pack_info().await;
+        self.emit_packs_changed_after_revalidate().await;
+    }
+
+    /// Announces the pack lists now (cached manifests) and again once the background re-check
+    /// of the installed packs, if one runs, has finished: the cards are drawn from the cache
+    /// first, and nothing else would redraw them with the fresh manifests.
+    async fn emit_packs_changed_after_revalidate(&self) {
         self.emit(EngineEvent::PacksChanged);
+        if let Some(revalidate) = self.inner.packs.installed_revalidate() {
+            revalidate.await;
+            self.emit(EngineEvent::PacksChanged);
+        }
     }
 
     /// One installed pack.
