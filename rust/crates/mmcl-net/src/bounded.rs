@@ -164,7 +164,7 @@ fn header_string(h: &HeaderMap, name: header::HeaderName) -> Option<String> {
         .map(str::to_string)
 }
 
-async fn read_capped(
+pub(crate) async fn read_capped(
     mut resp: reqwest::Response,
     source: &str,
     max: u64,

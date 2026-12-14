@@ -95,7 +95,16 @@ pub(crate) struct Tuning {
     pub retry_base: Duration,
     pub stall_window: Duration,
     pub stall_min_bytes: u64,
+    /// The size cap of one file: [`MAX_FILE_BYTES`] except in tests.
+    pub max_file_bytes: u64,
 }
+
+/// Largest file any download writes (4 GiB), whether the server declares a larger size up
+/// front or keeps sending past it.
+pub const MAX_FILE_BYTES: u64 = 4 * 1024 * 1024 * 1024;
+
+/// Largest text response read into memory (64 MiB).
+pub const MAX_STRING_BYTES: u64 = 64 * 1024 * 1024;
 
 impl Tuning {
     pub(crate) const DEFAULT: Tuning = Tuning {
@@ -103,6 +112,7 @@ impl Tuning {
         retry_base: RETRY_BASE_DELAY,
         stall_window: STALL_WINDOW,
         stall_min_bytes: STALL_MIN_WINDOW_BYTES,
+        max_file_bytes: MAX_FILE_BYTES,
     };
 }
 
@@ -222,7 +232,13 @@ pub(crate) async fn download_file_with(
             }
             Err(e) => {
                 drop(guard);
-                if e.is_cancelled() {
+                // A cancel or an oversized file ends the download: a retry gets the same.
+                if e.is_cancelled()
+                    || matches!(
+                        e,
+                        DownloadError::TooLarge { .. } | DownloadError::DeclaredTooLarge { .. }
+                    )
+                {
                     return Err(e);
                 }
                 if attempt < tuning.max_attempts {
@@ -293,6 +309,15 @@ async fn attempt_once(
                 return Err(DownloadError::Http {
                     status,
                     url: url.to_string(),
+                });
+            }
+            if let Some(declared) = resp.content_length()
+                && declared > tuning.max_file_bytes
+            {
+                return Err(DownloadError::DeclaredTooLarge {
+                    url: url.to_string(),
+                    declared,
+                    max: tuning.max_file_bytes,
                 });
             }
             let content_length = resp.content_length().map(|n| n as i64).unwrap_or(-1);
@@ -376,6 +401,12 @@ async fn stream_http(
             return Err(DownloadError::Cancelled(url));
         }
         let n = chunk.len();
+        if (*attempt_bytes as u64).saturating_add(n as u64) > tuning.max_file_bytes {
+            return Err(DownloadError::TooLarge {
+                url,
+                max: tuning.max_file_bytes,
+            });
+        }
         out.write_all(&chunk).await?;
         if let Some(h) = hasher.as_mut() {
             h.update(&chunk);
@@ -473,8 +504,15 @@ pub fn read_jar_entry(jar: &Path, entry: &str) -> Result<Vec<u8>, DownloadError>
             )));
         }
     };
-    let mut out = Vec::with_capacity(file.size() as usize);
-    file.read_to_end(&mut out)?;
+    // Never allocate the size the archive declares: read what is there, up to the file cap.
+    let mut out = Vec::new();
+    (&mut file).take(MAX_FILE_BYTES + 1).read_to_end(&mut out)?;
+    if out.len() as u64 > MAX_FILE_BYTES {
+        return Err(DownloadError::TooLarge {
+            url: format!("{}!/{entry}", jar.display()),
+            max: MAX_FILE_BYTES,
+        });
+    }
     Ok(out)
 }
 
@@ -583,9 +621,15 @@ pub async fn download_string(src: &Source, accept: Option<&str>) -> Result<Strin
         _ => {
             let src_c = src.clone();
             let bytes = tokio::task::spawn_blocking(move || -> Result<Vec<u8>, DownloadError> {
-                let (mut r, _) = open_local(&src_c)?;
+                let (r, _) = open_local(&src_c)?;
                 let mut v = Vec::new();
-                r.read_to_end(&mut v)?;
+                r.take(MAX_STRING_BYTES + 1).read_to_end(&mut v)?;
+                if v.len() as u64 > MAX_STRING_BYTES {
+                    return Err(DownloadError::TooLarge {
+                        url: src_c.to_string(),
+                        max: MAX_STRING_BYTES,
+                    });
+                }
                 Ok(v)
             })
             .await
@@ -623,10 +667,16 @@ pub(crate) async fn download_string_with(
             url: url.to_string(),
         });
     }
-    let bytes = resp
-        .bytes()
-        .await
-        .map_err(|e| DownloadError::request(url.as_str(), e))?;
+    if let Some(declared) = resp.content_length()
+        && declared > MAX_STRING_BYTES
+    {
+        return Err(DownloadError::DeclaredTooLarge {
+            url: url.to_string(),
+            declared,
+            max: MAX_STRING_BYTES,
+        });
+    }
+    let bytes = crate::bounded::read_capped(resp, url.as_str(), MAX_STRING_BYTES).await?;
     note_network_success();
     Ok(String::from_utf8_lossy(&bytes).into_owned())
 }

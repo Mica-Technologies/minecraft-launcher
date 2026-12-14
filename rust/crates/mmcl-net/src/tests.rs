@@ -808,3 +808,81 @@ fn relative_and_absolute_forms_share_a_lock() {
     let rel = Path::new("mmcl-net-lock-test.bin");
     assert!(Arc::ptr_eq(&path_lock(rel), &path_lock(&cwd.join(rel))));
 }
+
+#[tokio::test]
+async fn a_download_over_the_size_cap_is_stopped_whether_declared_or_streamed() {
+    let tuning = Tuning {
+        max_file_bytes: 1000,
+        ..fast()
+    };
+    let dir = tempfile::tempdir().unwrap();
+    // Declared up front: refused before any byte is written, and not retried.
+    let declared = serve(|_, _| Reply::ok(&[1u8; 2000])).await;
+    let dest = dir.path().join("declared.bin");
+    let err = download_file_with(
+        Some(&clients().download),
+        &src(&declared.url("/declared.bin")),
+        &dest,
+        &opts(),
+        &tuning,
+    )
+    .await
+    .unwrap_err();
+    assert!(
+        matches!(err, DownloadError::DeclaredTooLarge { .. }),
+        "{err}"
+    );
+    assert_eq!(declared.count(), 1, "not retried");
+    assert!(!dest.exists());
+    // No length declared: stopped once the stream passes the cap.
+    let streamed = serve(|_, _| Reply {
+        omit_len: true,
+        ..Reply::ok(&[1u8; 5000])
+    })
+    .await;
+    let dest = dir.path().join("streamed.bin");
+    let err = download_file_with(
+        Some(&clients().download),
+        &src(&streamed.url("/streamed.bin")),
+        &dest,
+        &opts(),
+        &tuning,
+    )
+    .await
+    .unwrap_err();
+    assert!(matches!(err, DownloadError::TooLarge { .. }), "{err}");
+    assert!(!dest.exists());
+    assert!(tmp_files_in(dir.path()).is_empty());
+    // Within the cap it still works.
+    let small = serve(|_, _| Reply::ok(&[1u8; 900])).await;
+    let dest = dir.path().join("small.bin");
+    download_file_with(
+        Some(&clients().download),
+        &src(&small.url("/small.bin")),
+        &dest,
+        &opts(),
+        &tuning,
+    )
+    .await
+    .unwrap();
+    assert_eq!(std::fs::metadata(&dest).unwrap().len(), 900);
+}
+
+#[test]
+fn a_jar_entry_is_read_without_allocating_its_declared_size() {
+    // A stored entry whose bytes are all there: read in full, with no up-front allocation
+    // taken from the archive's own size field.
+    let dir = tempfile::tempdir().unwrap();
+    let jar = dir.path().join("a.jar");
+    {
+        let mut w = zip::ZipWriter::new(std::fs::File::create(&jar).unwrap());
+        w.start_file("x.txt", zip::write::SimpleFileOptions::default())
+            .unwrap();
+        std::io::Write::write_all(&mut w, b"hello").unwrap();
+        w.finish().unwrap();
+    }
+    assert_eq!(
+        crate::download::read_jar_entry(&jar, "x.txt").unwrap(),
+        b"hello"
+    );
+}
