@@ -39,6 +39,11 @@ pub const ARG_GAMEPAD: &str = "--gamepad";
 pub const ARG_HANDHELD: &str = "--handheld";
 /// Force gamepad/handheld mode off, overriding auto-detection (case-sensitive). Rust only.
 pub const ARG_NO_GAMEPAD: &str = "--no-gamepad";
+/// Initial server heap, `--xms <size>` or `--xms=<size>` (case-insensitive). Rust only; read by
+/// `mmcl_launch::env::HeapOverride`, removed before the positional grammar.
+pub const ARG_XMS: &str = "--xms";
+/// Maximum server heap, `--xmx <size>` or `--xmx=<size>` (case-insensitive). Rust only.
+pub const ARG_XMX: &str = "--xmx";
 /// A Steam library entry the launcher added: `--steam` (the launcher) or `--steam <name>`
 /// (straight into that pack). Must be the first argument (case-insensitive). Also how the
 /// launcher recognises its own entries in Steam's shortcut list (Java `PROGRAM_ARG_STEAM`).
@@ -207,12 +212,49 @@ pub fn is_rust_only_flag(arg: &str) -> bool {
     matches!(arg, ARG_GAMEPAD | ARG_HANDHELD | ARG_NO_GAMEPAD)
 }
 
-/// argv without the Rust-only flags, in the original order.
+/// `true` for the heap size options (`--xms` / `--xmx`, any case), which take a value: the next
+/// argument, or `=value`. The server launch reads them itself (`HeapOverride`).
+pub fn is_heap_option(arg: &str) -> Option<HeapOptionForm> {
+    for name in [ARG_XMS, ARG_XMX] {
+        if arg.eq_ignore_ascii_case(name) {
+            return Some(HeapOptionForm::NextArgument);
+        }
+        if let Some((k, _)) = arg.split_once('=')
+            && k.eq_ignore_ascii_case(name)
+        {
+            return Some(HeapOptionForm::Inline);
+        }
+    }
+    None
+}
+
+/// Where a heap option's value is.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum HeapOptionForm {
+    /// `--xmx 4g`: the next argument (taken whatever it is, as `HeapOverride` takes it).
+    NextArgument,
+    /// `--xmx=4g`.
+    Inline,
+}
+
+/// argv without the Rust-only flags and the heap options with their values, in the original
+/// order.
 pub fn strip_rust_only_flags(args: &[String]) -> Vec<String> {
-    args.iter()
-        .filter(|a| !is_rust_only_flag(a))
-        .cloned()
-        .collect()
+    let mut out = Vec::with_capacity(args.len());
+    let mut it = args.iter();
+    while let Some(a) = it.next() {
+        if is_rust_only_flag(a) {
+            continue;
+        }
+        match is_heap_option(a) {
+            Some(HeapOptionForm::NextArgument) => {
+                it.next();
+            }
+            Some(HeapOptionForm::Inline) => {}
+            None => out.push(a.clone()),
+        }
+    }
+    out
 }
 
 /// The usage line printed after `INVALID_ARGS_SPECIFIED_TEXT` and `USAGE_TEXT` (the caller
@@ -220,7 +262,7 @@ pub fn strip_rust_only_flags(args: &[String]) -> Vec<String> {
 /// modpack_name ]`, plus the Rust-only switches.
 pub fn usage_synopsis(binary_name: &str) -> String {
     format!(
-        "{binary_name} [ -s [modpack_name] | -c [modpack_name] | --steam [modpack_name] | modpack_name ] [ --cli | --tui ] [ --gamepad | --no-gamepad ]"
+        "{binary_name} [ -s [modpack_name] | -c [modpack_name] | --steam [modpack_name] | modpack_name ] [ --cli | --tui ] [ --gamepad | --no-gamepad ] [ --xms <size> ] [ --xmx <size> ]"
     )
 }
 
