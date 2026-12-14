@@ -373,6 +373,66 @@ public final class ModPackConfig
     }
 
     /**
+     * Whether the user approved the finding with approval key {@code key} for the pack.
+     *
+     * @param packUrl the pack's manifest URL
+     * @param key     the finding's approval key
+     *
+     * @return {@code true} when approved
+     *
+     * @since 2026.12
+     */
+    public static synchronized boolean isScanAckApproved( String packUrl, String key ) {
+        if ( packUrl == null || key == null ) return false;
+        JsonObject json = ConfigStore.ensureLoaded();
+        try {
+            if ( !json.has( ConfigConstants.SCAN_ACK_APPROVALS_BY_PACK_KEY ) ) return false;
+            JsonObject map = json.get( ConfigConstants.SCAN_ACK_APPROVALS_BY_PACK_KEY ).getAsJsonObject();
+            if ( !map.has( packUrl ) || !map.get( packUrl ).isJsonArray() ) return false;
+            for ( com.google.gson.JsonElement e : map.get( packUrl ).getAsJsonArray() ) {
+                if ( e.isJsonPrimitive() && key.equals( e.getAsString() ) ) return true;
+            }
+        }
+        catch ( RuntimeException e ) {
+            return false;
+        }
+        return false;
+    }
+
+    /**
+     * Records the user's approval of these findings for the pack.
+     *
+     * @param packUrl the pack's manifest URL
+     * @param keys    the findings' approval keys
+     *
+     * @since 2026.12
+     */
+    public static synchronized void addScanAckApprovals( String packUrl, java.util.Collection< String > keys ) {
+        if ( packUrl == null || packUrl.isBlank() || keys == null || keys.isEmpty() ) return;
+        JsonObject json = ConfigStore.ensureLoaded();
+        JsonObject map = json.has( ConfigConstants.SCAN_ACK_APPROVALS_BY_PACK_KEY )
+                         && json.get( ConfigConstants.SCAN_ACK_APPROVALS_BY_PACK_KEY ).isJsonObject()
+                         ? json.get( ConfigConstants.SCAN_ACK_APPROVALS_BY_PACK_KEY ).getAsJsonObject()
+                         : new JsonObject();
+        com.google.gson.JsonArray list = map.has( packUrl ) && map.get( packUrl ).isJsonArray()
+                                         ? map.get( packUrl ).getAsJsonArray()
+                                         : new com.google.gson.JsonArray();
+        for ( String k : keys ) {
+            boolean present = false;
+            for ( com.google.gson.JsonElement e : list ) {
+                if ( e.isJsonPrimitive() && k.equals( e.getAsString() ) ) {
+                    present = true;
+                    break;
+                }
+            }
+            if ( !present ) list.add( k );
+        }
+        map.add( packUrl, list );
+        json.add( ConfigConstants.SCAN_ACK_APPROVALS_BY_PACK_KEY, map );
+        ConfigStore.scheduleWrite();
+    }
+
+    /**
      * The account a pack launches with instead of the default, or {@code null} when it uses
      * the default.
      *

@@ -431,6 +431,14 @@ public class ConfigManager
         return ModPackConfig.effectiveScanFrequencyForPack( packUrl );
     }
 
+    public synchronized static boolean isScanAckApproved( String packUrl, String key ) {
+        return ModPackConfig.isScanAckApproved( packUrl, key );
+    }
+
+    public synchronized static void addScanAckApprovals( String packUrl, java.util.Collection< String > keys ) {
+        ModPackConfig.addScanAckApprovals( packUrl, keys );
+    }
+
     /**
      * Returns whether modpack background images are shown in the UI.
      *

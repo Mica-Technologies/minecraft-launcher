@@ -1131,6 +1131,14 @@ public class ConfigConstants
     public static final String SCAN_FREQUENCY_BY_PACK_KEY = "scanFrequencyByPack";
 
     /**
+     * Per-pack-URL map of {@code packUrl → [approval key, ...]}: the scan findings the user
+     * allowed a pack's own acknowledgements to silence. See {@code ScanAckDecision#approvalKey}.
+     *
+     * @since 2026.12
+     */
+    public static final String SCAN_ACK_APPROVALS_BY_PACK_KEY = "scanAckApprovalsByPack";
+
+    /**
      * Configuration key for per-pack account overrides: a JSON object mapping a pack's
      * settings key ({@code GameModPack#getSettingsKey()}) to the uuid of the account that pack
      * launches with. A pack with no entry launches with the default account.

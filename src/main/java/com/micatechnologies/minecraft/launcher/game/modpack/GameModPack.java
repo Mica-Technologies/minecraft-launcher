@@ -461,27 +461,42 @@ public class GameModPack extends GameModPackMetadata
         // Nekodetector stage 1 / stage 2 hits are signature-based malware
         // detection and stay unsilenceable — if a real Fractureiser FP ever
         // occurred, the right escape hatch is per-pack ScanFrequency.DISABLED.
+        //
+        // An acknowledgement is the pack author's word, so it silences a finding only for a
+        // pack from a trusted host, or after the user approved that exact finding for this pack.
         List< ScanAcknowledgement > acks = getPackScanAcknowledgements();
-        List< SupplementalScanner.Finding > remainingSupp = new ArrayList<>();
-        for ( SupplementalScanner.Finding f : supplemental ) {
-            ScanAcknowledgement matched = null;
-            for ( ScanAcknowledgement a : acks ) {
-                if ( a != null && a.matches( f ) ) {
-                    matched = a;
-                    break;
+        String packUrl = getManifestUrl();
+        boolean trustedPack = packUrl != null
+                && com.micatechnologies.minecraft.launcher.utilities.LauncherUriHandler.classifyInstallUrl( packUrl )
+                   == com.micatechnologies.minecraft.launcher.utilities.LauncherUriHandler.InstallUrlVerdict.ACCEPT_TRUSTED;
+        ScanAckDecision decision = ScanAckDecision.decide(
+                supplemental, acks, trustedPack,
+                key -> com.micatechnologies.minecraft.launcher.config.ConfigManager.isScanAckApproved( packUrl, key ) );
+        List< SupplementalScanner.Finding > remainingSupp = new ArrayList<>( decision.remaining() );
+        List< ScanAckDecision.Matched > silenced = new ArrayList<>( decision.silenced() );
+        if ( !decision.pending().isEmpty() ) {
+            if ( askToApproveAcknowledgements( decision.pending() ) ) {
+                List< String > keys = new ArrayList<>();
+                for ( ScanAckDecision.Matched m : decision.pending() ) {
+                    keys.add( ScanAckDecision.approvalKey( m.finding() ) );
                 }
-            }
-            if ( matched != null ) {
-                String reasonSuffix = ( matched.reason == null || matched.reason.isBlank() )
-                        ? ""
-                        : LocalizationManager.format( "log.gameModPack.ackReasonSuffix", matched.reason );
-                String line = LocalizationManager.format( "log.gameModPack.acknowledgedFinding", f, reasonSuffix );
-                logOutput.apply( line );
-                Logger.logStd( line );
+                com.micatechnologies.minecraft.launcher.config.ConfigManager.addScanAckApprovals( packUrl, keys );
+                silenced.addAll( decision.pending() );
             }
             else {
-                remainingSupp.add( f );
+                for ( ScanAckDecision.Matched m : decision.pending() ) {
+                    remainingSupp.add( m.finding() );
+                }
             }
+        }
+        for ( ScanAckDecision.Matched m : silenced ) {
+            String reason = m.ack().reason;
+            String reasonSuffix = ( reason == null || reason.isBlank() )
+                    ? ""
+                    : LocalizationManager.format( "log.gameModPack.ackReasonSuffix", reason );
+            String line = LocalizationManager.format( "log.gameModPack.acknowledgedFinding", m.finding(), reasonSuffix );
+            logOutput.apply( line );
+            Logger.logStd( line );
         }
 
         // Per-finding logging + (where applicable) acknowledgement hint for
@@ -547,6 +562,59 @@ public class GameModPack extends GameModPackMetadata
             return false;
         }
         return true;
+    }
+
+    /**
+     * Asks the user whether the pack author's acknowledgements may silence these findings.
+     * Only in client mode; with no one to ask (server mode) the answer is no.
+     *
+     * @param pending findings the pack acknowledges that the user has not approved yet
+     *
+     * @return {@code true} when the user allowed them
+     */
+    private boolean askToApproveAcknowledgements( List< ScanAckDecision.Matched > pending )
+    {
+        if ( !com.micatechnologies.minecraft.launcher.config.GameModeManager.isClient() ) {
+            return false;
+        }
+        StringBuilder body = new StringBuilder();
+        for ( ScanAckDecision.Matched m : pending ) {
+            String file = m.finding().file() == null ? "" : String.valueOf( m.finding().file().getFileName() );
+            String reason = m.ack().reason == null ? "" : m.ack().reason;
+            body.append( LocalizationManager.format( "scan.ack.prompt.item",
+                                                     cleanPackText( file, 120 ),
+                                                     String.valueOf( m.finding().kind() ),
+                                                     cleanPackText( reason, 300 ) ) )
+                .append( "\n" );
+        }
+        int answer = com.micatechnologies.minecraft.launcher.gui.GUIUtilities.showQuestionMessageMultiline(
+                LocalizationManager.get( "scan.ack.prompt.title" ),
+                LocalizationManager.format( "scan.ack.prompt.header", cleanPackText( getPackName(), 80 ) ),
+                body.toString().trim(),
+                LocalizationManager.get( "scan.ack.prompt.allow" ),
+                LocalizationManager.get( "scan.ack.prompt.deny" ),
+                null );
+        return answer == 1;
+    }
+
+    /** Pack-supplied text for a dialog: control and bidi characters removed, length capped. */
+    static String cleanPackText( String text, int max )
+    {
+        if ( text == null ) {
+            return "";
+        }
+        StringBuilder sb = new StringBuilder( Math.min( text.length(), max ) );
+        text.codePoints().forEach( cp -> {
+            boolean control = Character.getType( cp ) == Character.CONTROL || Character.getType( cp ) == Character.FORMAT;
+            if ( !control ) {
+                sb.appendCodePoint( cp );
+            }
+            else if ( cp == '\n' || cp == '\t' || cp == '\r' ) {
+                sb.append( ' ' );
+            }
+        } );
+        String out = sb.toString().trim();
+        return out.length() > max ? out.substring( 0, max ) + "\u2026" : out;
     }
 
     /**
