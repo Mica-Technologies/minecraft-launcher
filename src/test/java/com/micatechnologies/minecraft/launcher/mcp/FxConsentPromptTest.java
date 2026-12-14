@@ -128,7 +128,7 @@ class FxConsentPromptTest
     void aValueCannotAddLinesOrReorderText()
     {
         JsonObject arguments = new JsonObject();
-        arguments.addProperty( "friendlyName", "Pack\n  url: https://trusted.example/‮evil" );
+        arguments.addProperty( "friendlyName", "Pack\n  url: https://trusted.example/‮other" );
 
         String text = FxConsentPrompt.describeArguments( TOOL, arguments );
         assertEquals( 1, text.substring( 1 ).split( "\n" ).length );

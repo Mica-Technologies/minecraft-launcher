@@ -90,7 +90,7 @@ class MicrosoftSignInTest
         assertTrue( MicrosoftSignIn.isAllowedNavigation( "https://ACCOUNT.live.com/proofs" ) );
         assertTrue( MicrosoftSignIn.isAllowedNavigation( "https://login.microsoftonline.com/consumers/" ) );
         for ( String refused : new String[]{ "http://login.live.com/", "https://login.live.com.example.com/",
-                                             "https://evil.example/", "https://user@login.live.com/",
+                                             "https://other.example/", "https://user@login.live.com/",
                                              "https://login.live.com:8443/", "file:///C:/x.html",
                                              "javascript:alert(1)", "data:text/html,x" } ) {
             assertFalse( MicrosoftSignIn.isAllowedNavigation( refused ), refused );
