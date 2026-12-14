@@ -887,16 +887,23 @@ public class DesktopShortcutManager
     }
 
     /**
-     * Quotes a value for inclusion in a freedesktop {@code Exec=} line. Per the
-     * Desktop Entry Specification: the argument is wrapped in double quotes, and
-     * the special characters {@code "}, {@code `}, {@code $}, and {@code \} are
-     * each escaped with a leading backslash. This is what stops a pack name
-     * containing {@code $(...)} or backticks from getting expanded by the launching
-     * shell.
+     * Quotes one argument for a freedesktop {@code Exec=} line, so it reaches the program as
+     * exactly one argument with exactly this text. The Desktop Entry Specification applies
+     * three layers, and each is undone in turn when the entry runs:
+     *
+     * <ol>
+     *   <li>control characters (line breaks included) are dropped, since they end the value;</li>
+     *   <li>quoting: the argument is wrapped in double quotes and {@code "}, {@code `},
+     *       {@code $} and {@code \} get a leading backslash;</li>
+     *   <li>the key file's string escapes: every backslash from step 2 is written twice;</li>
+     *   <li>field codes: every {@code %} is written as {@code %%}.</li>
+     * </ol>
+     *
+     * @param input the argument; {@code null} becomes an empty argument
+     *
+     * @return the quoted argument, ready to place in an {@code Exec=} line
      */
-    // Package-private (widened from private) so DesktopShortcutManagerQuotingTest can
-    // exercise this injection defense directly.
-    static String desktopExecQuote( String input )
+    public static String desktopExecQuote( String input )
     {
         if ( input == null ) {
             return "\"\"";
@@ -905,10 +912,21 @@ public class DesktopShortcutManager
         sb.append( '"' );
         for ( int i = 0; i < input.length(); i++ ) {
             char c = input.charAt( i );
-            if ( c == '"' || c == '`' || c == '$' || c == '\\' ) {
-                sb.append( '\\' );
+            if ( c < 0x20 || c == 0x7F ) {
+                continue;
             }
-            sb.append( c );
+            if ( c == '"' || c == '`' || c == '$' || c == '\\' ) {
+                sb.append( "\\\\" );
+            }
+            if ( c == '\\' ) {
+                sb.append( "\\\\" );
+            }
+            else if ( c == '%' ) {
+                sb.append( "%%" );
+            }
+            else {
+                sb.append( c );
+            }
         }
         sb.append( '"' );
         return sb.toString();

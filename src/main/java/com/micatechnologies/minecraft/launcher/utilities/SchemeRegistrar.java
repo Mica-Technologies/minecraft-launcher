@@ -291,7 +291,9 @@ public final class SchemeRegistrar
         content.append( "[Desktop Entry]\n" );
         content.append( "Type=Application\n" );
         content.append( "Name=" ).append( LauncherConstants.LAUNCHER_APPLICATION_NAME ).append( "\n" );
-        content.append( "Exec=\"" ).append( exePath ).append( "\" %u\n" );
+        content.append( "Exec=" )
+               .append( com.micatechnologies.minecraft.launcher.system.DesktopShortcutManager.desktopExecQuote( exePath ) )
+               .append( " %u\n" );
         content.append( "Terminal=false\n" );
         content.append( "Icon=mica-minecraft-launcher\n" );
         content.append( "MimeType=x-scheme-handler/mmcl;application/x-mmcjson;\n" );
@@ -369,8 +371,13 @@ public final class SchemeRegistrar
             actionsList.append( actionId ).append( ';' );
             actionsSections.append( "\n[Desktop Action " ).append( actionId ).append( "]\n" );
             actionsSections.append( "Name=" ).append( desktopEntryEscape( display ) ).append( '\n' );
-            actionsSections.append( "Exec=\"" ).append( exePath ).append( "\" \"mmcl://play?name=" )
-                           .append( urlEncodeForDesktopExec( packName ) ).append( "\"\n" );
+            actionsSections.append( "Exec=" )
+                           .append( com.micatechnologies.minecraft.launcher.system.DesktopShortcutManager
+                                            .desktopExecQuote( exePath ) )
+                           .append( ' ' )
+                           .append( com.micatechnologies.minecraft.launcher.system.DesktopShortcutManager
+                                            .desktopExecQuote( "mmcl://play?name=" + urlEncodeForDesktopExec( packName ) ) )
+                           .append( '\n' );
             idx++;
         }
         if ( idx == 0 ) return;
