@@ -126,6 +126,51 @@ mod imp {
     }
 }
 
+/// Creates `path` as a new, empty file that only its owner can use from the moment it
+/// exists: mode `0600` at creation on Unix, the owner-only ACL straight after on Windows.
+/// Whatever is already at `path` (a stale file, or a link, which is never followed) is
+/// removed first, and the file is created with `create_new`, so the handle returned is to a
+/// file this call made.
+///
+/// # Errors
+/// When the old entry cannot be removed or the file cannot be created. A failure to apply
+/// the Windows ACL is also an error (the file is removed again).
+pub fn create_owner_only(path: &Path) -> io::Result<fs::File> {
+    match fs::remove_file(path) {
+        Ok(()) => {}
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+        Err(e) => return Err(e),
+    }
+    let mut opts = OpenOptions::new();
+    opts.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(0o600);
+    }
+    let file = opts.open(path)?;
+    if let Err(e) = owner_only(path, false) {
+        drop(file);
+        let _ = fs::remove_file(path);
+        return Err(e);
+    }
+    Ok(file)
+}
+
+/// Makes a folder owner-only (`0700`) on Unix. Windows folders are left as they are: their
+/// inherited ACLs are the user's own profile's.
+pub fn restrict_dir_on_unix(dir: &Path) -> io::Result<()> {
+    #[cfg(unix)]
+    {
+        owner_only(dir, true)
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = dir;
+        Ok(())
+    }
+}
+
 /// What [`atomic_write`] did besides writing the bytes.
 #[derive(Debug, Default)]
 pub struct AtomicWriteOutcome {
@@ -176,16 +221,19 @@ fn write_then_rename(
         fs::create_dir_all(parent)?;
     }
     {
-        let mut file = OpenOptions::new()
-            .create(true)
-            .truncate(true)
-            .write(true)
-            .open(tmp)?;
+        // An owner-only file is created owner-only before any bytes go into it, replacing
+        // (never following) whatever is at the temp name.
+        let mut file = if owner_only_perms {
+            create_owner_only(tmp)?
+        } else {
+            OpenOptions::new()
+                .create(true)
+                .truncate(true)
+                .write(true)
+                .open(tmp)?
+        };
         file.write_all(bytes)?;
         file.sync_all()?;
-    }
-    if owner_only_perms && let Err(e) = owner_only(tmp, false) {
-        outcome.permission_error = Some(e);
     }
     if let Err(first) = fs::rename(tmp, target) {
         // Some file systems cannot replace atomically; fall back to delete-then-rename.
@@ -276,6 +324,47 @@ mod tests {
             "{:?}",
             outcome.permission_error
         );
+    }
+
+    #[test]
+    fn a_secret_file_replaces_what_was_there_and_starts_owner_only() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("token");
+        std::fs::write(&path, b"stale").unwrap();
+        {
+            let mut f = create_owner_only(&path).unwrap();
+            f.write_all(b"new").unwrap();
+        }
+        assert_eq!(std::fs::read(&path).unwrap(), b"new");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode, 0o600);
+            // A link at the path is removed, not followed.
+            let elsewhere = dir.path().join("elsewhere");
+            std::fs::write(&elsewhere, b"keep").unwrap();
+            std::fs::remove_file(&path).unwrap();
+            std::os::unix::fs::symlink(&elsewhere, &path).unwrap();
+            drop(create_owner_only(&path).unwrap());
+            assert_eq!(std::fs::read(&elsewhere).unwrap(), b"keep");
+            assert!(
+                !std::fs::symlink_metadata(&path)
+                    .unwrap()
+                    .file_type()
+                    .is_symlink()
+            );
+            let sub = dir.path().join("cfg");
+            std::fs::create_dir(&sub).unwrap();
+            restrict_dir_on_unix(&sub).unwrap();
+            let mode = std::fs::metadata(&sub).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode, 0o700);
+        }
+        // A stale temp file is replaced by an atomic owner-only write too.
+        let target = dir.path().join("config.json");
+        std::fs::write(tmp_path_for(&target), b"stale tmp").unwrap();
+        atomic_write(&target, b"{}", true).unwrap();
+        assert_eq!(std::fs::read(&target).unwrap(), b"{}");
     }
 
     #[test]

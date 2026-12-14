@@ -686,6 +686,14 @@ impl Inner {
         ));
         let lock = mmcl_core::filelock::file_lock(path);
         let _f = lock.lock();
+        // The folder holding the config is the user's own on Linux and macOS.
+        if let Some(parent) = Path::new(path)
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+        {
+            let _ = std::fs::create_dir_all(parent);
+            let _ = mmcl_core::fsx::restrict_dir_on_unix(parent);
+        }
         match mmcl_core::fsx::atomic_write(path, &bytes, true) {
             Ok(outcome) => {
                 if let Some(e) = outcome.permission_error {

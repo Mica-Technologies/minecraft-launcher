@@ -354,8 +354,9 @@ fn write_token(file: &Path) -> String {
         if let Some(parent) = file.parent() {
             std::fs::create_dir_all(parent)?;
         }
-        std::fs::write(file, token.as_bytes())?;
-        mmcl_core::fsx::owner_only(file, false)?;
+        // Owner-only from the moment it exists; whatever was at the path is replaced.
+        let mut f = mmcl_core::fsx::create_owner_only(file)?;
+        std::io::Write::write_all(&mut f, token.as_bytes())?;
         Ok(())
     };
     if let Err(e) = write() {

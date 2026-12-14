@@ -53,18 +53,10 @@ pub fn write(path: &Path, endpoint: &Endpoint) -> io::Result<()> {
     if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
         fs::create_dir_all(parent)?;
     }
-    let mut opts = fs::OpenOptions::new();
-    opts.write(true).create(true).truncate(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        opts.mode(0o600);
-    }
-    let mut f = opts.open(path)?;
+    // Owner-only from the moment it exists; whatever was at the path is replaced, not followed.
+    let mut f = mmcl_core::fsx::create_owner_only(path)?;
     f.write_all(endpoint.to_json().as_bytes())?;
-    f.flush()?;
-    drop(f);
-    mmcl_core::fsx::owner_only(path, false)
+    f.flush()
 }
 
 /// Reads the file; `None` when it is absent, not a regular file, unparsable, missing `port` or

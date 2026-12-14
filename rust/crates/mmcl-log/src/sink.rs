@@ -2,7 +2,7 @@
 
 //! The session log file: owner-only creation, size-based rotation and the 5 s flush timer.
 
-use std::fs::{self, File, OpenOptions};
+use std::fs::{self, File};
 use std::io::{self, BufWriter, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -84,21 +84,10 @@ impl Flusher {
     }
 }
 
-/// Opens (creating or truncating) the log file, owner-only from creation on Unix and tightened
-/// before the first write elsewhere.
+/// Creates the log file afresh, owner-only from the moment it exists (any file or link already
+/// there is removed, never followed).
 pub(crate) fn open_owner_only(path: &Path) -> io::Result<File> {
-    let mut opts = OpenOptions::new();
-    opts.write(true).create(true).truncate(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        opts.mode(0o600);
-    }
-    let file = opts.open(path)?;
-    // Idempotent: also tightens a pre-existing file that kept looser permissions, and applies the
-    // owner-only ACL on Windows. Best-effort, as in Java.
-    let _ = mmcl_core::fsx::owner_only(path, false);
-    Ok(file)
+    mmcl_core::fsx::create_owner_only(path)
 }
 
 /// `<file>.<n>` next to `file`.

@@ -472,14 +472,13 @@ impl GameLog {
             if let Some(parent) = file.parent() {
                 std::fs::create_dir_all(parent)?;
             }
-            File::create(file)
+            // Game logs can carry user names and mod debug output: owner-only from creation.
+            mmcl_core::fsx::create_owner_only(file)
         })();
         match opened {
             Ok(f) => {
                 *self.writer.lock() = Some(BufWriter::new(f));
                 self.file_complete.store(true, Ordering::SeqCst);
-                // Game logs can carry user names and mod debug output; owner-only, best-effort.
-                let _ = mmcl_core::fsx::owner_only(file, false);
             }
             Err(e) => {
                 tracing::warn!(
