@@ -967,7 +967,7 @@
                                         <argument>${msi.machine.dir}</argument>
                                         <argument>--license-file</argument>
                                         <argument>${project.basedir}/LICENSE</argument>
-                                        <argument>--win-dir-chooser</argument>
+                                        <!-- No folder chooser for the per-machine MSI: it always installs under Program Files, which only administrators can change. -->
                                         <argument>--win-menu</argument>
                                         <argument>--win-menu-group</argument>
                                         <argument>Mica Minecraft Launcher</argument>
