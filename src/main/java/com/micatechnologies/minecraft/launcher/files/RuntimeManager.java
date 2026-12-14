@@ -270,6 +270,11 @@ public class RuntimeManager
             JsonObject componentEntry = componentArray.get( 0 ).getAsJsonObject();
             JsonObject manifestObj = JsonHelper.getRequiredJsonObject( componentEntry, "manifest" );
             String manifestUrl = JsonHelper.getRequiredString( manifestObj, "url" );
+            String manifestSha1 = manifestObj.has( "sha1" ) && manifestObj.get( "sha1" ).isJsonPrimitive()
+                                  ? manifestObj.get( "sha1" ).getAsString() : null;
+            if ( !manifestUrl.regionMatches( true, 0, "https://", 0, 8 ) ) {
+                throw new IOException( LocalizationManager.format( "runtime.error.manifestNotHttps", component ) );
+            }
             JsonObject versionObj = JsonHelper.getRequiredJsonObject( componentEntry, "version" );
             String versionName = JsonHelper.getRequiredString( versionObj, "name" );
 
@@ -297,6 +302,12 @@ public class RuntimeManager
                             LocalizationManager.get( "runtime.status.downloadingManifest" ), 15 );
             File manifestFile = new File( runtimeFolderPath, RuntimeConstants.RUNTIME_MANIFEST_FILE_NAME );
             NetworkUtilities.downloadFileFromURL( manifestUrl, manifestFile );
+            // The index names the manifest's SHA-1; a manifest that does not match it is not used.
+            if ( manifestSha1 != null && !manifestSha1.isBlank()
+                    && !HashUtilities.verifySHA1( manifestFile, manifestSha1 ) ) {
+                java.nio.file.Files.deleteIfExists( manifestFile.toPath() );
+                throw new IOException( LocalizationManager.format( "runtime.error.manifestHash", component ) );
+            }
             JsonObject manifest = FileUtilities.readAsJsonObject( manifestFile );
             JsonObject files = manifest.getAsJsonObject( "files" );
 
