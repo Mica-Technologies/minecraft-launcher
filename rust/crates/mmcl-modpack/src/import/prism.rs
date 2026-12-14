@@ -137,13 +137,18 @@ fn read_capped(path: &Path, label: &str) -> Result<Vec<u8>> {
         .map_err(|e| ModpackError::Import(tf!("prismImporter.error.readCfgFailed", e.to_string())))
 }
 
-/// Copies `src` into `dest`, skipping `src/bin` and symlinks.
+/// Copies `src` into `dest`, skipping symlinks and the launcher's own top-level names
+/// (`bin`, `libraries` and the other managed folders, and dot-names: see
+/// [`crate::pack_path`]).
 pub fn copy_tree_skip_bin(src: &Path, dest: &Path) -> std::io::Result<()> {
     fs::create_dir_all(dest)?;
     let walker = walkdir::WalkDir::new(src)
         .min_depth(1)
         .into_iter()
-        .filter_entry(|e| !(e.depth() == 1 && e.file_type().is_dir() && e.file_name() == "bin"));
+        .filter_entry(|e| {
+            !(e.depth() == 1
+                && crate::pack_path::is_launcher_owned_name(&e.file_name().to_string_lossy()))
+        });
     for e in walker {
         let e = e.map_err(std::io::Error::other)?;
         let rel = e.path().strip_prefix(src).map_err(std::io::Error::other)?;
@@ -252,6 +257,10 @@ mod tests {
         fs::create_dir_all(inst.join(".minecraft/bin")).unwrap();
         fs::write(inst.join(".minecraft/mods/a.jar"), "a").unwrap();
         fs::write(inst.join(".minecraft/bin/minecraft.jar"), "x").unwrap();
+        fs::create_dir_all(inst.join(".minecraft/Libraries/a")).unwrap();
+        fs::write(inst.join(".minecraft/Libraries/a/b.jar"), "x").unwrap();
+        fs::write(inst.join(".minecraft/.verify_state.json"), "{}").unwrap();
+        fs::write(inst.join(".minecraft/.audit_log"), "x").unwrap();
         fs::write(
             inst.join("instance.cfg"),
             "InstanceType=OneSix\nname=Cool Instance\n",
@@ -267,6 +276,13 @@ mod tests {
         assert!(p.manifest().pack_imported_skip_sync);
         assert!(p.pack_root().join("mods/a.jar").is_file());
         assert!(!p.pack_root().join("bin/minecraft.jar").exists());
+        assert!(!p.pack_root().join("Libraries").exists());
+        assert!(!p.pack_root().join(".audit_log").exists());
+        assert!(
+            !p.pack_root()
+                .join(crate::verify_state::VERIFY_STATE_FILE)
+                .exists()
+        );
         assert!(
             crate::fetch::file_url_to_path(&url)
                 .unwrap()

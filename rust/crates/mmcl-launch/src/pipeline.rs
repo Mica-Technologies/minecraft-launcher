@@ -339,6 +339,9 @@ pub async fn prepare(
     // Captured once so the decision and the state written after a successful verify agree even
     // if the player toggles an optional mod mid-launch.
     let fingerprint = verify_fingerprint(env, pack);
+    // The scan decision uses the state as it was before this run downloaded anything: files the
+    // content sync writes into the pack root must never vouch for a scan that did not run.
+    let scan_state = pack.load_verify_state();
     let mode = decide_launch_verify_mode(env, pack, fingerprint.as_deref());
     mmcl_log::debug(&tf!(
         "log.gameModPackLauncher.verifyMode",
@@ -350,7 +353,8 @@ pub async fn prepare(
         Some(pack.checked_pack_root()?),
         pack.launch_count().saturating_add(1),
     );
-    let prepared = prepare_with_context(env, pack, Arc::new(ctx), sink, bridge, cancel).await?;
+    let prepared =
+        prepare_with_context(env, pack, Arc::new(ctx), scan_state, sink, bridge, cancel).await?;
     if mode == VerifyMode::Full {
         write_verify_state(pack, fingerprint.as_deref());
     }
@@ -369,10 +373,12 @@ pub async fn verify_all_files_now(
     guard_loaded(pack)?;
     mmcl_log::debug(&tf!("log.gameModPackLauncher.forceFullVerify", pack.name()));
     let fingerprint = verify_fingerprint(env, pack);
+    let scan_state = pack.load_verify_state();
     let prepared = prepare_with_context(
         env,
         pack,
         Arc::new(PrepareContext::full_verify()),
+        scan_state,
         sink,
         bridge,
         cancel,
@@ -404,6 +410,7 @@ async fn prepare_with_context(
     env: &LaunchEnv,
     pack: &Arc<GameModPack>,
     ctx: Arc<PrepareContext>,
+    scan_state: Option<VerifyState>,
     sink: Arc<dyn ProgressSink>,
     bridge: Option<Arc<TrackerBridge>>,
     cancel: &CancelToken,
@@ -508,7 +515,7 @@ async fn prepare_with_context(
     if cancel.is_cancelled() {
         return Err(LaunchError::Cancelled);
     }
-    security_scan(env, pack, step(StepId::SecurityScan), cancel).await?;
+    security_scan(env, pack, scan_state, step(StepId::SecurityScan), cancel).await?;
     let classpath = command::merge_classpaths_loader_priority_vec(&loader_cp, &mc_files.classpath);
     Ok(Prepared {
         classpath,
@@ -646,14 +653,17 @@ fn scan_skip_reason(f: ScanFrequency) -> String {
     .into_owned()
 }
 
+/// The pre-launch scan. `state` is the pack's verify state captured before the run's content
+/// sync; it decides whether the scan is due and is the base of the state saved after a
+/// successful scan.
 async fn security_scan(
     env: &LaunchEnv,
     pack: &Arc<GameModPack>,
+    state: Option<VerifyState>,
     step: Step,
     cancel: &CancelToken,
 ) -> Result<()> {
     let freq = env.config.scan_frequency_for(pack.manifest_url());
-    let state = pack.load_verify_state();
     let sha = verify_fingerprint(env, pack);
     if !should_scan(freq, state.as_ref(), sha.as_deref(), now_ms()) {
         mmcl_log::debug(&tf!(
@@ -673,7 +683,12 @@ async fn security_scan(
         .await
     {
         Ok(()) => {
-            let fresh = VerifyState::successful_scan(pack.load_verify_state(), sha.as_deref());
+            // A scan cut short by a cancel is never recorded as a successful one.
+            if cancel.is_cancelled() {
+                step.failed(&t!("launch.error.scanInterrupted"));
+                return Err(lerr!("launch.error.scanInterrupted"));
+            }
+            let fresh = VerifyState::successful_scan(state, sha.as_deref());
             pack.save_verify_state(&fresh);
             step.sink
                 .end_section(&t!("gameModPackLauncher.progress.scanComplete"));

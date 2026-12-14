@@ -268,6 +268,40 @@ async fn imported_packs_skip_mod_sync() {
 }
 
 #[tokio::test]
+async fn initial_files_never_land_on_launcher_owned_paths() {
+    let d = tempfile::tempdir().unwrap();
+    let mut state = modf(".verify_state.json", b"{}", true, true);
+    state.sha256 = None;
+    let m = PackManifest {
+        pack_initial_files: Some(vec![
+            state,
+            modf(".Audit_Log.", b"x", true, true),
+            modf("bin/minecraft.jar", b"x", true, true),
+            modf("BIN/minecraft.jar.verified", b"x", true, true),
+            modf("libraries/a/b/1/b-1.jar", b"x", true, true),
+            modf("bin/natives/x.dll", b"x", true, true),
+            modf("options.txt", b"o", true, true),
+        ]),
+        pack_mods: Some(vec![]),
+        ..named("Owned")
+    };
+    let http = FakeHttp::new();
+    http.body("https://cdn.example/options.txt", b"o".to_vec());
+    let p = pack(d.path(), GameMode::Client, m);
+    FileSync::new(p.clone(), env(Side::Client, http.clone()))
+        .fetch_latest_initial_files()
+        .await
+        .unwrap();
+    let root = p.pack_root();
+    assert!(root.join("options.txt").is_file());
+    assert!(!root.join(crate::verify_state::VERIFY_STATE_FILE).exists());
+    assert!(!root.join("bin/minecraft.jar").exists());
+    assert!(!root.join("libraries").exists());
+    // Only the allowed file was requested.
+    assert_eq!(http.count("cdn.example"), 1, "{:?}", http.log.lock());
+}
+
+#[tokio::test]
 async fn server_mode_skips_resource_and_shader_packs() {
     let d = tempfile::tempdir().unwrap();
     let rp = ManifestFile {

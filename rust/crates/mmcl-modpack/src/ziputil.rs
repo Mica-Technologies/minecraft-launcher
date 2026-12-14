@@ -128,8 +128,11 @@ pub fn copy_capped(input: &mut dyn Read, target: &Path, remaining_total: u64) ->
     Ok(written)
 }
 
-/// Extracts every entry of `zip` into `dest` with Zip-Slip and bomb checks. `skip(name)`
+/// Extracts every entry of `zip` into `dest` with Zip-Slip and bomb checks. An entry that
+/// would land outside `dest` fails the extraction, even one `skip` would leave out. `skip(name)`
 /// (name with `/` separators) leaves an entry out; `on_file(name)` sees each extracted file.
+/// Importers pass a `skip` that applies [`crate::pack_path::is_pack_writable`] to the name
+/// relative to the pack root.
 pub fn extract_bounded<R: Read + Seek>(
     zip: &mut zip::ZipArchive<R>,
     dest: &Path,
@@ -149,11 +152,11 @@ pub fn extract_bounded<R: Read + Seek>(
         let mut entry = zip.by_index(i).map_err(io::Error::other)?;
         let raw = entry.name().to_string();
         let name = raw.replace('\\', "/");
+        let target = resolve_entry(&base, &name)
+            .ok_or_else(|| io::Error::other(tf!("importer.error.entryEscapes", &raw)))?;
         if skip(&name) || is_launcher_state_file(&name) {
             continue;
         }
-        let target = resolve_entry(&base, &name)
-            .ok_or_else(|| io::Error::other(tf!("importer.error.entryEscapes", &raw)))?;
         if entry.is_dir() || name.ends_with('/') {
             fs::create_dir_all(&target)?;
             continue;

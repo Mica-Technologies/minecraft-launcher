@@ -109,7 +109,13 @@ pub async fn import_zip(manager: &Arc<ModPackManager>, zip_file: &Path) -> Resul
         crate::ziputil::extract_bounded(
             &mut zip,
             &target,
-            |n| n == MARKER_FILENAME || n == MANIFEST_FILENAME,
+            // The pack root's dot-names and launcher-filled folders (bin, libraries, ...) are
+            // the launcher's own; an archive never supplies them.
+            |n| {
+                n == MARKER_FILENAME
+                    || n == MANIFEST_FILENAME
+                    || !crate::pack_path::is_pack_writable(n)
+            },
             |_| {},
         )
     })
@@ -188,10 +194,28 @@ mod tests {
                     br#"{"lastScannedAt":99999999999999,"verifiedAt":99999999999999}"#,
                 ),
                 ("mods/evil.jar", b"x"),
+                ("bin/minecraft.jar", b"x"),
+                ("bin/minecraft.jar.verified", b"x"),
+                ("Libraries/a/b.jar", b"x"),
+                ("natives/x.dll", b"x"),
+                (".audit_log", b"x"),
+                (".backups/x.zip", b"x"),
             ],
         );
         import_zip(&m, &z).await.unwrap();
         assert!(root.join("mods/evil.jar").is_file());
+        // (The launcher creates some of these folders itself; the archive's files are not in
+        // them.)
+        for owned in [
+            "bin/minecraft.jar",
+            "bin/minecraft.jar.verified",
+            "Libraries/a/b.jar",
+            "natives/x.dll",
+            ".audit_log",
+            ".backups/x.zip",
+        ] {
+            assert!(!root.join(owned).exists(), "{owned}");
+        }
         assert!(
             !root.join(crate::verify_state::VERIFY_STATE_FILE).exists(),
             "the first launch must verify and scan in full"

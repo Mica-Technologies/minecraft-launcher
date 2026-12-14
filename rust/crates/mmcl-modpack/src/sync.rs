@@ -393,11 +393,30 @@ impl FileSync {
         .await
     }
 
-    /// Syncs the initial files at the pack root.
+    /// Syncs the initial files at the pack root. They land beside the launcher's own sidecars
+    /// and the folders it fills itself, so an entry whose path names one of those
+    /// ([`crate::pack_path`]) is skipped with a log line rather than failing the launch.
     pub async fn fetch_latest_initial_files(&self) -> Result<()> {
         let root = self.guard_loaded()?;
+        let allowed: Option<Vec<ManifestFile>> =
+            self.pack.manifest().pack_initial_files.as_ref().map(|list| {
+                list.iter()
+                    .filter(|f| {
+                        let local = f.local.as_deref().unwrap_or("");
+                        let ok = crate::pack_path::is_pack_writable(local);
+                        if !ok {
+                            mmcl_log::warn_silent(&tf!(
+                                "log.gameModPackFileSync.initialFileRefused",
+                                local
+                            ));
+                        }
+                        ok
+                    })
+                    .cloned()
+                    .collect()
+            });
         self.sync_list(
-            self.pack.manifest().pack_initial_files.as_ref(),
+            allowed.as_ref(),
             root,
             "fileSync.progress.noInitialFiles",
             true,

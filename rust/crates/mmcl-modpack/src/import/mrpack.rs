@@ -355,7 +355,12 @@ pub fn extract_overrides<R: Read + Seek>(
         let res = crate::ziputil::extract_bounded(
             zip,
             &tmp,
-            |n| !n.starts_with(prefix),
+            // Only the override folder, and within it only what a pack may place in the pack
+            // root (no dot-names or launcher-filled folders such as bin or libraries).
+            |n| {
+                n.strip_prefix(prefix)
+                    .is_none_or(|rest| !crate::pack_path::is_pack_writable(rest))
+            },
             |n| {
                 if let Some(rest) = n.strip_prefix(prefix).and_then(|r| r.strip_prefix("mods/"))
                     && !rest.contains('/')
@@ -918,12 +923,19 @@ mod tests {
                 ("overrides/config/extra.cfg", b"cfg"),
                 ("overrides/mods/bundled.jar", b"jar"),
                 ("client-overrides/options.txt", b"opts"),
+                ("overrides/libraries/x/y.jar", b"lib"),
+                ("overrides/bin/minecraft.jar", b"mc"),
+                ("client-overrides/.verify_state.json", b"{}"),
+                ("overrides/.Audit_Log.", b"x"),
             ],
         );
         let r = import_mrpack_file(&paths, http.as_ref(), &f, Some("fab"), None)
             .await
             .unwrap();
         let root = paths.pack_install_dir("FabPack");
+        for owned in ["libraries", "bin", ".verify_state.json", ".audit_log"] {
+            assert!(!root.join(owned).exists(), "{owned}");
+        }
         assert_eq!(fs::read(root.join("config/extra.cfg")).unwrap(), b"cfg");
         assert_eq!(fs::read(root.join("options.txt")).unwrap(), b"opts");
         assert!(root.join("mods/bundled.jar").is_file());
