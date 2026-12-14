@@ -806,3 +806,26 @@ fn unicode_word_chars_do_not_extend_ascii_classes() {
         Some("com.example.FooException")
     );
 }
+
+#[test]
+fn only_the_bounded_end_of_huge_output_is_analysed() {
+    // One 5 MB line with no break: analysed quickly, cut to its last 2 MiB and 4096 chars.
+    let huge = format!(
+        "{}java.lang.OutOfMemoryError: Java heap space",
+        "a.".repeat(2_500_000)
+    );
+    let bounded = crate::analyze::bound_for_analysis(&huge);
+    assert_eq!(bounded.chars().count(), crate::analyze::MAX_ANALYSED_LINE);
+    let started = std::time::Instant::now();
+    let _ = analyze(Some(&huge), None, FAKE_EXIT_CODE, &Env::default());
+    assert!(started.elapsed() < std::time::Duration::from_secs(10));
+    // Only the end is kept; short lines and line breaks are untouched.
+    let many = format!("{}last line", "x\n".repeat(2 * 1024 * 1024));
+    let bounded = crate::analyze::bound_for_analysis(&many);
+    assert!(bounded.len() <= crate::analyze::MAX_ANALYSED_BYTES);
+    assert!(bounded.ends_with("x\nlast line"));
+    assert!(matches!(
+        crate::analyze::bound_for_analysis("a\nb"),
+        std::borrow::Cow::Borrowed("a\nb")
+    ));
+}

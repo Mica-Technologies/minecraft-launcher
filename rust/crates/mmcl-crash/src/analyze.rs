@@ -2,6 +2,7 @@
 
 //! The entry point: [`analyze`] runs the rule table over a crash text.
 
+use std::borrow::Cow;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::Path;
 
@@ -75,6 +76,8 @@ pub(crate) fn run_table(
     let Some(text) = text.filter(|t| !t.trim().is_empty()) else {
         return CrashDiagnosis::unknown(exit_code);
     };
+    let bounded = bound_for_analysis(text);
+    let text: &str = &bounded;
     let input = Input { text, pack, env };
     for detector in table {
         match catch_unwind(AssertUnwindSafe(|| (detector.detect)(&input))) {
@@ -89,6 +92,40 @@ pub(crate) fn run_table(
         Some(s) => CrashDiagnosis::unknown_with_suggestions(exit_code, vec![s]),
         None => CrashDiagnosis::unknown(exit_code),
     }
+}
+
+/// Most text the analyzer reads: the end of the output, where the crash is (2 MiB).
+pub const MAX_ANALYSED_BYTES: usize = 2 * 1024 * 1024;
+
+/// Longest line the analyzer reads, in characters; longer lines are cut (4 KiB).
+pub const MAX_ANALYSED_LINE: usize = 4096;
+
+/// Keeps the last [`MAX_ANALYSED_BYTES`] of the output (from a character boundary) and cuts
+/// every line to [`MAX_ANALYSED_LINE`] characters, so the detectors always run over a bounded
+/// text whatever the game printed. Borrows when nothing needs cutting.
+pub fn bound_for_analysis(text: &str) -> Cow<'_, str> {
+    let mut start = text.len().saturating_sub(MAX_ANALYSED_BYTES);
+    while !text.is_char_boundary(start) {
+        start += 1;
+    }
+    let tail = &text[start..];
+    let long_line = tail.split('\n').any(|line| {
+        line.len() > MAX_ANALYSED_LINE && line.chars().nth(MAX_ANALYSED_LINE).is_some()
+    });
+    if !long_line {
+        return Cow::Borrowed(tail);
+    }
+    let mut out = String::with_capacity(tail.len());
+    for (i, line) in tail.split('\n').enumerate() {
+        if i > 0 {
+            out.push('\n');
+        }
+        match line.char_indices().nth(MAX_ANALYSED_LINE) {
+            Some((cut, _)) => out.push_str(&line[..cut]),
+            None => out.push_str(line),
+        }
+    }
+    Cow::Owned(out)
 }
 
 fn panic_message(payload: &(dyn std::any::Any + Send)) -> String {
