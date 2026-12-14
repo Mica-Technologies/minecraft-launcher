@@ -510,6 +510,15 @@ impl PreparedMrpack {
     }
 
     /// The `.mrpack` on disk.
+    /// The file name under `imported-manifests/` this import's manifest is written to.
+    pub fn manifest_file_name(&self) -> String {
+        format!(
+            "modrinth-{}-{}.json",
+            sanitize_file_part(self.slug.as_deref(), "imported"),
+            sanitize_file_part(self.index.version_id.as_deref(), "unknown")
+        )
+    }
+
     pub fn archive(&self) -> &Path {
         &self.mrpack
     }
@@ -706,11 +715,7 @@ pub async fn finish_mrpack(paths: &DataPaths, prepared: PreparedMrpack) -> Resul
         &prepared.installer_hash,
         override_mods,
     );
-    let file = format!(
-        "modrinth-{}-{}.json",
-        sanitize_file_part(prepared.slug.as_deref(), "imported"),
-        sanitize_file_part(prepared.index.version_id.as_deref(), "unknown")
-    );
+    let file = prepared.manifest_file_name();
     let path: PathBuf = write_imported_manifest(
         paths,
         &file,
@@ -745,6 +750,7 @@ pub async fn install_prepared_mrpack(
     manager: &Arc<ModPackManager>,
     prepared: PreparedMrpack,
 ) -> Result<MrpackResult> {
+    super::ensure_folder_free(manager, &prepared.pack_name(), &prepared.manifest_file_name())?;
     let r = finish_mrpack(manager.paths(), prepared).await?;
     register(manager, &r.local_manifest_url).await?;
     Ok(r)
@@ -783,9 +789,19 @@ pub async fn import_and_install_mrpack(
     icon_url: Option<&str>,
 ) -> Result<MrpackResult> {
     let http = manager.fetcher().http().clone();
-    let r = import_mrpack(manager.paths(), http.as_ref(), download_url, slug, icon_url).await?;
-    register(manager, &r.local_manifest_url).await?;
-    Ok(r)
+    let prepared = prepare_mrpack(manager.paths(), http.as_ref(), download_url, slug, icon_url).await?;
+    install_prepared_mrpack(manager, prepared).await
+}
+
+/// Imports a local `.mrpack` file and installs the result, refusing it before anything is
+/// extracted when its folder belongs to another installed pack.
+pub async fn import_and_install_mrpack_file(
+    manager: &Arc<ModPackManager>,
+    mrpack: &Path,
+) -> Result<MrpackResult> {
+    let http = manager.fetcher().http().clone();
+    let prepared = prepare_mrpack_file(manager.paths(), http.as_ref(), mrpack, None, None).await?;
+    install_prepared_mrpack(manager, prepared).await
 }
 
 #[cfg(test)]

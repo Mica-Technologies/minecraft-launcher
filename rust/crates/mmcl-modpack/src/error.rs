@@ -68,6 +68,9 @@ pub enum ModpackError {
     /// The pack name has no ASCII letters or digits, so it has no folder of its own.
     #[error("{}", tf!("modpack.error.emptyFolderName", .0))]
     EmptyFolderName(String),
+    /// The pack's folder already belongs to an installed pack from another manifest.
+    #[error("{}", tf!("modpack.error.folderInUse", .pack, .owner))]
+    FolderInUse { pack: String, owner: String },
     /// A download failed.
     #[error("{}", tf!("modpack.error.downloadFailed", .path.display().to_string(), .source.to_string()))]
     Download {
@@ -117,6 +120,7 @@ impl ModpackError {
             ModpackError::UnsupportedLoader(_) => "modpack.error.unsupportedLoader",
             ModpackError::NoLoaderFactory => "modpack.error.noLoaderFactory",
             ModpackError::EmptyFolderName(_) => "modpack.error.emptyFolderName",
+            ModpackError::FolderInUse { .. } => "modpack.error.folderInUse",
             ModpackError::Download { .. } => "modpack.error.downloadFailed",
             ModpackError::NotAvailable(_) => "modpack.error.notAvailable",
             ModpackError::PackRunning(_) => "notification.pack.running.uninstall",
@@ -161,6 +165,7 @@ impl ModpackError {
                 names.clone(),
             ],
             ModpackError::Download { path, source } => vec![p(path), source.to_string()],
+            ModpackError::FolderInUse { pack, owner } => vec![pack.clone(), owner.clone()],
             ModpackError::ModsTimedOut
             | ModpackError::ModsInterrupted
             | ModpackError::NoLoaderFactory => Vec::new(),

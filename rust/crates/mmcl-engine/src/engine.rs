@@ -2140,11 +2140,7 @@ impl Engine {
                 }
             }
             ImportRequest::MrpackFile(p) => {
-                let http: Arc<dyn PackHttp> = m.fetcher().http().clone();
-                let r =
-                    import::mrpack::import_mrpack_file(m.paths(), http.as_ref(), &p, None, None)
-                        .await?;
-                m.install_by_url(&r.local_manifest_url).await?;
+                let r = import::mrpack::import_and_install_mrpack_file(m, &p).await?;
                 (r.local_manifest_url, Some(r.mod_count))
             }
             ImportRequest::ZipFile(p) => (import::zip::import_zip(m, &p).await?, None),

@@ -81,6 +81,43 @@ pub(crate) fn replace_by_url(
     }
 }
 
+/// The installed pack, from another manifest, whose folder a pack named into `folder` (its
+/// sanitized name) would use, compared without regard to case: folder names keep only a
+/// name's letters and digits, and Windows and macOS ignore case. The same URL is the same pack
+/// (an update), never a collision. An empty folder name owns nothing (such a pack has no
+/// folder of its own and is refused elsewhere).
+pub(crate) fn folder_owner_by_name(
+    folder: &str,
+    url: Option<&str>,
+    installed: &[Arc<GameModPack>],
+) -> Option<Arc<GameModPack>> {
+    if folder.is_empty() {
+        return None;
+    }
+    let key = folder.to_ascii_lowercase();
+    installed
+        .iter()
+        .find(|o| o.manifest_url() != url && o.sanitized_name().to_ascii_lowercase() == key)
+        .cloned()
+}
+
+/// [`folder_owner_by_name`] for a loaded pack (never the pack itself).
+pub(crate) fn folder_owner(
+    candidate: &Arc<GameModPack>,
+    installed: &[Arc<GameModPack>],
+) -> Option<Arc<GameModPack>> {
+    let others: Vec<Arc<GameModPack>> = installed
+        .iter()
+        .filter(|o| !Arc::ptr_eq(o, candidate))
+        .cloned()
+        .collect();
+    folder_owner_by_name(
+        &candidate.sanitized_name(),
+        candidate.manifest_url(),
+        &others,
+    )
+}
+
 /// The uninstall sequence with its guard: refuse an active pack before touching anything;
 /// otherwise delete the folder when asked (a failure there does not stop the uninstall), then
 /// unregister.
@@ -497,7 +534,7 @@ impl ModPackManager {
                     if !me.installed_urls().contains(&u) {
                         return;
                     }
-                    let fresh = me.fetcher.get(&u, true).await;
+                    let fresh = me.fetcher.get(&u, false).await;
                     if fresh.is_failed_load() {
                         mmcl_log::warn_silent(&tf!(
                             "log.gameModPackManager.revalidateUnusable",
@@ -505,9 +542,35 @@ impl ModPackManager {
                         ));
                         return;
                     }
+                    // A refreshed manifest must not move this pack into another pack's folder:
+                    // keep the current version.
+                    let collides = |v: &[Arc<GameModPack>]| match folder_owner(&fresh, v) {
+                        Some(owner) => {
+                            mmcl_log::warn_silent(&tf!(
+                                "modpack.error.folderInUse",
+                                fresh.name(),
+                                owner.name()
+                            ));
+                            true
+                        }
+                        None => false,
+                    };
+                    if collides(&me.installed.load()) {
+                        return;
+                    }
+                    if let Err(e) = me.fetcher.prepare_installed(&u, &fresh).await {
+                        mmcl_log::warn_silent(&tf!(
+                            "log.gameModPackManager.revalidateUnusable",
+                            &u
+                        ));
+                        mmcl_log::warn_silent(&e.to_string());
+                        return;
+                    }
                     update_log::record_remote_version_seen(&fresh);
                     me.mutate_installed(|v| {
-                        replace_by_url(v, &u, fresh);
+                        if !collides(v) {
+                            replace_by_url(v, &u, fresh.clone());
+                        }
                     });
                 }
             }))
@@ -603,9 +666,13 @@ impl ModPackManager {
     }
 
     /// Adds (or replaces in place, by URL) a pack, saves and reloads.
-    pub async fn install(self: &Arc<Self>, pack: Arc<GameModPack>) {
+    ///
+    /// Refused (with [`ModpackError::FolderInUse`], logged) when the pack's folder belongs to
+    /// an installed pack from another manifest.
+    pub async fn install(self: &Arc<Self>, pack: Arc<GameModPack>) -> Result<()> {
         {
             let _op = self.op_lock.lock().await;
+            self.ensure_folder_free(&pack)?;
             match pack.manifest_url().map(str::to_string) {
                 Some(u) => self.mutate_installed(|v| replace_or_append_by_url(v, &u, pack.clone())),
                 None => self.mutate_installed(|v| v.push(pack.clone())),
@@ -613,22 +680,58 @@ impl ModPackManager {
             self.save_to_config();
         }
         self.fetch_mod_pack_info().await;
+        Ok(())
+    }
+
+    /// [`ModpackError::FolderInUse`] (logged) when `pack`'s folder belongs to an installed
+    /// pack from another manifest.
+    fn ensure_folder_free(&self, pack: &Arc<GameModPack>) -> Result<()> {
+        match folder_owner(pack, &self.installed.load()) {
+            Some(owner) => Err(self.folder_in_use(pack.name(), owner.name())),
+            None => Ok(()),
+        }
+    }
+
+    /// [`ModpackError::FolderInUse`] (logged) when a pack named `name`, loaded from `url`,
+    /// would use the folder of an installed pack from another manifest. For importers, which
+    /// fill the folder before the pack is installed.
+    pub fn ensure_folder_free_for(&self, name: &str, url: &str) -> Result<()> {
+        let folder: String = name.chars().filter(char::is_ascii_alphanumeric).collect();
+        match folder_owner_by_name(&folder, Some(url), &self.installed.load()) {
+            Some(owner) => Err(self.folder_in_use(name.to_string(), owner.name())),
+            None => Ok(()),
+        }
+    }
+
+    fn folder_in_use(&self, pack: String, owner: String) -> ModpackError {
+        let e = ModpackError::FolderInUse { pack, owner };
+        mmcl_log::error_silent(&e.to_string());
+        e
     }
 
     /// Fetches and installs `url`. Backs up the existing install first when the URL is
     /// already installed. A failed fetch is refused for a new install, and an existing entry is
     /// kept when its update fetch fails.
+    ///
+    /// A pack whose folder belongs to an installed pack from another manifest is refused
+    /// before anything is written to that folder.
     pub async fn install_by_url(self: &Arc<Self>, url: &str) -> Result<Arc<GameModPack>> {
-        let pack = self.fetcher.get(url, true).await;
+        let pack = self.fetcher.get(url, false).await;
         if let Some(err) = pack.failed_error() {
             mmcl_log::error_silent(&tf!("log.gameModPackManager.unableToInstallModPack", url));
             return Err(ModpackError::Manifest(err.to_string()));
+        }
+        self.ensure_folder_free(&pack)?;
+        if let Err(e) = self.fetcher.prepare_installed(url, &pack).await {
+            mmcl_log::error_silent(&tf!("log.gameModPackManager.unableToInstallModPack", url));
+            mmcl_log::error_silent(&e.to_string());
+            return Err(ModpackError::Manifest(e.to_string()));
         }
         if self.installed_urls().iter().any(|u| u == url) {
             let policy = BackupPolicy::from_config(&self.config);
             backup::backup_before_update(&pack, &policy);
         }
-        self.install(pack.clone()).await;
+        self.install(pack.clone()).await?;
         Ok(pack)
     }
 
@@ -649,7 +752,7 @@ impl ModPackManager {
         match p.manifest_url().map(str::to_string) {
             Some(u) => self.install_by_url(&u).await,
             None => {
-                self.install(p.clone()).await;
+                self.install(p.clone()).await?;
                 Ok(p)
             }
         }

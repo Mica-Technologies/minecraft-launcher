@@ -102,6 +102,8 @@ pub async fn import_zip(manager: &Arc<ModPackManager>, zip_file: &Path) -> Resul
     if folder.is_empty() {
         return Err(ModpackError::EmptyFolderName(name));
     }
+    let manifest_file = format!("zip-{}.json", sanitize_file_part(Some(&folder), "unknown"));
+    super::ensure_folder_free(manager, &name, &manifest_file)?;
     let paths = manager.paths().clone();
     let install = paths.pack_install_dir(&folder);
     let target = install.clone();
@@ -121,11 +123,7 @@ pub async fn import_zip(manager: &Arc<ModPackManager>, zip_file: &Path) -> Resul
     })
     .await?
     .map_err(|e| read_err(&e))?;
-    let path = write_imported_manifest(
-        &paths,
-        &format!("zip-{}.json", sanitize_file_part(Some(&folder), "unknown")),
-        &body,
-    )
+    let path = write_imported_manifest(&paths, &manifest_file, &body)
     .map_err(|e| read_err(&e))?;
     mmcl_log::std(&tf!(
         "log.zipImporter.wroteManifest",
@@ -169,6 +167,27 @@ mod tests {
                 .ends_with("zip-RoundTrip.json")
         );
         assert!(m.installed_by_url(&url).is_some());
+        // Importing the same export again updates the same pack.
+        assert_eq!(import_zip(&m, &z).await.unwrap(), url);
+        // Another pack whose name keeps the same letters is refused before it writes a file.
+        let other = d.path().join("o.zip");
+        write_zip(
+            &other,
+            &[
+                (MARKER_FILENAME, br#"{"format":"mica-export-v2"}"#),
+                (
+                    MANIFEST_FILENAME,
+                    br#"{"packName":"round-trip","packMods":[]}"#,
+                ),
+                ("config/a.cfg", b"overwritten"),
+                ("config/b.cfg", b"b"),
+            ],
+        );
+        let e = import_zip(&m, &other).await.unwrap_err();
+        assert_eq!(e.key(), "modpack.error.folderInUse");
+        assert_eq!(fs::read(root.join("config/a.cfg")).unwrap(), b"a");
+        assert!(!root.join("config/b.cfg").exists());
+        assert_eq!(m.installed_snapshot().len(), 1);
     }
 
     #[tokio::test]

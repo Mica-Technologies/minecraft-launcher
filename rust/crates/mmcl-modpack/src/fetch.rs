@@ -366,24 +366,31 @@ impl ManifestFetcher {
             self.commit_cache(url, &body, p);
         }
         if create_environment {
-            pack.prepare_environment()?;
-            if !self.http.is_offline()
-                && !pack
-                    .environment()
-                    .cache_images(&pack, self.http.as_ref())
-                    .await
-            {
-                mmcl_log::warn_silent(&tf!(
-                    "log.gameModPackFetcher.imageCacheFailed",
-                    url,
-                    t!("modpack.error.imagesNotCached")
-                ));
-            }
-            // Only installed loads (the ones that get an environment) belong in the index;
-            // the available list's fetches would otherwise fill it with packs never installed.
-            self.upsert_index(url, &pack);
+            self.prepare_installed(url, &pack).await?;
         }
         Ok(pack)
+    }
+
+    /// What `get(url, true)` adds to a plain load: the pack's folders, its cached images and
+    /// its install-index entry. For callers that check a loaded pack before it touches disk.
+    pub async fn prepare_installed(&self, url: &str, pack: &Arc<GameModPack>) -> Result<()> {
+        pack.prepare_environment()?;
+        if !self.http.is_offline()
+            && !pack
+                .environment()
+                .cache_images(pack, self.http.as_ref())
+                .await
+        {
+            mmcl_log::warn_silent(&tf!(
+                "log.gameModPackFetcher.imageCacheFailed",
+                url,
+                t!("modpack.error.imagesNotCached")
+            ));
+        }
+        // Only installed loads (the ones that get an environment) belong in the index;
+        // the available list's fetches would otherwise fill it with packs never installed.
+        self.upsert_index(url, pack);
+        Ok(())
     }
 
     /// Loads `url` from disk only (a `file:` manifest or the cache). `None` on any error.

@@ -241,3 +241,61 @@ async fn a_url_listed_twice_in_config_leaves_no_stub_behind() {
     let found = m.installed_by_friendly_name("A: 1").unwrap();
     assert!(!found.is_stub(), "the last match is the loaded pack");
 }
+
+#[tokio::test]
+async fn a_pack_never_shares_another_installed_packs_folder() {
+    let d = tempfile::tempdir().unwrap();
+    let (m, http) = mgr(d.path());
+    http.body(
+        "https://list.example/installable.json",
+        r#"{"available":[]}"#,
+    );
+    http.body("https://h/a.mmcjson", body("Alto", "1"));
+    http.body("https://h/b.mmcjson", body("alto!", "1"));
+    let a = m.install_by_url("https://h/a.mmcjson").await.unwrap();
+    let e = m.install_by_url("https://h/b.mmcjson").await.unwrap_err();
+    assert_eq!(e.key(), "modpack.error.folderInUse");
+    assert_eq!(e.args(), ["alto!", "Alto"]);
+    assert_eq!(m.config().installed_mod_packs(), ["https://h/a.mmcjson"]);
+    assert!(
+        InstallIndex::load(&m.paths().install_index_file())
+            .get("https://h/b.mmcjson")
+            .is_none()
+    );
+    // The same URL is an update of the same pack, never a collision.
+    m.install_by_url("https://h/a.mmcjson").await.unwrap();
+    assert_eq!(m.installed_snapshot().len(), 1);
+    // Importers ask before they extract anything.
+    assert!(m.ensure_folder_free_for("ALTO", "file:///x.json").is_err());
+    assert!(
+        m.ensure_folder_free_for("Alto", a.manifest_url().unwrap())
+            .is_ok()
+    );
+    assert!(m.ensure_folder_free_for("Other", "file:///x.json").is_ok());
+}
+
+#[tokio::test]
+async fn a_refreshed_manifest_never_moves_a_pack_into_another_packs_folder() {
+    let d = tempfile::tempdir().unwrap();
+    let (m, http) = mgr(d.path());
+    http.body(
+        "https://list.example/installable.json",
+        r#"{"available":[]}"#,
+    );
+    http.body("https://h/a.mmcjson", body("Alto", "1"));
+    http.on("https://h/b.mmcjson", Reply::Body(body("Beta", "1").into()));
+    m.install_by_url("https://h/a.mmcjson").await.unwrap();
+    m.install_by_url("https://h/b.mmcjson").await.unwrap();
+    if let Some(f) = m.installed_revalidate() {
+        f.await;
+    }
+    http.on("https://h/b.mmcjson", Reply::Body(body("ALTO", "2").into()));
+    // A fresh manager: phase 1 loads from the cache, phase 2 fetches the colliding version.
+    let f = ManifestFetcher::new(m.paths().clone(), http.clone()).with_notifier(Arc::new(|_, _| {}));
+    let m2 = ModPackManager::with_fetcher(f, m.config().clone());
+    let before = http.count("https://h/b.mmcjson");
+    m2.fetch_installed(true).await;
+    assert!(http.count("https://h/b.mmcjson") > before, "the refresh ran");
+    let names: Vec<String> = m2.installed_snapshot().iter().map(|p| p.name()).collect();
+    assert_eq!(names, ["Alto", "Beta"]);
+}

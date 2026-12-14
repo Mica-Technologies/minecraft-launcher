@@ -78,6 +78,22 @@ pub(crate) fn write_imported_manifest(
     Ok(path)
 }
 
+/// The `file:` URL [`write_imported_manifest`] gives `file_name`, known before it is written.
+pub(crate) fn imported_manifest_url(paths: &DataPaths, file_name: &str) -> String {
+    crate::fetch::path_to_file_url(&paths.imported_manifests_dir().join(file_name))
+}
+
+/// Refuses an import named `name`, to be installed from `imported-manifests/<file_name>`,
+/// whose folder belongs to an installed pack from another manifest. Runs before anything is
+/// extracted into that folder.
+pub(crate) fn ensure_folder_free(
+    manager: &ModPackManager,
+    name: &str,
+    file_name: &str,
+) -> Result<()> {
+    manager.ensure_folder_free_for(name, &imported_manifest_url(manager.paths(), file_name))
+}
+
 /// Installs an imported manifest by URL, wrapping a failure in `importer.error.registerFailed`.
 pub(crate) async fn register(
     manager: &Arc<ModPackManager>,

@@ -231,6 +231,11 @@ pub async fn import_zip(manager: &Arc<ModPackManager>, zip_file: &Path) -> Resul
         name = "TechnicPack".into();
         folder = name.clone();
     }
+    let manifest_file = format!(
+        "technic-server-{}.json",
+        sanitize_file_part(Some(&folder), "unknown")
+    );
+    super::ensure_folder_free(manager, &name, &manifest_file)?;
     let paths = manager.paths().clone();
     let install = paths.pack_install_dir(&folder);
     let mut zip = ::zip::ZipArchive::new(File::open(zip_file).map_err(|e| read_err(&e))?)
@@ -306,10 +311,7 @@ pub async fn import_zip(manager: &Arc<ModPackManager>, zip_file: &Path) -> Resul
     let manifest = build_manifest(&name, &version, &mods, loader.as_ref());
     let path = write_imported_manifest(
         &paths,
-        &format!(
-            "technic-server-{}.json",
-            sanitize_file_part(Some(&folder), "unknown")
-        ),
+        &manifest_file,
         &mmcl_manifest::gson::to_compact_string(&manifest),
     )
     .map_err(|e| read_err(&e))?;
