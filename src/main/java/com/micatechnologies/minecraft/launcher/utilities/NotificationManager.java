@@ -87,8 +87,12 @@ public final class NotificationManager
         display( title, body, TrayIcon.MessageType.ERROR );
     }
 
-    private static synchronized void display( String title, String body, TrayIcon.MessageType type )
+    private static synchronized void display( String rawTitle, String rawBody, TrayIcon.MessageType type )
     {
+        // Titles and bodies can carry pack or network text (names, error messages): every
+        // path below shows them cleaned of control and direction-override characters, capped.
+        String title = UntrustedText.singleLine( rawTitle == null ? "" : rawTitle, UntrustedText.MAX_TITLE_CHARS );
+        String body = rawBody == null ? null : UntrustedText.multiLine( rawBody, MAX_NOTIFY_BODY_CHARS );
         if ( disabled || !ensureInitialized() ) {
             fallback( title, body, type );
             return;
