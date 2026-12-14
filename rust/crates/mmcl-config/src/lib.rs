@@ -5,7 +5,7 @@
 //! - [`ConfigStore`]: the document, Gson-compatible typed reads ([`coerce`]), debounced atomic
 //!   owner-only writes, corrupt-file quarantine, first-run defaults.
 //! - [`Config`]: the typed facade, one getter/setter pair per key; defaults in [`keys`].
-//! - [`migrate`]: schema migrations (v5 resizable windows, v6 `.mmcjson` URLs, v7 JVM args).
+//! - [`migrate`]: schema migrations (v5 resizable windows, v6 `.mmcjson` URLs, v7 JVM args, v8 Discord invites off).
 //! - [`ScanFrequency`], [`SecretCipher`] (the injected cipher for the CurseForge key).
 //! - [`global`] / [`install_global`]: the process-wide config, set once by `mmcl-app` after the
 //!   game mode (and so the data folder) is known.
