@@ -205,9 +205,8 @@ pub async fn latest_release(paths: &DataPaths) -> Result<Option<ReleaseInfo>, Do
     // Files are installed in-app only with hashes from the release's signed file list. Without
     // a valid one the release is still shown, as a link to its page.
     let fetch = |url: String, max: u64| async move {
-        crate::bounded::download_string_bounded(&url, max)
+        crate::bounded::download_bytes_bounded(&url, max)
             .await
-            .map(String::into_bytes)
             .map_err(|e| e.to_string())
     };
     let info = match crate::update_manifest::with_verified_hashes(

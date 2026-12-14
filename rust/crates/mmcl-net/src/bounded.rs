@@ -240,6 +240,20 @@ pub(crate) async fn bounded_string_with(
     Ok(String::from_utf8_lossy(&body).into_owned())
 }
 
+/// HTTPS-only bounded fetch of raw bytes, of any content type (release files such as the
+/// signed update list, which GitHub serves as `application/octet-stream` behind a redirect).
+pub async fn download_bytes_bounded(url: &str, max_bytes: u64) -> Result<Vec<u8>, DownloadError> {
+    let client = &clients()?.bounded;
+    let (resp, final_url) = final_hop(
+        walk(client, url, Scheme::HttpsOnly, &HeaderMap::new(), false).await?,
+        url,
+    )?;
+    check_status(&resp, &final_url)?;
+    let body = read_capped(resp, url, max_bytes).await?;
+    note_network_success();
+    Ok(body)
+}
+
 /// HTTPS-only bounded fetch with `If-None-Match` / `If-Modified-Since` from the stored
 /// validators (sent when non-blank). A 304 gives no body and the response's validators,
 /// falling back to the ones sent.
