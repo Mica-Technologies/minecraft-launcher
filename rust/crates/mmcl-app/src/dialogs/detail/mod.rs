@@ -2682,6 +2682,17 @@ impl model::UpdateLogDisplay {
 
 impl Render for DetailModal {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // Everything inside the card draws with the pack's colours, as Java's inline lookup
+        // colours reach every node under the detail card: the parts built here (held scope)
+        // and the shared widgets that render later, during layout (the element scope).
+        let scoped = mmcl_ui_kit::intern_tokens(self.pack_tokens(cx));
+        let card = mmcl_ui_kit::token_scope::with_tokens(scoped, || self.render_card(window, cx));
+        mmcl_ui_kit::token_scope(scoped, card)
+    }
+}
+
+impl DetailModal {
+    fn render_card(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let scale = mmcl_ui::scale::factor(cx).max(0.01);
         let vp = window.viewport_size();
         let (_, card_h) =
@@ -2783,6 +2794,7 @@ impl Render for DetailModal {
             .child(actions)
             .child(recheck)
             .children(overlay)
+            .into_any_element()
     }
 }
 
