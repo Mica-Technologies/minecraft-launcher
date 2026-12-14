@@ -577,6 +577,9 @@ public final class AccountManager
                     Logger.logErrorAsync( LocalizationManager.format( "log.accountStore.persistFailed", e.getMessage() ) );
                     session.remembered = false;
                     session.memoryAuthFile = gzippedAuthFile;
+                    // Do not leave a half-written account (its refresh token is written first)
+                    // that would come back signed in at the next start.
+                    store.remove( user.uuid() );
                 }
             }
             else {
@@ -610,9 +613,9 @@ public final class AccountManager
             if ( session == null ) {
                 return false;
             }
-            if ( session.remembered ) {
-                store.remove( uuid );
-            }
+            // Always clear the folder: a save that failed part-way may have left the refresh
+            // token on disk for an account marked not remembered.
+            store.remove( uuid );
             if ( uuid.equals( defaultUuid ) ) {
                 List< Session > rest = byRecentUse();
                 defaultUuid = rest.isEmpty() ? null : rest.get( 0 ).uuid;

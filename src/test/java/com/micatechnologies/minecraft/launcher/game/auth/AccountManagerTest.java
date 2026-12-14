@@ -126,6 +126,35 @@ class AccountManagerTest
     }
 
     @Test
+    void aSaveThatFailsPartWayLeavesNoAccountOnDisk() throws Exception
+    {
+        // A non-empty folder where cached_user.json goes makes the second write fail after
+        // the refresh token (player.mica) was already written.
+        Path blocker = tempDir.resolve( AccountStore.PROFILES_DIR ).resolve( uuid( 'a' ) )
+                              .resolve( AccountStore.CACHED_USER_FILE );
+        java.nio.file.Files.createDirectories( blocker );
+        java.nio.file.Files.writeString( blocker.resolve( "x" ), "x" );
+
+        AccountManager m = manager( inline );
+        m.addSignedIn( user( 'a', "token-a" ), authFile( "a" ), true );
+        assertFalse( m.account( uuid( 'a' ) ).remembered() );
+        assertFalse( java.nio.file.Files.exists( blocker.getParent() ), "the half-written folder is removed" );
+        assertTrue( manager( inline ).accounts().isEmpty(), "the account does not come back at the next start" );
+    }
+
+    @Test
+    void removingAnUnrememberedAccountStillClearsItsFolder() throws Exception
+    {
+        AccountManager m = manager( inline );
+        m.addSignedIn( user( 'a', "token-a" ), authFile( "a" ), false );
+        Path folder = tempDir.resolve( AccountStore.PROFILES_DIR ).resolve( uuid( 'a' ) );
+        java.nio.file.Files.createDirectories( folder );
+        java.nio.file.Files.writeString( folder.resolve( "player.mica" ), "left behind" );
+        assertTrue( m.remove( uuid( 'a' ) ) );
+        assertFalse( java.nio.file.Files.exists( folder ) );
+    }
+
+    @Test
     void aCachedUserForAnotherAccountIsNotLoadedIntoThisOne() throws Exception
     {
         AccountManager m = manager( inline );
