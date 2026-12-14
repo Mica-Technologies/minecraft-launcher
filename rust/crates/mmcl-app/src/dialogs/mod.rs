@@ -34,6 +34,7 @@ pub mod install_guard;
 pub mod launcher_update;
 pub mod mod_conflict;
 pub mod quick_start;
+pub mod scan_ack;
 pub mod widgets;
 
 use std::collections::HashMap;

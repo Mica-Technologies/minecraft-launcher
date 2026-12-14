@@ -38,7 +38,9 @@ mod i18n_keys;
 #[cfg(test)]
 mod test_support;
 
-pub use env::{Account, AuthArguments, HeapOverride, LaunchConfig, LaunchEnv, StaticConfig};
+pub use env::{
+    Account, AuthArguments, DefaultScanner, HeapOverride, LaunchConfig, LaunchEnv, StaticConfig,
+};
 pub use error::{LaunchError, Result};
 pub use loader::{
     LoaderFactory, LoaderKind, ModLoader, loader_of, open_loader, register_loader_factory,

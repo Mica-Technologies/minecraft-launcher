@@ -163,7 +163,7 @@ impl Fixture {
             config: Arc::new(StaticConfig::default()),
             tui: false,
             heap_override: HeapOverride::default(),
-            scanner: Arc::new(DefaultScanner),
+            scanner: Arc::new(DefaultScanner::default()),
         };
         Fixture {
             dir,

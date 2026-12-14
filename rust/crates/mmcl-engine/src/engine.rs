@@ -20,6 +20,7 @@ pub mod net_hooks;
 pub mod official_export;
 mod operations;
 mod optional_mods;
+pub mod scan_ack;
 pub mod steam;
 
 pub use net_hooks::OfflineHttp;
@@ -259,6 +260,8 @@ struct Inner {
     next_import: AtomicU64,
     /// Reloads the running web view sign-in's page ("Try again").
     sign_in_reloader: Mutex<Option<mmcl_auth::PageReloader>>,
+    /// The player's approvals of pack scan acknowledgements, and who asks for them.
+    scan_acks: Arc<scan_ack::EngineAckApprovals>,
 }
 
 impl Drop for Inner {
@@ -328,6 +331,13 @@ impl Engine {
             mmcl_launch::LaunchEnv::new(paths.clone(), runtimes.clone(), Arc::new(config.clone()));
         launch_env.tui = options.tui;
         launch_env.http = http.clone();
+        let scan_acks = Arc::new(scan_ack::EngineAckApprovals::new(
+            config.clone(),
+            paths.mode() == GameMode::Client,
+        ));
+        launch_env.scanner = Arc::new(mmcl_launch::DefaultScanner {
+            approvals: scan_acks.clone(),
+        });
         // First engine of the process wins (the factory is process-wide).
         mmcl_launch::register_loader_factory(launch_env.clone());
         let sessions = Arc::new(SessionStore::default());
@@ -368,6 +378,7 @@ impl Engine {
                 prepared_imports: Mutex::new(std::collections::BTreeMap::new()),
                 next_import: AtomicU64::new(1),
                 sign_in_reloader: Mutex::new(None),
+                scan_acks,
             }),
         };
         engine.wire();

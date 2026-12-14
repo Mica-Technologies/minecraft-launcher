@@ -192,6 +192,9 @@ pub(crate) fn setup_ui(cx: &mut App, engine: Engine, args: LauncherArgs) -> Arc<
     let gui = mmcl_ui::gui_handle(cx).expect("mmcl_ui::init installs the controller");
     crate::ui_sink::mark_gui_thread();
     mmcl_log::set_ui_sink(Arc::new(crate::ui_sink::GuiUiSink { gui: gui.clone() }));
+    engine.set_scan_ack_prompter(Arc::new(crate::dialogs::scan_ack::GpuiScanAckPrompter {
+        gui: gui.clone(),
+    }));
     let host = mmcl_mcp::live::EngineHost::new(
         engine.clone(),
         crate::dialogs::consent::GpuiConsentPresenter::prompt(gui.clone()),

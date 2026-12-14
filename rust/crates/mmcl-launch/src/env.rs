@@ -12,6 +12,7 @@ use mmcl_core::{DataPaths, GameMode};
 use mmcl_manifest::Side;
 use mmcl_manifest::optional::Choices;
 use mmcl_modpack::scan::ScanReport;
+use mmcl_modpack::scan::{AckApprovals, NoAckApprovals};
 use mmcl_modpack::{GameModPack, ModpackError, NetHttp, PackHttp, ScanFrequency};
 use mmcl_mojang::HostInfo;
 use mmcl_net::{CancelToken, DownloadPool};
@@ -130,9 +131,20 @@ pub trait PackScanner: Send + Sync {
     ) -> BoxFuture<'a, Result<ScanReport, ModpackError>>;
 }
 
-/// The real scanner: [`mmcl_modpack::scan::scan_pack_root`].
-#[derive(Clone, Copy, Debug, Default)]
-pub struct DefaultScanner;
+/// The real scanner: [`mmcl_modpack::scan::scan_pack_root`], with the player's approvals of
+/// pack acknowledgements (none and no one to ask by default).
+#[derive(Clone)]
+pub struct DefaultScanner {
+    pub approvals: Arc<dyn AckApprovals>,
+}
+
+impl Default for DefaultScanner {
+    fn default() -> Self {
+        DefaultScanner {
+            approvals: Arc::new(NoAckApprovals),
+        }
+    }
+}
 
 impl PackScanner for DefaultScanner {
     fn scan<'a>(
@@ -141,7 +153,12 @@ impl PackScanner for DefaultScanner {
         sink: Arc<dyn ProgressSink>,
         cancel: CancelToken,
     ) -> BoxFuture<'a, Result<ScanReport, ModpackError>> {
-        Box::pin(mmcl_modpack::scan::scan_pack_root(pack, sink, cancel))
+        Box::pin(mmcl_modpack::scan::scan_pack_root(
+            pack,
+            sink,
+            cancel,
+            self.approvals.as_ref(),
+        ))
     }
 }
 
@@ -262,7 +279,7 @@ impl LaunchEnv {
             config,
             tui: false,
             heap_override: HeapOverride::from_process(),
-            scanner: Arc::new(DefaultScanner),
+            scanner: Arc::new(DefaultScanner::default()),
         }
     }
 

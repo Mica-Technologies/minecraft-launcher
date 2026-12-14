@@ -289,6 +289,9 @@ pub const ALWAYS_VERIFY_ON_LAUNCH_DEFAULT: bool = false;
 pub const DEFAULT_SCAN_FREQUENCY_KEY: &str = "defaultScanFrequency";
 pub const SCAN_FREQUENCY_BY_PACK_KEY: &str = "scanFrequencyByPack";
 pub const ACCOUNT_OVERRIDE_BY_PACK_KEY: &str = "accountOverrideByPack";
+/// The scan findings the player allowed a pack's own acknowledgements to silence: pack
+/// manifest URL → [ `KIND|fileSha256|innerSha256|locator` ]. Shared with the Java launcher.
+pub const SCAN_ACK_APPROVALS_BY_PACK_KEY: &str = "scanAckApprovalsByPack";
 /// The player's optional-mod choices: pack settings key → { optional mod `local` → on/off }.
 /// A player setting: never written into a manifest.
 pub const OPTIONAL_MODS_BY_PACK_KEY: &str = "optionalModsByPack";
@@ -367,6 +370,7 @@ pub const ALL_KEYS: &[&str] = &[
     ALWAYS_VERIFY_BY_PACK_KEY,
     DEFAULT_SCAN_FREQUENCY_KEY,
     SCAN_FREQUENCY_BY_PACK_KEY,
+    SCAN_ACK_APPROVALS_BY_PACK_KEY,
     ACCOUNT_OVERRIDE_BY_PACK_KEY,
     OPTIONAL_MODS_BY_PACK_KEY,
     CURSEFORGE_API_KEY_KEY,

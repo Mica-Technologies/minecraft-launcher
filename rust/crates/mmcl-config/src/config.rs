@@ -839,6 +839,56 @@ impl Config {
             .unwrap_or_else(|| self.default_scan_frequency())
     }
 
+    /// Whether the player approved the scan finding with approval string `approval` for the
+    /// pack at `pack_url` (`scanAckApprovalsByPack[url]` holds it). Malformed entries count as
+    /// not approved.
+    pub fn is_scan_ack_approved(&self, pack_url: &str, approval: &str) -> bool {
+        if is_blank(pack_url) {
+            return false;
+        }
+        self.store
+            .read(|doc| match doc.get(SCAN_ACK_APPROVALS_BY_PACK_KEY) {
+                Some(Value::Object(map)) => match map.get(pack_url) {
+                    Some(Value::Array(list)) => list
+                        .iter()
+                        .any(|v| v.as_str().is_some_and(|s| s == approval)),
+                    _ => false,
+                },
+                _ => false,
+            })
+    }
+
+    /// Adds `approvals` to `scanAckApprovalsByPack[url]` (once each), keeping what is there. A
+    /// blank URL or an empty list is a no-op.
+    pub fn add_scan_ack_approvals(&self, pack_url: &str, approvals: &[String]) {
+        if is_blank(pack_url) || approvals.is_empty() {
+            return;
+        }
+        self.store.mutate(|doc| {
+            if !matches!(
+                doc.get(SCAN_ACK_APPROVALS_BY_PACK_KEY),
+                Some(Value::Object(_))
+            ) {
+                doc.insert(
+                    SCAN_ACK_APPROVALS_BY_PACK_KEY.to_string(),
+                    Value::Object(Map::new()),
+                );
+            }
+            if let Some(Value::Object(map)) = doc.get_mut(SCAN_ACK_APPROVALS_BY_PACK_KEY) {
+                if !matches!(map.get(pack_url), Some(Value::Array(_))) {
+                    map.insert(pack_url.to_string(), Value::Array(Vec::new()));
+                }
+                if let Some(Value::Array(list)) = map.get_mut(pack_url) {
+                    for a in approvals {
+                        if !list.iter().any(|v| v.as_str() == Some(a.as_str())) {
+                            list.push(Value::from(a.as_str()));
+                        }
+                    }
+                }
+            }
+        });
+    }
+
     /// `accountOverrideByPack[key]`: the account UUID a pack launches with, `None` for the
     /// default account (absent, `null`, blank or malformed).
     pub fn account_override_for_pack(&self, pack_key: &str) -> Option<String> {
