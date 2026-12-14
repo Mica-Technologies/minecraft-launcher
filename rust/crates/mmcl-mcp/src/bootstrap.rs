@@ -192,6 +192,8 @@ impl McpBootstrap {
         }
         let token = self.ensure_token();
         let endpoint = self.host.endpoint_file();
+        let grants = self.grants.clone();
+        server.set_on_session_ended(Some(Arc::new(move |id: &str| grants.revoke_session(id))));
         server.start(config.port(), Some(&endpoint), &token)?;
         if self.policies.ignores_unsigned_always_allow() {
             logging::warn("log.mcpBootstrap.unsignedPolicyIgnored", &[]);
@@ -458,7 +460,7 @@ mod tests {
         assert_eq!(e.port, b.port());
         assert_eq!(e.token, tok);
         b.start_if_enabled();
-        b.grants().grant("c", "t", u64::MAX);
+        b.grants().grant("s", "c", "t", "", u64::MAX);
         b.stop();
         assert!(!b.is_running());
         assert!(!h.endpoint_file().exists());

@@ -151,6 +151,16 @@ pub struct SessionSnapshot {
 #[derive(Default)]
 pub struct SessionRegistry {
     sessions: Mutex<IndexMap<String, Arc<Session>>>,
+    on_ended: Mutex<Option<Arc<dyn Fn(&str) + Send + Sync>>>,
+}
+
+/// Calls the hook for each ended session id, outside the registry lock.
+fn notify(hook: &Option<Arc<dyn Fn(&str) + Send + Sync>>, ended: Vec<String>) {
+    if let Some(h) = hook {
+        for id in ended {
+            h(&id);
+        }
+    }
 }
 
 /// 16 CSPRNG bytes as 32 lower-case hex characters: unguessable, so one client cannot adopt
@@ -166,12 +176,36 @@ impl SessionRegistry {
         SessionRegistry::default()
     }
 
+    /// Called with the id of every session that ends (closed, evicted, idle or cleared).
+    pub fn set_on_ended(&self, hook: Option<Arc<dyn Fn(&str) + Send + Sync>>) {
+        *self.on_ended.lock() = hook;
+    }
+
+    fn ended(&self, ids: Vec<String>) {
+        if !ids.is_empty() {
+            let hook = self.on_ended.lock().clone();
+            notify(&hook, ids);
+        }
+    }
+
+    fn take_idle(map: &mut IndexMap<String, Arc<Session>>, now_ms: u64) -> Vec<String> {
+        let idle: Vec<String> = map
+            .iter()
+            .filter(|(_, s)| s.is_idle(now_ms))
+            .map(|(k, _)| k.clone())
+            .collect();
+        for k in &idle {
+            map.shift_remove(k);
+        }
+        idle
+    }
+
     /// Registers a new session. Idle sessions are swept first; then, while the registry is
     /// full, the least recently active one is evicted (it gets 404 and re-initializes) rather
     /// than refusing the newcomer.
     pub fn create(&self, now_ms: u64) -> Arc<Session> {
         let mut map = self.sessions.lock();
-        map.retain(|_, s| !s.is_idle(now_ms));
+        let mut gone = Self::take_idle(&mut map, now_ms);
         while map.len() >= MAX_SESSIONS {
             let oldest = map
                 .iter()
@@ -180,6 +214,7 @@ impl SessionRegistry {
             match oldest {
                 Some(k) => {
                     map.shift_remove(&k);
+                    gone.push(k);
                 }
                 None => break,
             }
@@ -190,6 +225,8 @@ impl SessionRegistry {
         }
         let s = Arc::new(Session::new(id.clone(), now_ms));
         map.insert(id, s.clone());
+        drop(map);
+        self.ended(gone);
         s
     }
 
@@ -205,6 +242,8 @@ impl SessionRegistry {
         if s.is_idle(now_ms) {
             if map.get(id).is_some_and(|cur| Arc::ptr_eq(cur, &s)) {
                 map.shift_remove(id);
+                drop(map);
+                self.ended(vec![id.to_string()]);
             }
             return None;
         }
@@ -213,19 +252,24 @@ impl SessionRegistry {
 
     /// Ends a session; `true` when one was removed.
     pub fn remove(&self, id: &str) -> bool {
-        self.sessions.lock().shift_remove(id).is_some()
+        let removed = self.sessions.lock().shift_remove(id).is_some();
+        if removed {
+            self.ended(vec![id.to_string()]);
+        }
+        removed
     }
 
     /// Removes idle sessions; returns how many.
     pub fn evict_idle(&self, now_ms: u64) -> usize {
-        let mut map = self.sessions.lock();
-        let before = map.len();
-        map.retain(|_, s| !s.is_idle(now_ms));
-        before - map.len()
+        let gone = Self::take_idle(&mut self.sessions.lock(), now_ms);
+        let n = gone.len();
+        self.ended(gone);
+        n
     }
 
     pub fn clear(&self) {
-        self.sessions.lock().clear();
+        let gone: Vec<String> = self.sessions.lock().drain(..).map(|(k, _)| k).collect();
+        self.ended(gone);
     }
 
     /// Every session, oldest registration first.
@@ -350,6 +394,21 @@ mod tests {
         s.record_activity(3, true);
         assert_eq!(s.call_count(), 2);
         assert_eq!(s.last_activity_ms(), 3);
+    }
+
+    #[test]
+    fn every_ended_session_is_reported() {
+        let ended = Arc::new(parking_lot::Mutex::new(Vec::<String>::new()));
+        let r = SessionRegistry::new();
+        let e2 = ended.clone();
+        r.set_on_ended(Some(Arc::new(move |id: &str| {
+            e2.lock().push(id.to_string())
+        })));
+        let a = r.create(0);
+        let b = r.create(0);
+        r.remove(a.id());
+        r.clear();
+        assert_eq!(*ended.lock(), [a.id().to_string(), b.id().to_string()]);
     }
 
     #[test]

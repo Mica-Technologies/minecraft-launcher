@@ -679,6 +679,12 @@ impl Tool for MutatingTool {
         Ok(self.run(args))
     }
 
+    /// Installing fetches and later runs a pack from a URL: asked every time.
+    fn offers_session_grant(&self) -> bool {
+        self.kind != Kind::Install
+            && matches!(self.risk_class(), RiskClass::ReadOnly | RiskClass::Mutating)
+    }
+
     fn validate_before_approval(&self, args: &Args) -> Option<String> {
         self.gate(args)
     }
@@ -716,6 +722,30 @@ mod tests {
             ..LauncherStatus::default()
         };
         fx_with(v, StubActions::default())
+    }
+
+    #[test]
+    fn only_recoverable_changes_other_than_install_offer_a_session_grant() {
+        let f = fx();
+        for (tool, offered) in [
+            ("install_modpack", false),
+            ("uninstall_modpack", false),
+            ("launch_modpack", false),
+            ("stop_game", false),
+            ("create_modpack", true),
+            ("add_mod_to_modpack", true),
+        ] {
+            let Some(t) = f.reg.find(tool) else {
+                continue;
+            };
+            assert_eq!(t.offers_session_grant(), offered, "{tool}");
+        }
+        assert!(
+            !f.reg
+                .find("install_modpack")
+                .unwrap()
+                .offers_session_grant()
+        );
     }
 
     fn gate(f: &Fx, tool: &str, a: Value) -> Option<String> {

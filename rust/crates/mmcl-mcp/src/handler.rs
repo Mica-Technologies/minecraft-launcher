@@ -172,6 +172,11 @@ impl RequestHandler {
                 None,
             );
         };
+        if let Some(reason) =
+            crate::tools::arguments::rejection(&tool.input_schema(), params.get("arguments"))
+        {
+            return codec::error(id, codes::INVALID_PARAMS, &reason, None);
+        }
         let args = match params.get("arguments") {
             Some(Value::Object(o)) => o.clone(),
             _ => Args::new(),
@@ -454,7 +459,7 @@ mod tests {
             "Counts."
         }
         fn input_schema(&self) -> Value {
-            json!({"type":"object","properties":{}})
+            json!({"type":"object","properties":{"a":{"type":"integer"},"bad":{"type":"integer"}}})
         }
         fn risk_class(&self) -> RiskClass {
             RiskClass::Mutating
@@ -751,10 +756,22 @@ mod tests {
     }
 
     #[test]
-    fn non_object_arguments_read_as_empty() {
+    fn arguments_outside_the_schema_are_refused_before_approval() {
         let f = fx(true);
         init(&f);
         let r = call(&f, "counting", json!([1, 2]));
+        assert_eq!(code(&r), codes::INVALID_PARAMS);
+        assert_eq!(
+            r["error"]["message"],
+            json!("Tool arguments must be a JSON object")
+        );
+        let r = call(&f, "counting", json!({"other": 1}));
+        assert_eq!(code(&r), codes::INVALID_PARAMS);
+        let r = call(&f, "counting", json!({"a": [1]}));
+        assert_eq!(code(&r), codes::INVALID_PARAMS);
+        assert!(f.auth.seen.lock().is_empty(), "authorizer never consulted");
+        assert_eq!(f.tool.calls.load(Ordering::SeqCst), 0);
+        let r = call(&f, "counting", json!(null));
         assert!(
             r["result"]["content"][0]["text"]
                 .as_str()

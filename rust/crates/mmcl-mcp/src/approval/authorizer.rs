@@ -52,6 +52,7 @@ impl LauncherAuthorizer {
         &self,
         tool: &dyn Tool,
         ctx: &CallContext,
+        scope: &str,
     ) -> Result<(ApprovalRequest, Option<Policy>), BoxError> {
         let now = (self.clock)();
         let explicit = self.settings.policy_for(tool.name())?;
@@ -62,7 +63,7 @@ impl LauncherAuthorizer {
             auto_approve_read_only: self.settings.auto_approve_read_only()?,
             gui_available: catch_unwind(AssertUnwindSafe(|| self.prompt.is_available()))
                 .unwrap_or(false),
-            grant_expires_at_ms: self.grants.expiry_for(&ctx.client_name, tool.name()),
+            grant_expires_at_ms: self.grants.expiry_for(&ctx.session_id, tool.name(), scope),
             now_ms: now,
         };
         Ok((req, explicit))
@@ -81,7 +82,11 @@ fn consent_detail_of(tool: &dyn Tool, args: &Args) -> Option<String> {
 
 impl Authorizer for LauncherAuthorizer {
     fn authorize(&self, tool: &dyn Tool, ctx: &CallContext, args: &Args) -> bool {
-        let gathered = catch_unwind(AssertUnwindSafe(|| self.gather(tool, ctx)));
+        let scope = catch_unwind(AssertUnwindSafe(|| {
+            crate::tools::arguments::grant_scope(&tool.input_schema(), args)
+        }))
+        .unwrap_or_default();
+        let gathered = catch_unwind(AssertUnwindSafe(|| self.gather(tool, ctx, &scope)));
         let (req, explicit) = match gathered {
             Ok(Ok(v)) => v,
             Ok(Err(e)) => {
@@ -100,7 +105,10 @@ impl Authorizer for LauncherAuthorizer {
                 false
             }
             Decision::Prompt => {
-                let offer_session_grant = explicit != Some(Policy::Ask);
+                let offer_session_grant = explicit != Some(Policy::Ask)
+                    && catch_unwind(AssertUnwindSafe(|| tool.offers_session_grant()))
+                        .unwrap_or(false)
+                    && !ctx.session_id.trim().is_empty();
                 let request = ConsentRequest::new(
                     &ctx.client_name,
                     tool.name(),
@@ -120,8 +128,10 @@ impl Authorizer for LauncherAuthorizer {
                 if answer == Answer::AllowForSession && offer_session_grant {
                     let now = (self.clock)();
                     self.grants.grant(
+                        &ctx.session_id,
                         &ctx.client_name,
                         tool.name(),
+                        &scope,
                         now.saturating_add(DEFAULT_GRANT_TTL_MS),
                     );
                 }
@@ -308,10 +318,10 @@ mod tests {
     fn allow_for_session_grants_for_eight_hours() {
         let p = prompt(true, Answer::AllowForSession);
         let f = fixture(StubSettings::default(), p.clone());
-        let t = tool(RiskClass::Destructive);
+        let t = tool(RiskClass::Mutating);
         assert!(f.auth.authorize(&t, &ctx("Claude"), &Args::new()));
         assert_eq!(
-            f.grants.expiry_for("claude", "stub_tool"),
+            f.grants.expiry_for("sid", "stub_tool", ""),
             1_000 + DEFAULT_GRANT_TTL_MS
         );
         assert!(f.auth.authorize(&t, &ctx("Claude"), &Args::new()));
@@ -320,6 +330,31 @@ mod tests {
             1,
             "the grant answered the second call"
         );
+        // Another session with the same client name is asked again.
+        assert!(
+            f.auth
+                .authorize(&t, &CallContext::new("Claude", "other"), &Args::new())
+        );
+        assert_eq!(p.asked.load(Ordering::SeqCst), 2);
+    }
+
+    #[test]
+    fn destructive_and_execute_tools_are_never_offered_a_session_grant() {
+        for risk in [RiskClass::Destructive, RiskClass::Execute] {
+            let p = prompt(true, Answer::AllowForSession);
+            let f = fixture(StubSettings::default(), p.clone());
+            assert!(f.auth.authorize(&tool(risk), &ctx("c"), &Args::new()));
+            assert!(!p.last.lock().as_ref().unwrap().offer_session_grant);
+            assert!(f.grants.is_empty());
+        }
+        let p = prompt(true, Answer::AllowForSession);
+        let f = fixture(StubSettings::default(), p.clone());
+        let no_session = CallContext::new("c", "");
+        assert!(
+            f.auth
+                .authorize(&tool(RiskClass::Mutating), &no_session, &Args::new())
+        );
+        assert!(!p.last.lock().as_ref().unwrap().offer_session_grant);
     }
 
     #[test]
@@ -335,17 +370,20 @@ mod tests {
     }
 
     #[test]
-    fn grants_are_per_client_and_per_tool() {
+    fn grants_are_per_session_and_per_tool() {
         let p = prompt(true, Answer::AllowForSession);
         let f = fixture(StubSettings::default(), p.clone());
         let t = tool(RiskClass::Mutating);
-        f.auth.authorize(&t, &ctx("a"), &Args::new());
-        f.auth.authorize(&t, &ctx("b"), &Args::new());
+        f.auth
+            .authorize(&t, &CallContext::new("a", "s1"), &Args::new());
+        f.auth
+            .authorize(&t, &CallContext::new("a", "s2"), &Args::new());
         let other = StubTool {
             name: "other_tool",
             ..tool(RiskClass::Mutating)
         };
-        f.auth.authorize(&other, &ctx("a"), &Args::new());
+        f.auth
+            .authorize(&other, &CallContext::new("a", "s1"), &Args::new());
         assert_eq!(p.asked.load(Ordering::SeqCst), 3);
     }
 
@@ -380,7 +418,7 @@ mod tests {
             },
             p.clone(),
         );
-        f.grants.grant("c", "stub_tool", u64::MAX);
+        f.grants.grant("sid", "c", "stub_tool", "", u64::MAX);
         assert!(
             !f.auth
                 .authorize(&tool(RiskClass::ReadOnly), &ctx("c"), &Args::new())

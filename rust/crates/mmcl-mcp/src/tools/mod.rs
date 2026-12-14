@@ -16,6 +16,7 @@ use serde_json::{Map, Value};
 use crate::approval::RiskClass;
 use crate::{BoxError, McpError};
 
+pub mod arguments;
 pub mod authored;
 pub mod mutating;
 pub mod read_only;
@@ -66,6 +67,15 @@ pub trait Tool: Send + Sync {
     /// The content gate, run before approval: a refusal never becomes a prompt.
     fn validate_before_approval(&self, _args: &Args) -> Option<String> {
         None
+    }
+
+    /// Whether the consent prompt may offer "Allow for this session": read-only and mutating
+    /// tools yes, destructive and execute tools never.
+    fn offers_session_grant(&self) -> bool {
+        matches!(
+            self.risk_class(),
+            crate::approval::RiskClass::ReadOnly | crate::approval::RiskClass::Mutating
+        )
     }
 
     /// An extra line for the consent dialog. Must be bounded and not block for long.

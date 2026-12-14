@@ -2,9 +2,11 @@
 
 //! "Allow for this session" grants (Java `McpGrantStore`), in memory for one run.
 //!
-//! Keyed to the client's name, not its connection: clients reconnect often, and
-//! connection-scoped grants would re-prompt constantly and train click-through. All nameless
-//! clients share the `Unknown client` key, an accepted consequence of untrusted names.
+//! Keyed to the MCP session the launcher assigned at `initialize` (not the client's
+//! self-reported name, which any client can copy), the tool, and the scope: the call's
+//! declared arguments (see [`crate::tools::arguments::grant_scope`]). A later call is covered
+//! only by the same session, tool and byte-identical scope. A grant ends with its session or
+//! after its time, whichever is first; a reconnect is a new session and is asked again.
 
 use std::collections::HashMap;
 
@@ -13,17 +15,24 @@ use parking_lot::Mutex;
 /// One live grant.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Grant {
-    /// Normalized (trimmed, lower-case).
+    /// The client's name at the time, for display only.
     pub client_name: String,
     /// Normalized (trimmed, lower-case).
     pub tool_name: String,
     pub expires_at_ms: u64,
 }
 
+#[derive(Clone)]
+struct Entry {
+    client_name: String,
+    tool_name: String,
+    expires_at_ms: u64,
+}
+
 /// The grants.
 #[derive(Default)]
 pub struct GrantStore {
-    grants: Mutex<HashMap<String, u64>>,
+    grants: Mutex<HashMap<String, Entry>>,
 }
 
 fn normalize(s: &str) -> Option<String> {
@@ -31,10 +40,14 @@ fn normalize(s: &str) -> Option<String> {
     if n.is_empty() { None } else { Some(n) }
 }
 
-/// `client \0 tool`: NUL because a printable separator is ambiguous, and tool names cannot
-/// contain it.
-fn key(client: &str, tool: &str) -> Option<String> {
-    Some(format!("{}\0{}", normalize(client)?, normalize(tool)?))
+/// `session \0 tool \0 scope`: NUL because a printable separator is ambiguous; neither the
+/// session id (hex) nor a tool name can contain it, and the scope is the last part.
+fn key(session: &str, tool: &str, scope: &str) -> Option<String> {
+    let session = session.trim();
+    if session.is_empty() {
+        return None;
+    }
+    Some(format!("{session}\0{}\0{scope}", normalize(tool)?))
 }
 
 impl GrantStore {
@@ -42,35 +55,41 @@ impl GrantStore {
         GrantStore::default()
     }
 
-    /// Grants `tool` to `client` until `expires_at_ms`. Ignored for a blank name.
-    pub fn grant(&self, client: &str, tool: &str, expires_at_ms: u64) {
-        if let Some(k) = key(client, tool) {
-            self.grants.lock().insert(k, expires_at_ms);
-        }
+    /// Grants `tool` with exactly `scope` to `session` until `expires_at_ms`. Ignored for a
+    /// blank session or tool.
+    pub fn grant(&self, session: &str, client: &str, tool: &str, scope: &str, expires_at_ms: u64) {
+        let (Some(k), Some(t)) = (key(session, tool, scope), normalize(tool)) else {
+            return;
+        };
+        self.grants.lock().insert(
+            k,
+            Entry {
+                client_name: client.to_string(),
+                tool_name: t,
+                expires_at_ms,
+            },
+        );
     }
 
     /// When the grant expires; `0` when there is none.
-    pub fn expiry_for(&self, client: &str, tool: &str) -> u64 {
-        key(client, tool)
-            .and_then(|k| self.grants.lock().get(&k).copied())
+    pub fn expiry_for(&self, session: &str, tool: &str, scope: &str) -> u64 {
+        key(session, tool, scope)
+            .and_then(|k| self.grants.lock().get(&k).map(|e| e.expires_at_ms))
             .unwrap_or(0)
     }
 
     /// Removes grants expiring at or before `now_ms`.
     pub fn purge_expired(&self, now_ms: u64) {
-        self.grants.lock().retain(|_, &mut e| e > now_ms);
+        self.grants.lock().retain(|_, e| e.expires_at_ms > now_ms);
     }
 
     pub fn revoke_all(&self) {
         self.grants.lock().clear();
     }
 
-    /// Removes every grant held by `client`.
-    pub fn revoke_client(&self, client: &str) {
-        let Some(c) = normalize(client) else {
-            return;
-        };
-        let prefix = format!("{c}\0");
+    /// Removes every grant of `session` (it ended).
+    pub fn revoke_session(&self, session: &str) {
+        let prefix = format!("{}\0", session.trim());
         self.grants.lock().retain(|k, _| !k.starts_with(&prefix));
     }
 
@@ -79,15 +98,12 @@ impl GrantStore {
         let mut v: Vec<Grant> = self
             .grants
             .lock()
-            .iter()
-            .filter(|(_, e)| **e > now_ms)
-            .filter_map(|(k, e)| {
-                let (c, t) = k.split_once('\0')?;
-                Some(Grant {
-                    client_name: c.to_string(),
-                    tool_name: t.to_string(),
-                    expires_at_ms: *e,
-                })
+            .values()
+            .filter(|e| e.expires_at_ms > now_ms)
+            .map(|e| Grant {
+                client_name: e.client_name.clone(),
+                tool_name: e.tool_name.clone(),
+                expires_at_ms: e.expires_at_ms,
             })
             .collect();
         v.sort_by(|a, b| (&a.client_name, &a.tool_name).cmp(&(&b.client_name, &b.tool_name)));
@@ -108,36 +124,41 @@ impl GrantStore {
 mod tests {
     use super::*;
 
+    const SCOPE: &str = r#"[["friendlyName","Pack A"]]"#;
+
     #[test]
-    fn grants_are_case_and_space_insensitive() {
+    fn a_grant_covers_only_its_session_tool_and_exact_scope() {
         let g = GrantStore::new();
-        g.grant(" Claude ", "List_Modpacks", 100);
-        assert_eq!(g.expiry_for("claude", "list_modpacks"), 100);
-        assert_eq!(g.expiry_for("other", "list_modpacks"), 0);
-        assert_eq!(g.expiry_for("claude", "other"), 0);
+        g.grant("s1", "Claude", "Set_Optional_Mod", SCOPE, 100);
+        assert_eq!(g.expiry_for("s1", "set_optional_mod", SCOPE), 100);
+        assert_eq!(
+            g.expiry_for("s2", "set_optional_mod", SCOPE),
+            0,
+            "another session"
+        );
+        assert_eq!(g.expiry_for("s1", "other", SCOPE), 0);
+        assert_eq!(
+            g.expiry_for("s1", "set_optional_mod", r#"[["friendlyName","Pack B"]]"#),
+            0
+        );
+        assert_eq!(g.expiry_for("s1", "set_optional_mod", ""), 0);
+        assert_eq!(g.live_grants(0)[0].client_name, "Claude");
     }
 
     #[test]
-    fn blank_names_are_unusable() {
+    fn blank_sessions_and_tools_are_unusable() {
         let g = GrantStore::new();
-        g.grant("", "t", 100);
-        g.grant("c", "  ", 100);
+        g.grant("", "c", "t", "", 100);
+        g.grant("s", "c", "  ", "", 100);
         assert!(g.is_empty());
-        assert_eq!(g.expiry_for("", "t"), 0);
-    }
-
-    #[test]
-    fn the_separator_is_unambiguous() {
-        let g = GrantStore::new();
-        g.grant("a b", "c", 100);
-        assert_eq!(g.expiry_for("a", "b c"), 0);
+        assert_eq!(g.expiry_for("", "t", ""), 0);
     }
 
     #[test]
     fn purge_and_live_grants_skip_expired() {
         let g = GrantStore::new();
-        g.grant("c", "a", 10);
-        g.grant("c", "b", 20);
+        g.grant("s", "c", "a", "", 10);
+        g.grant("s", "c", "b", "", 20);
         assert_eq!(g.live_grants(10).len(), 1);
         assert_eq!(g.len(), 2);
         g.purge_expired(10);
@@ -146,14 +167,13 @@ mod tests {
     }
 
     #[test]
-    fn revoke_client_and_all() {
+    fn an_ended_session_loses_its_grants() {
         let g = GrantStore::new();
-        g.grant("one", "t", 10);
-        g.grant("one two", "t", 10);
-        g.grant("two", "t", 10);
-        g.revoke_client("ONE");
-        assert_eq!(g.expiry_for("one", "t"), 0);
-        assert_eq!(g.expiry_for("one two", "t"), 10);
+        g.grant("s1", "c", "t", "", 10);
+        g.grant("s10", "c", "t", "", 10);
+        g.revoke_session("s1");
+        assert_eq!(g.expiry_for("s1", "t", ""), 0);
+        assert_eq!(g.expiry_for("s10", "t", ""), 10);
         g.revoke_all();
         assert!(g.is_empty());
     }

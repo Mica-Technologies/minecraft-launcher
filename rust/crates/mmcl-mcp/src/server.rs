@@ -457,6 +457,11 @@ impl McpServer {
         self.state.lock().running.is_some()
     }
 
+    /// Called with the id of every session that ends (closed, evicted, idle or at stop).
+    pub fn set_on_session_ended(&self, hook: Option<Arc<dyn Fn(&str) + Send + Sync>>) {
+        self.core.sessions.set_on_ended(hook);
+    }
+
     /// The bound port; 0 when stopped.
     pub fn port(&self) -> u16 {
         self.state.lock().port
