@@ -394,6 +394,17 @@ impl Engine {
                     body,
                 )));
             }));
+        // A failed background fetch of the available list, or re-check of the installed packs,
+        // shows a warning instead of only reaching the log (Java `LauncherSession`).
+        let tx = i.events.clone();
+        i.packs
+            .set_background_error_listener(Some(Arc::new(move |message: &str, _err| {
+                let _ = tx.send(EngineEvent::Notification(Notification::new(
+                    NotificationKind::Warning,
+                    mmcl_i18n::t!("notification.session.backgroundTaskFailed.title"),
+                    message,
+                )));
+            })));
         let tx = i.events.clone();
         i.auth.accounts().add_listener(Arc::new(move || {
             let _ = tx.send(EngineEvent::AccountsChanged);
@@ -2430,6 +2441,33 @@ mod tests {
         );
         let e = Engine::new(o).unwrap();
         (rt, e)
+    }
+
+    #[test]
+    fn a_failed_background_pack_fetch_becomes_a_warning() {
+        let d = tempfile::tempdir().unwrap();
+        let (_rt, e) = quiet_engine(d.path());
+        let mut rx = e.subscribe();
+        let listener = e
+            .inner
+            .packs
+            .background_error_listener()
+            .expect("the engine listens for background failures");
+        listener(
+            "The modpack list could not be loaded",
+            &mmcl_modpack::ModpackError::Manifest("x".into()),
+        );
+        match rx.try_recv() {
+            Ok(EngineEvent::Notification(n)) => {
+                assert_eq!(n.kind, NotificationKind::Warning);
+                assert_eq!(
+                    n.title,
+                    mmcl_i18n::t!("notification.session.backgroundTaskFailed.title")
+                );
+                assert_eq!(n.body, "The modpack list could not be loaded");
+            }
+            other => panic!("expected a notification, got {other:?}"),
+        }
     }
 
     #[test]

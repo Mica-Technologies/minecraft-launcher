@@ -211,6 +211,11 @@ impl ModPackManager {
         *self.listener.write() = l;
     }
 
+    /// The listener for background fetch failures, if one is set.
+    pub fn background_error_listener(&self) -> Option<BackgroundErrorListener> {
+        self.listener.read().clone()
+    }
+
     /// Bumped whenever a list changes.
     pub fn subscribe(&self) -> watch::Receiver<u64> {
         self.version_tx.subscribe()
