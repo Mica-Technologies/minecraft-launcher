@@ -275,6 +275,9 @@ public class RuntimeManager
             if ( !manifestUrl.regionMatches( true, 0, "https://", 0, 8 ) ) {
                 throw new IOException( LocalizationManager.format( "runtime.error.manifestNotHttps", component ) );
             }
+            if ( manifestSha1 == null || !manifestSha1.matches( "[0-9a-fA-F]{40}" ) ) {
+                throw new IOException( LocalizationManager.format( "runtime.error.manifestNoHash", component ) );
+            }
             JsonObject versionObj = JsonHelper.getRequiredJsonObject( componentEntry, "version" );
             String versionName = JsonHelper.getRequiredString( versionObj, "name" );
 
@@ -303,8 +306,7 @@ public class RuntimeManager
             File manifestFile = new File( runtimeFolderPath, RuntimeConstants.RUNTIME_MANIFEST_FILE_NAME );
             NetworkUtilities.downloadFileFromURL( manifestUrl, manifestFile );
             // The index names the manifest's SHA-1; a manifest that does not match it is not used.
-            if ( manifestSha1 != null && !manifestSha1.isBlank()
-                    && !HashUtilities.verifySHA1( manifestFile, manifestSha1 ) ) {
+            if ( !HashUtilities.verifySHA1( manifestFile, manifestSha1 ) ) {
                 java.nio.file.Files.deleteIfExists( manifestFile.toPath() );
                 throw new IOException( LocalizationManager.format( "runtime.error.manifestHash", component ) );
             }
@@ -363,6 +365,9 @@ public class RuntimeManager
                     JsonObject rawDownload = JsonHelper.getRequiredJsonObject( downloads, "raw" );
                     final String sha1 = JsonHelper.getRequiredString( rawDownload, "sha1" );
                     final String url = JsonHelper.getRequiredString( rawDownload, "url" );
+                    if ( !url.regionMatches( true, 0, "https://", 0, 8 ) ) {
+                        throw new IOException( LocalizationManager.format( "runtime.error.fileNotHttps", component ) );
+                    }
                     final boolean executable = fileEntry.has( "executable" )
                             && fileEntry.get( "executable" ).getAsBoolean();
                     final String relativePathFinal = relativePath;
