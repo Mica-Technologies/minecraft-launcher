@@ -682,14 +682,18 @@ async fn security_scan(
         .scan(pack, step.sink.clone(), cancel.clone())
         .await
     {
-        Ok(()) => {
+        Ok(report) => {
             // A scan cut short by a cancel is never recorded as a successful one.
             if cancel.is_cancelled() {
                 step.failed(&t!("launch.error.scanInterrupted"));
                 return Err(lerr!("launch.error.scanInterrupted"));
             }
-            let fresh = VerifyState::successful_scan(state, sha.as_deref());
-            pack.save_verify_state(&fresh);
+            // An incomplete scan (files it could not read, already logged and shown) lets the
+            // launch go on but is not recorded, so the next launch scans again.
+            if report.is_complete() {
+                let fresh = VerifyState::successful_scan(state, sha.as_deref());
+                pack.save_verify_state(&fresh);
+            }
             step.sink
                 .end_section(&t!("gameModPackLauncher.progress.scanComplete"));
             step.done();

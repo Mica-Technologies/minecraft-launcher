@@ -160,12 +160,45 @@ pub fn evaluate(
     }
 }
 
-/// Scans the pack folder with both scanners and applies the pack's acknowledgements.
+/// A scan that did not block the launch.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ScanReport {
+    /// What the scan could not read, so did not cover (files, or `file!entry`).
+    pub unreadable: Vec<String>,
+}
+
+impl ScanReport {
+    /// `true` when the scan covered everything: only then is it recorded as done.
+    pub fn is_complete(&self) -> bool {
+        self.unreadable.is_empty()
+    }
+}
+
+/// Logs what the scan could not read, one silent line each, then one warning the user sees.
+/// Such a scan does not block the launch, but it is not recorded, so the next launch scans
+/// again.
+pub fn report_unreadable(pack_name: &str, unreadable: &[String]) {
+    if unreadable.is_empty() {
+        return;
+    }
+    for u in unreadable {
+        mmcl_log::warn_silent(&tf!("log.gameModPack.scanUnreadable", u));
+    }
+    mmcl_log::warn(&tf!(
+        "log.gameModPack.scanIncomplete",
+        pack_name,
+        unreadable.len().to_string()
+    ));
+}
+
+/// Scans the pack folder with both scanners and applies the pack's acknowledgements. A
+/// cancelled or failed pass is an error; files or classes that could not be read are listed
+/// in the report (and logged) instead.
 pub async fn scan_pack_root(
     pack: &GameModPack,
     sink: Arc<dyn ProgressSink>,
     cancel: CancelToken,
-) -> Result<()> {
+) -> Result<ScanReport> {
     let root = pack.checked_pack_root()?;
     let exclusions = mmcl_scan::filter_untrusted(pack.manifest().scan_exclusions());
     let threads = scan_threads();
@@ -192,24 +225,27 @@ pub async fn scan_pack_root(
     .map_err(|e| ModpackError::Scan(e.to_string()))?;
     let (r, ex) = (root.clone(), exclusions);
     let supplemental = crate::managed::blocking(move || {
-        mmcl_scan::supplemental::scan_folder(&r, &ex, threads, &cancel)
+        mmcl_scan::supplemental::scan_folder_report(&r, &ex, threads, &cancel)
     })
     .await?
-    .unwrap_or_else(|e| {
-        mmcl_log::warn_silent(&tf!(
+    .map_err(|e| {
+        ModpackError::Scan(tf!(
             "log.gameModPack.supplementalScanIoError",
-            e.kind().to_string()
-        ));
-        Vec::new()
-    });
+            e.to_string()
+        ))
+    })?;
     evaluate(
         &pack.name(),
         &root,
         &neko,
-        supplemental,
+        supplemental.findings,
         pack.manifest().scan_acknowledgements(),
         sink.as_ref(),
-    )
+    )?;
+    let mut unreadable = neko.unreadable;
+    unreadable.extend(supplemental.not_scanned);
+    report_unreadable(&pack.name(), &unreadable);
+    Ok(ScanReport { unreadable })
 }
 
 #[cfg(test)]
@@ -277,7 +313,7 @@ mod tests {
     fn neko_hits_always_block() {
         let neko = Results {
             stage1: vec!["/p/mods/evil.jar".into()],
-            stage2: vec![],
+            ..Default::default()
         };
         let ack = ScanAcknowledgement {
             file_sha256: Some("x".into()),
@@ -318,8 +354,16 @@ mod tests {
         );
         p.prepare_environment().unwrap();
         std::fs::write(p.mods_dir().join("notajar.txt"), "x").unwrap();
-        scan_pack_root(&p, Arc::new(NullSink), CancelToken::new())
+        let r = scan_pack_root(&p, Arc::new(NullSink), CancelToken::new())
             .await
             .unwrap();
+        assert!(r.is_complete());
+        // A jar the scanner cannot open does not block, but the scan is incomplete.
+        std::fs::write(p.mods_dir().join("broken.jar"), "not a zip").unwrap();
+        let r = scan_pack_root(&p, Arc::new(NullSink), CancelToken::new())
+            .await
+            .unwrap();
+        assert!(!r.is_complete());
+        assert!(r.unreadable[0].ends_with("broken.jar"));
     }
 }

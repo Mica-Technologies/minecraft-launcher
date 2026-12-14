@@ -8,9 +8,13 @@
 //!
 //! * the class reader does not gate on the class-file major version (ASM rejected classes newer
 //!   than it knew, a blind spot);
-//! * class reads go through the same 256 MiB zip-bomb ceiling as the supplemental scanner;
-//! * a truncated or malformed class counts as clean and the rest of the jar is still scanned (in
-//!   Java an unexpected parser exception aborted the whole jar, reporting it clean);
+//! * class reads go through the same 256 MiB ceiling as the supplemental scanner (a larger
+//!   entry has its first part scanned);
+//! * a jar that cannot be opened, or a class that cannot be read or decoded, is listed in
+//!   [`Results::unreadable`] and the rest of the jar is still scanned, as the Java scanner now
+//!   does: the caller treats such a scan as incomplete;
+//! * `.litemod` files, and `.zip` or zip-headed files under `mods/`, are scanned too, and so are
+//!   archives inside archives ([`crate::archive`]);
 //! * exclusions are matched with the supplemental scanner's normalised, separator-independent
 //!   rule (Java's Neko pass never matched `a/b` against `a\b` on Windows);
 //! * the stage 2 checks look at the **real** Startup folder and the **real**
@@ -30,9 +34,10 @@ use rayon::prelude::*;
 use thiserror::Error;
 use zip::ZipArchive;
 
+use crate::archive::{self, Nesting};
 use crate::classfile::{self, ClassFile, Insn, Operand, op};
 use crate::exclusion;
-use crate::supplemental::{self, has_jar_suffix, normalize_exclusions};
+use crate::supplemental::normalize_exclusions;
 use crate::walk::{self, WalkItem};
 
 /// What one Neko run found. Entries are path strings: stage 1 the infected jars as walked,
@@ -41,6 +46,9 @@ use crate::walk::{self, WalkItem};
 pub struct Results {
     pub stage1: Vec<String>,
     pub stage2: Vec<String>,
+    /// What the scan could not read in full, so did not cover: files, or entries as
+    /// `file!entry` (nested archives add more `!entry` parts). Not a detection.
+    pub unreadable: Vec<String>,
 }
 
 impl Results {
@@ -171,7 +179,7 @@ pub fn run_with_env<S: AsRef<str>>(
                 return;
             }
             processed += 1;
-            if has_jar_suffix(&path) {
+            if crate::archive::is_scan_target(dir, &path) {
                 jars.push(path);
             }
             if let Some(p) = progress {
@@ -198,6 +206,7 @@ pub fn run_with_env<S: AsRef<str>>(
     }
 
     let hits: Mutex<Vec<usize>> = Mutex::new(Vec::new());
+    let unreadable: Mutex<Vec<(usize, Vec<String>)>> = Mutex::new(Vec::new());
     pool.install(|| {
         jars.par_iter().enumerate().for_each(|(i, jar)| {
             if cancel.is_cancelled() {
@@ -213,14 +222,27 @@ pub fn run_with_env<S: AsRef<str>>(
                         .map(|n| n.to_string_lossy().into_owned())
                         .unwrap_or_default();
                     log(&tf!("scan.neko.scanningJar", name));
-                    if scan_jar_archive(&mut zip, jar, log) {
+                    let mut missed = Vec::new();
+                    if scan_archive(
+                        &mut zip,
+                        &jar.to_string_lossy(),
+                        log,
+                        &mut missed,
+                        &mut Nesting::top(),
+                    ) {
                         hits.lock().push(i);
+                    }
+                    if !missed.is_empty() {
+                        unreadable.lock().push((i, missed));
                     }
                 }
                 Err(e) => {
                     if emit_walk_errors {
                         log(&tf!("scan.neko.jarFailed", jar.display().to_string(), e));
                     }
+                    unreadable
+                        .lock()
+                        .push((i, vec![jar.to_string_lossy().into_owned()]));
                 }
             }
         });
@@ -234,6 +256,9 @@ pub fn run_with_env<S: AsRef<str>>(
         .into_iter()
         .map(|i| jars[i].to_string_lossy().into_owned())
         .collect();
+    let mut unreadable = unreadable.into_inner();
+    unreadable.sort_by_key(|(i, _)| *i);
+    let unreadable: Vec<String> = unreadable.into_iter().flat_map(|(_, u)| u).collect();
     log(&tf!("scan.neko.stage1Complete", ms(stage1_start)));
 
     let stage2_start = Instant::now();
@@ -242,7 +267,11 @@ pub fn run_with_env<S: AsRef<str>>(
     log(&tf!("scan.neko.stage2Complete", ms(stage2_start)));
     log(&tf!("scan.neko.complete", ms(start)));
 
-    Ok(Results { stage1, stage2 })
+    Ok(Results {
+        stage1,
+        stage2,
+        unreadable,
+    })
 }
 
 /// Milliseconds since `t`, as a string (no locale digit grouping).
@@ -258,34 +287,126 @@ pub fn scan_jar(path: &Path, log: &(dyn Fn(&str) + Sync)) -> io::Result<bool> {
     Ok(scan_jar_archive(&mut zip, path, log))
 }
 
-/// Scans the `.class` entries (case-sensitive suffix, as Java) of an open jar, stopping at the
-/// first infected class. Unreadable classes are logged and count as clean.
+/// Scans the `.class` entries (case-sensitive suffix, as Java) of an open jar, and the archives
+/// inside it, stopping at the first infected class. What cannot be read is logged and skipped.
 pub fn scan_jar_archive<R: Read + Seek>(
     zip: &mut ZipArchive<R>,
     path: &Path,
     log: &(dyn Fn(&str) + Sync),
 ) -> bool {
+    scan_jar_archive_reporting(zip, path, log).0
+}
+
+/// [`scan_jar_archive`], also returning what could not be read (as `file!entry`; see
+/// [`Results::unreadable`]).
+pub fn scan_jar_archive_reporting<R: Read + Seek>(
+    zip: &mut ZipArchive<R>,
+    path: &Path,
+    log: &(dyn Fn(&str) + Sync),
+) -> (bool, Vec<String>) {
+    let mut missed = Vec::new();
+    let hit = scan_archive(
+        zip,
+        &path.to_string_lossy(),
+        log,
+        &mut missed,
+        &mut Nesting::top(),
+    );
+    (hit, missed)
+}
+
+/// Scans one archive (`label` names it: a path, or `outer!entry` when nested). An entry that
+/// cannot be read in full, or a class that does not decode, is added to `missed` and the scan
+/// goes on with the next entry; a top-level entry's part that was read is still scanned.
+/// Archives inside are opened down to [`archive::MAX_NESTING_DEPTH`] levels; one past the
+/// depth or size limits, or that does not open, is added to `missed`.
+fn scan_archive<R: Read + Seek>(
+    zip: &mut ZipArchive<R>,
+    label: &str,
+    log: &(dyn Fn(&str) + Sync),
+    missed: &mut Vec<String>,
+    nest: &mut Nesting,
+) -> bool {
     for i in 0..zip.len() {
         let name = match zip.by_index_raw(i) {
             Ok(e) => e.name().to_owned(),
-            Err(_) => continue,
+            Err(e) => {
+                missed.push(label.to_string());
+                log(&tf!("scan.neko.jarFailed", label, e.to_string()));
+                continue;
+            }
         };
-        if !name.ends_with(".class") {
+        if name.ends_with('/') {
             continue;
         }
-        match supplemental::read_entry_capped(zip, i) {
-            Ok(bytes) => {
-                if scan_class(&bytes) {
-                    return true;
+        let entry_label = format!("{label}!{name}");
+        if name.ends_with(".class") {
+            let bytes = if nest.nested() {
+                archive::read_charged(zip, i, nest)
+                    .ok_or_else(|| mmcl_i18n::t!("scan.error.nestedTooLarge").into_owned())
+            } else {
+                match archive::read_entry(zip, i) {
+                    Ok(read) => {
+                        if let Some(why) = &read.partial {
+                            log(&tf!("scan.neko.classReadFailed", label, &name, why));
+                            missed.push(entry_label.clone());
+                        }
+                        Ok(read.bytes)
+                    }
+                    Err(e) => Err(e.to_string()),
+                }
+            };
+            match bytes {
+                Ok(bytes) => match classfile::parse(&bytes) {
+                    Ok(class) => {
+                        if scan_class_file(&class) {
+                            return true;
+                        }
+                    }
+                    Err(e) => {
+                        if missed.last() != Some(&entry_label) {
+                            log(&tf!(
+                                "scan.neko.classReadFailed",
+                                label,
+                                &name,
+                                e.to_string()
+                            ));
+                            missed.push(entry_label);
+                        }
+                    }
+                },
+                Err(why) => {
+                    log(&tf!("scan.neko.classReadFailed", label, &name, why));
+                    missed.push(entry_label);
                 }
             }
-            Err(e) => {
-                log(&tf!(
-                    "scan.neko.classReadFailed",
-                    path.display().to_string(),
-                    name,
-                    e.to_string()
-                ));
+        } else if archive::is_archive_name(&name) {
+            let opened = match archive::read_charged(zip, i, nest) {
+                None => archive::Opened::Unreadable(
+                    mmcl_i18n::t!("scan.error.nestedTooLarge").into_owned(),
+                ),
+                Some(_) if nest.depth >= archive::MAX_NESTING_DEPTH => {
+                    archive::Opened::Unreadable(tf!(
+                        "scan.error.nestedTooDeep",
+                        archive::MAX_NESTING_DEPTH.to_string()
+                    ))
+                }
+                Some(bytes) => archive::open_bytes(bytes),
+            };
+            match opened {
+                archive::Opened::Zip(mut inner) => {
+                    nest.depth += 1;
+                    let hit = scan_archive(&mut inner, &entry_label, log, missed, nest);
+                    nest.depth -= 1;
+                    if hit {
+                        return true;
+                    }
+                }
+                archive::Opened::Empty => {}
+                archive::Opened::Unreadable(why) => {
+                    log(&tf!("scan.neko.jarFailed", &entry_label, why));
+                    missed.push(entry_label);
+                }
             }
         }
     }
@@ -293,7 +414,7 @@ pub fn scan_jar_archive<R: Read + Seek>(
 }
 
 /// `true` when any method of the class matches one of the three Fractureiser signatures. A
-/// class that does not parse is clean.
+/// class that does not parse is clean here; the folder scan lists it as unreadable.
 pub fn scan_class(bytes: &[u8]) -> bool {
     match classfile::parse(bytes) {
         Ok(class) => scan_class_file(&class),

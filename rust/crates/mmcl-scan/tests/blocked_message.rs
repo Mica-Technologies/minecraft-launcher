@@ -111,6 +111,7 @@ fn from_results_blocks_on_stage1_high_and_stage2_only() {
         &Results {
             stage1: vec!["s1".into()],
             stage2: vec!["s2".into()],
+            ..Default::default()
         },
         &[medium, high.clone()],
         Some("P".into()),
@@ -124,6 +125,7 @@ fn from_results_blocks_on_stage1_high_and_stage2_only() {
         &Results {
             stage1: vec![],
             stage2: vec!["s2".into()],
+            ..Default::default()
         },
         &[],
         None,

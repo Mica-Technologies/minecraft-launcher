@@ -449,3 +449,113 @@ fn stage2_ignores_cwd_relative_paths() {
     let none = Stage2Env::default();
     assert!(check_stage2(&none).is_empty());
 }
+
+/// A jar (zip) in memory with the given entries.
+fn jar_bytes(entries: &[(&str, &[u8])]) -> Vec<u8> {
+    let tmp = tempfile::tempdir().unwrap();
+    std::fs::read(build_jar(tmp.path(), "n.jar", entries)).unwrap()
+}
+
+#[test]
+fn archives_inside_archives_and_mod_archives_are_scanned() {
+    let tmp = tempfile::tempdir().unwrap();
+    let pack = tmp.path().join("pack");
+    let infected = sig_class(&SIG1, &[op::RETURN]);
+    // Jar in jar in jar.
+    let inner = jar_bytes(&[("E.class", &infected)]);
+    let middle = jar_bytes(&[("META-INF/jars/inner.jar", &inner)]);
+    let nested = build_jar(
+        &pack.join("mods"),
+        "outer.jar",
+        &[("META-INF/jars/middle.JAR", &middle)],
+    );
+    // A LiteLoader mod and a zip mod; a file with no archive suffix is not opened.
+    let lite = build_jar(&pack.join("mods"), "a.litemod", &[("E.class", &infected)]);
+    let zipped = build_jar(&pack.join("mods"), "b.zip", &[("E.class", &infected)]);
+    let bare = build_jar(&pack.join("mods"), "c.bin", &[("E.class", &infected)]);
+    // Only under mods/ do .zip and zip-headed files count.
+    build_jar(
+        &pack.join("resourcepacks"),
+        "r.zip",
+        &[("E.class", &infected)],
+    );
+    // Nested past the depth limit: not scanned, so listed as unreadable.
+    let mut deep = jar_bytes(&[("E.class", &infected)]);
+    for _ in 0..mmcl_scan::archive::MAX_NESTING_DEPTH {
+        deep = jar_bytes(&[("d.jar", &deep)]);
+    }
+    let too_deep = build_jar(&pack.join("mods"), "deep.jar", &[("d.jar", &deep)]);
+
+    let none: [&str; 0] = [];
+    let r = run_with_env(
+        1,
+        &pack,
+        true,
+        &none,
+        &|_| {},
+        None,
+        &CancelToken::new(),
+        &empty_env(tmp.path()),
+    )
+    .unwrap();
+    assert!(!r.stage1.contains(&bare.to_string_lossy().into_owned()));
+    let mut got = r.stage1.clone();
+    got.sort();
+    let mut want: Vec<String> = [&nested, &lite, &zipped]
+        .iter()
+        .map(|p| p.to_string_lossy().into_owned())
+        .collect();
+    want.sort();
+    assert_eq!(got, want);
+    assert_eq!(r.unreadable.len(), 1, "{:?}", r.unreadable);
+    assert!(r.unreadable[0].starts_with(&*too_deep.to_string_lossy()));
+}
+
+#[test]
+fn what_cannot_be_read_is_listed_and_the_rest_still_scanned() {
+    let tmp = tempfile::tempdir().unwrap();
+    let pack = tmp.path().join("pack");
+    let infected = sig_class(&SIG2, &[op::RETURN]);
+    let clean = sig_class(&SIG1[..3], &[op::RETURN]);
+    let broken = pack.join("mods").join("broken.jar");
+    std::fs::create_dir_all(broken.parent().unwrap()).unwrap();
+    std::fs::write(&broken, b"not a zip").unwrap();
+    let partly = build_jar(
+        &pack.join("mods"),
+        "partly.jar",
+        &[
+            ("a/Truncated.class", &clean[..20]),
+            ("b/Fine.class", &clean),
+        ],
+    );
+    let evil = build_jar(
+        &pack.join("mods"),
+        "evil.jar",
+        &[
+            ("a/Truncated.class", &infected[..20]),
+            ("b/Infected.class", &infected),
+        ],
+    );
+    let none: [&str; 0] = [];
+    let r = run_with_env(
+        1,
+        &pack,
+        true,
+        &none,
+        &|_| {},
+        None,
+        &CancelToken::new(),
+        &empty_env(tmp.path()),
+    )
+    .unwrap();
+    assert_eq!(r.stage1, [evil.to_string_lossy().into_owned()]);
+    let mut got = r.unreadable.clone();
+    got.sort();
+    let mut want = vec![
+        broken.to_string_lossy().into_owned(),
+        format!("{}!a/Truncated.class", partly.to_string_lossy()),
+        format!("{}!a/Truncated.class", evil.to_string_lossy()),
+    ];
+    want.sort();
+    assert_eq!(got, want);
+}

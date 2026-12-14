@@ -11,6 +11,7 @@ use mmcl_auth::User;
 use mmcl_core::{DataPaths, GameMode};
 use mmcl_manifest::Side;
 use mmcl_manifest::optional::Choices;
+use mmcl_modpack::scan::ScanReport;
 use mmcl_modpack::{GameModPack, ModpackError, NetHttp, PackHttp, ScanFrequency};
 use mmcl_mojang::HostInfo;
 use mmcl_net::{CancelToken, DownloadPool};
@@ -119,13 +120,14 @@ impl LaunchConfig for StaticConfig {
 
 /// The pre-launch malware scan (Java `scanModPackRootFolder`).
 pub trait PackScanner: Send + Sync {
-    /// Scans the pack folder; an error blocks the launch.
+    /// Scans the pack folder; an error blocks the launch. An incomplete report does not, but
+    /// the scan is then not recorded as done.
     fn scan<'a>(
         &'a self,
         pack: &'a GameModPack,
         sink: Arc<dyn ProgressSink>,
         cancel: CancelToken,
-    ) -> BoxFuture<'a, Result<(), ModpackError>>;
+    ) -> BoxFuture<'a, Result<ScanReport, ModpackError>>;
 }
 
 /// The real scanner: [`mmcl_modpack::scan::scan_pack_root`].
@@ -138,7 +140,7 @@ impl PackScanner for DefaultScanner {
         pack: &'a GameModPack,
         sink: Arc<dyn ProgressSink>,
         cancel: CancelToken,
-    ) -> BoxFuture<'a, Result<(), ModpackError>> {
+    ) -> BoxFuture<'a, Result<ScanReport, ModpackError>> {
         Box::pin(mmcl_modpack::scan::scan_pack_root(pack, sink, cancel))
     }
 }

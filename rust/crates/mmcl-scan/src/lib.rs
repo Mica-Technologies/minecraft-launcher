@@ -17,6 +17,7 @@
 //! Orchestration (scan frequency, acknowledgements, toasts) belongs to the modpack crate; this
 //! crate only scans.
 
+pub mod archive;
 pub mod blocked;
 pub mod classfile;
 pub mod exclusion;

@@ -414,18 +414,94 @@ fn scan_folder_honors_legitimate_exclusion_with_any_separator() {
 }
 
 #[test]
+fn findings_inside_nested_archives_name_their_path() {
+    let tmp = tempfile::tempdir().unwrap();
+    let inner = std::fs::read(build_jar(
+        &tmp.path().join("build"),
+        "inner.jar",
+        &[("bin/run.exe", &[1])],
+    ))
+    .unwrap();
+    let outer = build_jar(
+        &tmp.path().join("pack").join("mods"),
+        "outer.jar",
+        &[("META-INF/jars/inner.jar", &inner)],
+    );
+    let f = scan_folder::<&str>(&tmp.path().join("pack"), &[], 1, &CancelToken::new()).unwrap();
+    assert_eq!(f.len(), 1);
+    assert_eq!(f[0].kind, Kind::EmbeddedExecutable);
+    assert_eq!(f[0].file, outer);
+    assert_eq!(f[0].locator, "META-INF/jars/inner.jar!bin/run.exe");
+}
+
+#[test]
+fn nested_content_that_is_not_scanned_is_a_blocking_finding() {
+    let tmp = tempfile::tempdir().unwrap();
+    let build = tmp.path().join("build");
+    let mut deep = std::fs::read(build_jar(&build, "0.jar", &[("a.txt", b"x")])).unwrap();
+    for n in 1..=mmcl_scan::archive::MAX_NESTING_DEPTH {
+        deep = std::fs::read(build_jar(&build, &format!("{n}.jar"), &[("d.jar", &deep)])).unwrap();
+    }
+    build_jar(
+        &tmp.path().join("pack").join("mods"),
+        "outer.jar",
+        &[
+            ("d.jar", &deep),
+            ("broken.jar", b"PK\x03\x04garbage"),
+            ("plain.jar", b"text"),
+        ],
+    );
+    let f = scan_folder::<&str>(&tmp.path().join("pack"), &[], 1, &CancelToken::new()).unwrap();
+    let mut got: Vec<(Kind, Severity, String, bool)> = f
+        .iter()
+        .map(|f| {
+            (
+                f.kind,
+                f.severity,
+                f.locator.clone(),
+                f.inner_sha256.is_none(),
+            )
+        })
+        .collect();
+    got.sort_by(|a, b| a.2.cmp(&b.2));
+    let deepest = format!(
+        "d.jar{}",
+        "!d.jar".repeat(mmcl_scan::archive::MAX_NESTING_DEPTH)
+    );
+    assert_eq!(
+        got,
+        [
+            (
+                Kind::NestedArchiveNotScanned,
+                Severity::High,
+                "broken.jar".to_string(),
+                true
+            ),
+            (Kind::NestedArchiveNotScanned, Severity::High, deepest, true),
+        ]
+    );
+}
+
+#[test]
 fn scan_folder_is_case_insensitive_on_jar_suffix_and_deterministic() {
     let tmp = tempfile::tempdir().unwrap();
     for n in ["a.JAR", "b.jar", "c.Jar"] {
         build_jar(&tmp.path().join("mods"), n, &[("x.exe", &[1])]);
     }
+    // A zip under mods/ is a mod; one elsewhere is not opened.
     build_jar(&tmp.path().join("mods"), "d.zip", &[("x.exe", &[1])]);
+    build_jar(
+        &tmp.path().join("resourcepacks"),
+        "e.zip",
+        &[("x.exe", &[1])],
+    );
     let f = scan_folder::<&str>(tmp.path(), &[], 3, &CancelToken::new()).unwrap();
     let names: Vec<String> = f
         .iter()
         .map(|f| f.file.file_name().unwrap().to_string_lossy().into_owned())
         .collect();
-    assert_eq!(names.len(), 3);
+    assert_eq!(names.len(), 4);
+    assert!(names.iter().any(|n| n == "d.zip"));
     let again: Vec<String> = scan_folder::<&str>(tmp.path(), &[], 1, &CancelToken::new())
         .unwrap()
         .iter()

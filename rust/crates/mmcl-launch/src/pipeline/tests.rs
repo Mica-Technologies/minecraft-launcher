@@ -823,3 +823,52 @@ fn optional_choices_reach_the_sync_and_the_fingerprint_on_a_client_only() {
         pack.manifest_sha256()
     );
 }
+
+// ---- incomplete scans ------------------------------------------------------------------------
+
+use crate::env::PackScanner;
+use mmcl_modpack::scan::ScanReport;
+
+struct Reporting(Vec<String>);
+
+impl PackScanner for Reporting {
+    fn scan<'a>(
+        &'a self,
+        _pack: &'a GameModPack,
+        _sink: Arc<dyn ProgressSink>,
+        _cancel: CancelToken,
+    ) -> futures::future::BoxFuture<'a, Result<ScanReport, mmcl_modpack::ModpackError>> {
+        let report = ScanReport {
+            unreadable: self.0.clone(),
+        };
+        Box::pin(async move { Ok(report) })
+    }
+}
+
+#[tokio::test]
+async fn an_incomplete_scan_lets_the_launch_go_on_but_is_not_recorded() {
+    for (unreadable, recorded) in [(vec!["mods/x.jar".to_string()], false), (vec![], true)] {
+        let mut fx = Fixture::new(GameMode::Client);
+        fx.env.scanner = Arc::new(Reporting(unreadable));
+        fx.env.config = Arc::new(crate::env::StaticConfig {
+            scan_frequency: mmcl_modpack::ScanFrequency::EveryTime,
+            ..Default::default()
+        });
+        let pack = fx.pack(PackManifest {
+            pack_name: Some("P".into()),
+            pack_version: Some("1".into()),
+            pack_mods: Some(Vec::new()),
+            ..Default::default()
+        });
+        pack.prepare_environment().unwrap();
+        let top: Arc<dyn ProgressSink> = Arc::new(NullSink);
+        let step = Step::new(StepId::SecurityScan, None, &top);
+        security_scan(&fx.env, &pack, None, step, &CancelToken::new())
+            .await
+            .unwrap();
+        let scanned = pack
+            .load_verify_state()
+            .is_some_and(|s| s.last_scanned_at > 0);
+        assert_eq!(scanned, recorded);
+    }
+}

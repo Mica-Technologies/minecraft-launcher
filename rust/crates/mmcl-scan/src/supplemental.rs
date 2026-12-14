@@ -2,10 +2,11 @@
 
 //! The supplemental heuristic scanner (port of Java's `SupplementalScanner`).
 //!
-//! Runs beside the Nekodetector pass over every `.jar` in the pack folder and flags embedded
-//! executables, natives in odd places, Discord webhook and paste-host URLs, references to other
-//! launchers' credential files, hard-coded IPv4 literals, and the AWT Robot + Clipboard
-//! clipboard-stealer pattern. HIGH findings block a launch; MEDIUM ones are warnings.
+//! Runs beside the Nekodetector pass over every jar (and mod archive, see [`crate::archive`])
+//! in the pack folder and flags embedded executables, natives in odd places, Discord webhook
+//! and paste-host URLs, references to other launchers' credential files, hard-coded IPv4
+//! literals, and the AWT Robot + Clipboard clipboard-stealer pattern. HIGH findings block a
+//! launch; MEDIUM ones are warnings.
 //!
 //! The [`Kind`] names are part of the public manifest schema (`packScanAcknowledgements`) and
 //! serialize as the exact Java enum names.
@@ -180,11 +181,14 @@ pub enum Kind {
     LauncherCredentialFileRef,
     Ipv4Literal,
     ClipboardStealerPattern,
+    /// An archive inside a scanned file was too large, nested too deeply, or could not be read,
+    /// so its content was not scanned.
+    NestedArchiveNotScanned,
 }
 
 impl Kind {
     /// Every kind, in Java's declaration order.
-    pub const ALL: [Kind; 7] = [
+    pub const ALL: [Kind; 8] = [
         Kind::EmbeddedExecutable,
         Kind::NativeOutsideKnownPath,
         Kind::DiscordWebhookUrl,
@@ -192,6 +196,7 @@ impl Kind {
         Kind::LauncherCredentialFileRef,
         Kind::Ipv4Literal,
         Kind::ClipboardStealerPattern,
+        Kind::NestedArchiveNotScanned,
     ];
 
     /// The Java enum name (`EMBEDDED_EXECUTABLE`, ...).
@@ -204,6 +209,7 @@ impl Kind {
             Kind::LauncherCredentialFileRef => "LAUNCHER_CREDENTIAL_FILE_REF",
             Kind::Ipv4Literal => "IPV4_LITERAL",
             Kind::ClipboardStealerPattern => "CLIPBOARD_STEALER_PATTERN",
+            Kind::NestedArchiveNotScanned => "NESTED_ARCHIVE_NOT_SCANNED",
         }
     }
 
@@ -268,6 +274,26 @@ pub fn scan_folder<S: AsRef<str>>(
     threads: usize,
     cancel: &CancelToken,
 ) -> io::Result<Vec<Finding>> {
+    scan_folder_report(root, excludes, threads, cancel).map(|r| r.findings)
+}
+
+/// What [`scan_folder_report`] found, and what it did not get to.
+#[derive(Debug, Default)]
+pub struct FolderScan {
+    pub findings: Vec<Finding>,
+    /// Files the scan did not start before [`SCAN_TIMEOUT`]: the scan did not cover them.
+    pub not_scanned: Vec<String>,
+}
+
+/// [`scan_folder`], also listing the files left unscanned when the time limit ran out. The
+/// files scanned are those [`crate::archive::is_scan_target`] accepts, archives inside them
+/// included.
+pub fn scan_folder_report<S: AsRef<str>>(
+    root: &Path,
+    excludes: &[S],
+    threads: usize,
+    cancel: &CancelToken,
+) -> io::Result<FolderScan> {
     let mut exclusions = normalize_exclusions(&exclusion::filter_untrusted(excludes));
     exclusions.extend(BUILT_IN_EXCLUSIONS.iter().map(|s| (*s).to_owned()));
 
@@ -275,7 +301,7 @@ pub fn scan_folder<S: AsRef<str>>(
     let mut root_error: Option<io::Error> = None;
     walk::walk(root, &exclusions, |item| match item {
         WalkItem::File(path) => {
-            if has_jar_suffix(&path) {
+            if crate::archive::is_scan_target(root, &path) {
                 jars.push(path);
             }
         }
@@ -311,6 +337,7 @@ pub fn scan_folder<S: AsRef<str>>(
 
     let started = Instant::now();
     let timed_out = AtomicBool::new(false);
+    let skipped: Mutex<Vec<usize>> = Mutex::new(Vec::new());
     let results: Mutex<Vec<(usize, Vec<Finding>)>> = Mutex::new(Vec::new());
     pool.install(|| {
         jars.par_iter().enumerate().for_each(|(i, jar)| {
@@ -319,6 +346,7 @@ pub fn scan_folder<S: AsRef<str>>(
             }
             if started.elapsed() > SCAN_TIMEOUT {
                 timed_out.store(true, Ordering::Relaxed);
+                skipped.lock().push(i);
                 return;
             }
             match scan_jar(jar) {
@@ -356,7 +384,15 @@ pub fn scan_folder<S: AsRef<str>>(
     // Deterministic order: walk order of the jars, then entry order inside each.
     let mut results = results.into_inner();
     results.sort_by_key(|(i, _)| *i);
-    Ok(results.into_iter().flat_map(|(_, f)| f).collect())
+    let mut skipped = skipped.into_inner();
+    skipped.sort_unstable();
+    Ok(FolderScan {
+        findings: results.into_iter().flat_map(|(_, f)| f).collect(),
+        not_scanned: skipped
+            .into_iter()
+            .map(|i| jars[i].to_string_lossy().into_owned())
+            .collect(),
+    })
 }
 
 fn walk_error_to_io(e: walkdir::Error) -> io::Error {
@@ -365,12 +401,6 @@ fn walk_error_to_io(e: walkdir::Error) -> io::Error {
         Some(io) => io,
         None => io::Error::other(msg),
     }
-}
-
-pub(crate) fn has_jar_suffix(path: &Path) -> bool {
-    path.file_name()
-        .map(|n| n.to_string_lossy().to_lowercase().ends_with(".jar"))
-        .unwrap_or(false)
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -420,7 +450,9 @@ pub fn is_natives_jar_name(file_name: &str) -> bool {
 }
 
 /// Scans an already-open jar. `jar_path` is stamped on every finding and hashed (lazily) for
-/// `file_sha256`. Entries are visited once each, in central-directory order.
+/// `file_sha256`. Entries are visited once each, in central-directory order. Archives inside
+/// the jar are scanned too ([`crate::archive`]); a finding there has the nested entry's path
+/// and `!` in front of its locator (`META-INF/jars/x.jar!a/b.dll`).
 pub fn scan_jar_archive<R: Read + Seek>(zip: &mut ZipArchive<R>, jar_path: &Path) -> Vec<Finding> {
     let mut findings = Vec::new();
     let mut file_sha = Lazy::new(|| compute_file_sha256(jar_path));
@@ -428,7 +460,32 @@ pub fn scan_jar_archive<R: Read + Seek>(zip: &mut ZipArchive<R>, jar_path: &Path
         .file_name()
         .map(|n| is_natives_jar_name(&n.to_string_lossy()))
         .unwrap_or(false);
+    scan_archive(
+        zip,
+        jar_path,
+        "",
+        is_natives_jar,
+        &mut || file_sha.get(),
+        &mut findings,
+        &mut crate::archive::Nesting::top(),
+    );
+    findings
+}
 
+/// Scans one archive; `prefix` is empty for the file itself, or the nested entry's path and `!`
+/// (chained for deeper levels) for an archive inside it. Path checks use the entry's name in its
+/// own archive; findings carry `prefix` + name as their locator. Inside a nested archive every
+/// read counts against the top-level file's budget, and an entry or archive that is over a
+/// limit, too deep, or does not open is a [`Kind::NestedArchiveNotScanned`] finding.
+fn scan_archive<R: Read + Seek>(
+    zip: &mut ZipArchive<R>,
+    jar_path: &Path,
+    prefix: &str,
+    is_natives_jar: bool,
+    file_sha: &mut dyn FnMut() -> Option<String>,
+    findings: &mut Vec<Finding>,
+    nest: &mut crate::archive::Nesting,
+) {
     for i in 0..zip.len() {
         // The name comes from the raw entry, which needs no decryption or decompression.
         let name = match zip.by_index_raw(i) {
@@ -439,70 +496,152 @@ pub fn scan_jar_archive<R: Read + Seek>(zip: &mut ZipArchive<R>, jar_path: &Path
             continue;
         }
         let lower = name.to_lowercase();
-        let normalized = lower.replace('\\', "/");
+        let located = format!("{prefix}{name}");
+        let is_archive = crate::archive::is_archive_name(&name);
 
-        // (1) Embedded executable / script. Only the first matching suffix counts.
-        if FORBIDDEN_EMBEDDED_SUFFIXES
-            .iter()
-            .any(|s| lower.ends_with(s))
-        {
-            let inner = entry_sha256(zip, i);
-            findings.push(Finding {
-                severity: Severity::High,
-                kind: Kind::EmbeddedExecutable,
-                file: jar_path.to_path_buf(),
-                file_sha256: file_sha.get(),
-                inner_sha256: inner,
-                locator: name.clone(),
-                message: format!("embedded executable / script entry: {name}"),
-            });
-        }
-
-        // (2) Native binary outside a recognised natives path (not for natives jars).
-        if !is_natives_jar
-            && NATIVE_BINARY_SUFFIXES.iter().any(|s| lower.ends_with(s))
-            && !is_in_legit_native_path(&normalized)
-            && !has_legit_native_filename(&normalized)
-        {
-            let inner = entry_sha256(zip, i);
-            findings.push(Finding {
-                severity: Severity::Medium,
-                kind: Kind::NativeOutsideKnownPath,
-                file: jar_path.to_path_buf(),
-                file_sha256: file_sha.get(),
-                inner_sha256: inner,
-                locator: name.clone(),
-                message: format!("native binary outside a known natives path: {name}"),
-            });
-        }
-
-        // (3) Class content.
-        if lower.ends_with(".class") {
-            let Ok(bytes) = read_entry_capped(zip, i) else {
-                continue;
+        if is_archive {
+            // (4) An archive inside the archive: the same checks on its entries.
+            let opened = match crate::archive::read_charged(zip, i, nest) {
+                None => None,
+                Some(_) if nest.depth >= crate::archive::MAX_NESTING_DEPTH => None,
+                Some(bytes) => match crate::archive::open_bytes(bytes) {
+                    crate::archive::Opened::Zip(z) => Some(Some(z)),
+                    crate::archive::Opened::Empty => Some(None),
+                    crate::archive::Opened::Unreadable(_) => None,
+                },
             };
-            scan_class_bytes(&bytes, jar_path, &mut || file_sha.get(), &mut findings);
+            match opened {
+                None => findings.push(not_scanned(jar_path, file_sha(), &located)),
+                Some(None) => {}
+                Some(Some(mut inner)) => {
+                    let leaf = name.rsplit('/').next().unwrap_or(&name);
+                    nest.depth += 1;
+                    scan_archive(
+                        &mut inner,
+                        jar_path,
+                        &format!("{located}!"),
+                        is_natives_jar_name(leaf),
+                        file_sha,
+                        findings,
+                        nest,
+                    );
+                    nest.depth -= 1;
+                }
+            }
+            continue;
+        }
+
+        let is_class = lower.ends_with(".class");
+        let is_executable = FORBIDDEN_EMBEDDED_SUFFIXES
+            .iter()
+            .any(|s| lower.ends_with(s));
+        let is_native = NATIVE_BINARY_SUFFIXES.iter().any(|s| lower.ends_with(s));
+        if !(is_class || is_executable || is_native) {
+            continue;
+        }
+        // Inside a nested archive the bytes are read once, charged to the budget.
+        let nested_bytes = if nest.nested() {
+            match crate::archive::read_charged(zip, i, nest) {
+                Some(b) => Some(b),
+                None => {
+                    findings.push(not_scanned(jar_path, file_sha(), &located));
+                    continue;
+                }
+            }
+        } else {
+            None
+        };
+        let inner_sha = |zip: &mut ZipArchive<R>| match &nested_bytes {
+            Some(b) => Some(sha256_hex(b)),
+            None => entry_sha256(zip, i),
+        };
+        check_entry(
+            &name,
+            &located,
+            is_natives_jar,
+            jar_path,
+            file_sha,
+            findings,
+            &mut || inner_sha(zip),
+        );
+
+        // (3) Class content: what was read is scanned, even a first part or a part before a
+        // read error (the Nekodetector pass lists those as not fully read).
+        if is_class {
+            let bytes = match nested_bytes {
+                Some(b) => b,
+                None => match crate::archive::read_entry(zip, i) {
+                    Ok(read) => read.bytes,
+                    Err(_) => continue,
+                },
+            };
+            scan_class_bytes(&bytes, jar_path, prefix, file_sha, findings);
         }
     }
-    findings
 }
 
-/// Reads entry `i` fully, failing past [`MAX_SCAN_ENTRY_BYTES`] or on an encrypted / unsupported
-/// entry.
-pub(crate) fn read_entry_capped<R: Read + Seek>(
-    zip: &mut ZipArchive<R>,
-    i: usize,
-) -> io::Result<Vec<u8>> {
-    let entry = zip.by_index(i).map_err(zip_to_io)?;
-    let mut out = Vec::with_capacity(entry.size().min(1 << 20) as usize);
-    let n = entry.take(MAX_SCAN_ENTRY_BYTES + 1).read_to_end(&mut out)?;
-    if n as u64 > MAX_SCAN_ENTRY_BYTES {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidData,
-            mmcl_i18n::tf!("scan.error.entryTooLarge", MAX_SCAN_ENTRY_BYTES.to_string()),
-        ));
+/// Checks (1) and (2) on one entry: `name` is its path in its own archive, `located` what the
+/// finding shows, `inner_sha` hashes the entry (only on a finding).
+fn check_entry(
+    name: &str,
+    located: &str,
+    is_natives_jar: bool,
+    jar_path: &Path,
+    file_sha: &mut dyn FnMut() -> Option<String>,
+    findings: &mut Vec<Finding>,
+    inner_sha: &mut dyn FnMut() -> Option<String>,
+) {
+    let lower = name.to_lowercase();
+    let normalized = lower.replace('\\', "/");
+
+    // (1) Embedded executable / script. Only the first matching suffix counts.
+    if FORBIDDEN_EMBEDDED_SUFFIXES
+        .iter()
+        .any(|s| lower.ends_with(s))
+    {
+        findings.push(Finding {
+            severity: Severity::High,
+            kind: Kind::EmbeddedExecutable,
+            file: jar_path.to_path_buf(),
+            file_sha256: file_sha(),
+            inner_sha256: inner_sha(),
+            locator: located.to_string(),
+            message: format!("embedded executable / script entry: {located}"),
+        });
     }
-    Ok(out)
+
+    // (2) Native binary outside a recognised natives path (not for natives jars).
+    if !is_natives_jar
+        && NATIVE_BINARY_SUFFIXES.iter().any(|s| lower.ends_with(s))
+        && !is_in_legit_native_path(&normalized)
+        && !has_legit_native_filename(&normalized)
+    {
+        findings.push(Finding {
+            severity: Severity::Medium,
+            kind: Kind::NativeOutsideKnownPath,
+            file: jar_path.to_path_buf(),
+            file_sha256: file_sha(),
+            inner_sha256: inner_sha(),
+            locator: located.to_string(),
+            message: format!("native binary outside a known natives path: {located}"),
+        });
+    }
+}
+
+/// The finding for nested content the scan could not read: blocking, since unread content is
+/// never treated as clean.
+fn not_scanned(jar_path: &Path, file_sha256: Option<String>, located: &str) -> Finding {
+    Finding {
+        severity: Severity::High,
+        kind: Kind::NestedArchiveNotScanned,
+        file: jar_path.to_path_buf(),
+        file_sha256,
+        inner_sha256: None,
+        locator: located.to_string(),
+        message: format!(
+            "nested archive too large, too deeply nested or unreadable, so not scanned: {located}"
+        ),
+    }
 }
 
 /// Streams entry `i` through SHA-256 under the size ceiling; `None` on any error.
@@ -551,6 +690,7 @@ pub fn compute_file_sha256(path: &Path) -> Option<String> {
 fn scan_class_bytes(
     bytes: &[u8],
     jar_path: &Path,
+    prefix: &str,
     file_sha: &mut dyn FnMut() -> Option<String>,
     findings: &mut Vec<Finding>,
 ) {
@@ -567,7 +707,7 @@ fn scan_class_bytes(
                     if let Some(s) = class.ldc_string(idx)
                         && let Some((severity, kind, message_fn)) = inspect_string(s)
                     {
-                        let locator = format!("{}.{}", class.name, method.name);
+                        let locator = format!("{prefix}{}.{}", class.name, method.name);
                         let message = message_fn(&locator);
                         findings.push(Finding {
                             severity,
@@ -604,7 +744,7 @@ fn scan_class_bytes(
             file: jar_path.to_path_buf(),
             file_sha256: file_sha(),
             inner_sha256: inner.get(),
-            locator: class.name.clone(),
+            locator: format!("{prefix}{}", class.name),
             message: format!(
                 "clipboard-stealer pattern (AWT Robot + Clipboard) in {}",
                 class.name
