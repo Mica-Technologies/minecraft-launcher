@@ -184,4 +184,25 @@ class McpToolArgumentsTest
         assertTrue( shortened.endsWith( "end" ) );
         assertEquals( "short", McpToolArguments.shortenMiddle( "short", 20 ) );
     }
+
+    /** Two different calls never share a grant scope, whatever their values contain. */
+    @Test
+    void differentCallsHaveDifferentGrantScopes()
+    {
+        JsonObject joined = new JsonObject();
+        joined.addProperty( "friendlyName", "x\u0000remoteUrl=y" );
+        JsonObject split = new JsonObject();
+        split.addProperty( "friendlyName", "x" );
+        split.addProperty( "remoteUrl", "y" );
+        org.junit.jupiter.api.Assertions.assertNotEquals( McpToolArguments.grantScope( TOOL, joined ),
+                                                          McpToolArguments.grantScope( TOOL, split ) );
+
+        JsonObject same = new JsonObject();
+        same.addProperty( "remoteUrl", "y" );
+        same.addProperty( "friendlyName", " x " );
+        org.junit.jupiter.api.Assertions.assertEquals( McpToolArguments.grantScope( TOOL, split ),
+                                                       McpToolArguments.grantScope( TOOL, same ),
+                                                       "schema order and trimmed values" );
+        org.junit.jupiter.api.Assertions.assertEquals( "", McpToolArguments.grantScope( TOOL, new JsonObject() ) );
+    }
 }

@@ -157,9 +157,11 @@ public final class McpToolArguments
 
     /**
      * Returns the scope a session grant for this call is limited to: the declared arguments
-     * present in the call, in schema order, as {@code name=value} pairs joined by NUL. A later
-     * call is covered by the grant only when its scope is identical, so "Allow for this
-     * session" approves repeating this exact call, not the tool with any arguments.
+     * present in the call, in schema order, as a compact JSON array of {@code [name, value]}
+     * pairs (values trimmed). JSON quoting keeps any two different calls apart, whatever
+     * characters their values hold. A later call is covered by the grant only when its scope
+     * is identical, so "Allow for this session" approves repeating this exact call, not the
+     * tool with any arguments.
      *
      * @param tool      the tool being called
      * @param arguments the call's arguments; {@code null} reads as none
@@ -173,18 +175,18 @@ public final class McpToolArguments
         if ( arguments == null || arguments.isEmpty() ) {
             return "";
         }
-        StringBuilder scope = new StringBuilder();
+        com.google.gson.JsonArray scope = new com.google.gson.JsonArray();
         for ( String key : propertiesOf( tool ).keySet() ) {
             JsonElement value = arguments.get( key );
             if ( value == null || value.isJsonNull() || !value.isJsonPrimitive() ) {
                 continue;
             }
-            if ( scope.length() > 0 ) {
-                scope.append( '\0' );
-            }
-            scope.append( key ).append( '=' ).append( value.getAsString().trim() );
+            com.google.gson.JsonArray pair = new com.google.gson.JsonArray();
+            pair.add( key );
+            pair.add( value.getAsString().trim() );
+            scope.add( pair );
         }
-        return scope.toString();
+        return scope.isEmpty() ? "" : scope.toString();
     }
 
     /**
