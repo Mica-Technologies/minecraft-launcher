@@ -19,6 +19,17 @@ use crate::rules::{evaluate_rules_value, flatten_arguments, flatten_arguments_ve
 pub const DEFAULT_JAVA_MAJOR_VERSION: i32 = 8;
 /// `RuntimeConstants.DEFAULT_RUNTIME_COMPONENT`.
 pub const DEFAULT_RUNTIME_COMPONENT: &str = "jre-legacy";
+
+/// Whether `component` is a plain runtime name (`^[a-z0-9][a-z0-9-]{0,63}$`, as Mojang's
+/// own names are). It becomes a folder name under the launcher's runtime directory.
+pub fn is_runtime_component_name(component: &str) -> bool {
+    let b = component.as_bytes();
+    !b.is_empty()
+        && b.len() <= 64
+        && (b[0].is_ascii_lowercase() || b[0].is_ascii_digit())
+        && b.iter()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || *c == b'-')
+}
 /// Main class used when a vanilla client.json declares none.
 pub const DEFAULT_VANILLA_MAIN_CLASS: &str = "net.minecraft.client.main.Main";
 
@@ -129,11 +140,17 @@ impl ClientJson {
             .unwrap_or(DEFAULT_JAVA_MAJOR_VERSION)
     }
 
-    /// `javaVersion.component`, default `"jre-legacy"`.
+    /// `javaVersion.component`, default `"jre-legacy"`. A name that is not a plain runtime
+    /// name ([`is_runtime_component_name`]) falls back to the default, with a log note.
     pub fn runtime_component(&self) -> String {
-        opt_object(&self.raw, "javaVersion")
-            .and_then(|j| opt_string(j, "component"))
-            .unwrap_or_else(|| DEFAULT_RUNTIME_COMPONENT.to_string())
+        match opt_object(&self.raw, "javaVersion").and_then(|j| opt_string(j, "component")) {
+            Some(c) if is_runtime_component_name(&c) => c,
+            Some(c) => {
+                mmcl_log::warn_silent(&mmcl_i18n::tf!("runtime.error.badComponent", c.as_str()));
+                DEFAULT_RUNTIME_COMPONENT.to_string()
+            }
+            None => DEFAULT_RUNTIME_COMPONENT.to_string(),
+        }
     }
 
     /// `mainClass`, or `None`.
@@ -425,6 +442,20 @@ mod tests {
 
     #[test]
     fn reads_the_declared_runtime_component() {
+        assert_eq!(
+            cj(json!({"javaVersion": {"component": "jre-legacy"}})).runtime_component(),
+            "jre-legacy"
+        );
+        for bad in ["../../x", "Java", "-x", "", "a/b", "a.b", "a b"] {
+            assert_eq!(
+                cj(json!({"javaVersion": {"component": bad}})).runtime_component(),
+                DEFAULT_RUNTIME_COMPONENT,
+                "{bad}"
+            );
+            assert!(!is_runtime_component_name(bad));
+        }
+        assert!(is_runtime_component_name(&"a".repeat(64)));
+        assert!(!is_runtime_component_name(&"a".repeat(65)));
         assert_eq!(
             cj(json!({"javaVersion": {"component": "jre-legacy"}})).runtime_component(),
             "jre-legacy"

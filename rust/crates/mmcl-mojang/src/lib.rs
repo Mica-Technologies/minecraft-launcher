@@ -31,7 +31,7 @@ pub mod version_manifest;
 
 pub use args::{split_command_line, substitute_placeholders, substitute_placeholders_str};
 pub use asset_index::{AssetIndex, AssetObject, LegacyLayout};
-pub use client_json::{ClientJson, GameSide, ResolvedLibrary};
+pub use client_json::{ClientJson, GameSide, ResolvedLibrary, is_runtime_component_name};
 pub use error::ManifestError;
 pub use host::{Arch, HostInfo, Os};
 pub use maven::{Coord, CoordError};

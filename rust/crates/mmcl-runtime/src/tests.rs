@@ -163,6 +163,25 @@ fn serve_mojang(fake: &Fake, version: &str) {
 }
 
 #[tokio::test]
+async fn a_runtime_name_that_is_not_plain_is_refused_before_touching_the_disk() {
+    let e = env(presets::linux_x64());
+    let outside = e.paths.runtime_dir().join("..").join("victim");
+    std::fs::create_dir_all(&outside).unwrap();
+    let cancel = CancelToken::new();
+    for bad in ["../victim", "Java", "a/b", ""] {
+        let r = e.mgr.verify(bad, None, &cancel).await;
+        assert!(matches!(r, Err(RuntimeError::BadComponent { .. })), "{bad}");
+        let r = e.mgr.clear(bad).await;
+        assert!(matches!(r, Err(RuntimeError::BadComponent { .. })), "{bad}");
+    }
+    assert!(
+        outside.is_dir(),
+        "nothing outside the runtime folder is removed"
+    );
+    assert!(e.fake.requests().is_empty(), "nothing is fetched");
+}
+
+#[tokio::test]
 async fn mojang_fresh_install_writes_files_and_marker_last() {
     let e = env(presets::linux_x64());
     serve_mojang(&e.fake, "17.0.8");

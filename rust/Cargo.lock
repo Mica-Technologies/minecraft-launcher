@@ -5279,6 +5279,8 @@ version = "0.1.0"
 dependencies = [
  "fancy-regex",
  "indexmap",
+ "mmcl-i18n",
+ "mmcl-log",
  "parking_lot",
  "regex",
  "serde",

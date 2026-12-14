@@ -82,6 +82,9 @@ pub enum RuntimeError {
     /// An API named an archive whose file name is not a plain file name.
     #[error("{}", localized(self))]
     UnsafeArchiveName { name: String },
+    /// A runtime name that is not a plain runtime name, refused before any disk access.
+    #[error("{}", localized(self))]
+    BadComponent { component: String },
 }
 
 impl RuntimeError {
@@ -118,6 +121,7 @@ impl RuntimeError {
             RuntimeError::NoAltBuild { .. } => "runtime.error.noAltBuild",
             RuntimeError::UnsupportedComponent { .. } => "runtime.error.unsupportedComponent",
             RuntimeError::UnsafeArchiveName { .. } => "runtime.error.unsafeArchiveName",
+            RuntimeError::BadComponent { .. } => "runtime.error.badComponent",
         }
     }
 
@@ -128,7 +132,8 @@ impl RuntimeError {
                 Vec::new()
             }
             RuntimeError::InUse { component }
-            | RuntimeError::UnsupportedComponent { component } => {
+            | RuntimeError::UnsupportedComponent { component }
+            | RuntimeError::BadComponent { component } => {
                 vec![component.clone()]
             }
             RuntimeError::InstallFailed { component, cause } => {

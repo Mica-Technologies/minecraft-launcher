@@ -90,6 +90,19 @@ pub enum RuntimeSource {
     Unavailable,
 }
 
+/// Refuses a runtime name that is not a plain runtime name before it is used as a folder
+/// name (logged as `runtime.error.badComponent`).
+fn check_component(component: &str) -> Result<(), RuntimeError> {
+    if mmcl_mojang::is_runtime_component_name(component) {
+        return Ok(());
+    }
+    let e = RuntimeError::BadComponent {
+        component: component.to_string(),
+    };
+    mmcl_log::error(&e.to_string());
+    Err(e)
+}
+
 /// The Java major a Mojang component stands for, used where Mojang publishes no build.
 pub fn component_major(component: &str) -> Option<u32> {
     match component {
@@ -225,6 +238,7 @@ impl RuntimeManager {
         progress: Option<&dyn RuntimeProgress>,
         cancel: &CancelToken,
     ) -> Result<ResolvedRuntime, RuntimeError> {
+        check_component(component)?;
         let lock = self.lock_for(component);
         let _guard = lock.lock().await;
         let resolved = match source_for(component, &self.host) {
@@ -319,6 +333,7 @@ impl RuntimeManager {
 
     /// Deletes `component`'s folder and forgets it. Refused while a game uses it.
     pub async fn clear(&self, component: &str) -> Result<(), RuntimeError> {
+        check_component(component)?;
         if self.is_in_use(component) {
             return Err(RuntimeError::InUse {
                 component: component.to_string(),
