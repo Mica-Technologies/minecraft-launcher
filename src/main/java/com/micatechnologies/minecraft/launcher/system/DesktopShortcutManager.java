@@ -23,6 +23,7 @@ import com.micatechnologies.minecraft.launcher.files.LocalPathManager;
 import com.micatechnologies.minecraft.launcher.consts.localization.LocalizationManager;
 import com.micatechnologies.minecraft.launcher.files.Logger;
 import com.micatechnologies.minecraft.launcher.game.modpack.GameModPack;
+import com.micatechnologies.minecraft.launcher.utilities.WindowsSystemTools;
 import org.apache.commons.lang3.SystemUtils;
 
 import javax.imageio.ImageIO;
@@ -31,6 +32,7 @@ import java.io.*;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.Map;
 
 /**
  * Manages creation of platform-specific desktop shortcuts for modpacks. Handles launcher path resolution, icon
@@ -470,6 +472,18 @@ public class DesktopShortcutManager
     // ---- Shortcut Creation ----
 
     /**
+     * Creates a Windows shortcut from the {@code MMCL_LNK_*} environment variables. Constant on
+     * purpose: see {@link #createWindowsShortcut}.
+     */
+    static final String WINDOWS_SHORTCUT_SCRIPT =
+            "$ws = New-Object -ComObject WScript.Shell; "
+            + "$s = $ws.CreateShortcut($env:MMCL_LNK_PATH); "
+            + "$s.TargetPath = $env:MMCL_LNK_TARGET; "
+            + "$s.Arguments = $env:MMCL_LNK_ARGS; "
+            + "if ($env:MMCL_LNK_ICON) { $s.IconLocation = $env:MMCL_LNK_ICON }; "
+            + "$s.Save()";
+
+    /**
      * Creates a Windows .lnk shortcut using PowerShell's WScript.Shell COM object.
      *
      * @param desktopDir   the desktop directory
@@ -515,21 +529,17 @@ public class DesktopShortcutManager
             }
         }
 
-        // Build PowerShell script. Single-quoted strings in PowerShell are literal -- they preserve
-        // embedded double quotes exactly as-is, which is what we need for .lnk Arguments.
-        StringBuilder ps = new StringBuilder();
-        ps.append( "$ws = New-Object -ComObject WScript.Shell; " );
-        ps.append( "$s = $ws.CreateShortcut('" ).append( lnkFile.getAbsolutePath().replace( "'", "''" ) )
-          .append( "'); " );
-        ps.append( "$s.TargetPath = '" ).append( targetPath.replace( "'", "''" ) ).append( "'; " );
-        ps.append( "$s.Arguments = '" ).append( arguments.replace( "'", "''" ) ).append( "'; " );
-        if ( iconPath != null && new File( iconPath ).exists() ) {
-            ps.append( "$s.IconLocation = '" ).append( iconPath.replace( "'", "''" ) ).append( ",0'; " );
-        }
-        ps.append( "$s.Save()" );
-
-        ProcessBuilder pb = new ProcessBuilder( "powershell", "-NoProfile", "-NonInteractive",
-                                                 "-Command", ps.toString() );
+        // The script text is constant. Every value, the pack name included, reaches it through
+        // an environment variable, so no character in a value can end a string or start a
+        // command: PowerShell never parses the values as code.
+        boolean withIcon = iconPath != null && new File( iconPath ).exists();
+        ProcessBuilder pb = new ProcessBuilder( WindowsSystemTools.powershell(), "-NoProfile", "-NonInteractive",
+                                                 "-Command", WINDOWS_SHORTCUT_SCRIPT );
+        Map< String, String > env = pb.environment();
+        env.put( "MMCL_LNK_PATH", lnkFile.getAbsolutePath() );
+        env.put( "MMCL_LNK_TARGET", targetPath );
+        env.put( "MMCL_LNK_ARGS", arguments );
+        env.put( "MMCL_LNK_ICON", withIcon ? iconPath + ",0" : "" );
         pb.redirectErrorStream( true );
         Process process = pb.start();
 
