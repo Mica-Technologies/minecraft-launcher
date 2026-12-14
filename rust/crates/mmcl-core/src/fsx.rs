@@ -132,10 +132,20 @@ mod imp {
 /// removed first, and the file is created with `create_new`, so the handle returned is to a
 /// file this call made.
 ///
+/// Tightening the permissions after creation (the Windows ACL) is best-effort, as in Java:
+/// [`create_owner_only_reporting`] says whether it failed.
+///
 /// # Errors
-/// When the old entry cannot be removed or the file cannot be created. A failure to apply
-/// the Windows ACL is also an error (the file is removed again).
+/// When the old entry cannot be removed or the file cannot be created.
 pub fn create_owner_only(path: &Path) -> io::Result<fs::File> {
+    create_owner_only_reporting(path).map(|(file, _)| file)
+}
+
+/// [`create_owner_only`], also returning the error from tightening the permissions, if any.
+///
+/// # Errors
+/// When the old entry cannot be removed or the file cannot be created.
+pub fn create_owner_only_reporting(path: &Path) -> io::Result<(fs::File, Option<io::Error>)> {
     match fs::remove_file(path) {
         Ok(()) => {}
         Err(e) if e.kind() == io::ErrorKind::NotFound => {}
@@ -149,12 +159,8 @@ pub fn create_owner_only(path: &Path) -> io::Result<fs::File> {
         opts.mode(0o600);
     }
     let file = opts.open(path)?;
-    if let Err(e) = owner_only(path, false) {
-        drop(file);
-        let _ = fs::remove_file(path);
-        return Err(e);
-    }
-    Ok(file)
+    let tighten = owner_only(path, false).err();
+    Ok((file, tighten))
 }
 
 /// Makes a folder owner-only (`0700`) on Unix. Windows folders are left as they are: their
@@ -224,7 +230,9 @@ fn write_then_rename(
         // An owner-only file is created owner-only before any bytes go into it, replacing
         // (never following) whatever is at the temp name.
         let mut file = if owner_only_perms {
-            create_owner_only(tmp)?
+            let (file, tighten) = create_owner_only_reporting(tmp)?;
+            outcome.permission_error = tighten;
+            file
         } else {
             OpenOptions::new()
                 .create(true)
