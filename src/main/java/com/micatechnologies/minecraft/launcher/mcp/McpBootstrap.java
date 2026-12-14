@@ -59,6 +59,9 @@ public final class McpBootstrap
     /** The running server, or {@code null} when the feature is off or not yet started. */
     private static McpServer server;
 
+    /** The configured port another program held at the last start attempt; {@code 0} for none. */
+    private static int portConflict;
+
     /** Consent granted this run. Outlives individual server restarts within one launcher run. */
     private static final McpGrantStore GRANTS = new McpGrantStore();
 
@@ -116,6 +119,7 @@ public final class McpBootstrap
         if ( server != null ) {
             return;
         }
+        portConflict = 0;
         boolean enabled;
         try {
             enabled = ConfigManager.getMcpServerEnabled();
@@ -161,6 +165,16 @@ public final class McpBootstrap
             // re-editing every client's config every time the launcher started.
             started.start( ConfigManager.getMcpPort(), McpEndpointFile.defaultPath(), ensureToken() );
             server = started;
+        }
+        catch ( McpServer.PortInUseException e ) {
+            // Clients configured for that port may already have sent the token to whatever
+            // holds it, so the token is replaced. The relay reads the new one from the endpoint
+            // file; directly configured clients need the new value.
+            portConflict = e.getPort();
+            server = null;
+            ConfigManager.setMcpToken( McpAccessToken.generate() );
+            Logger.logError( LocalizationManager.format( "log.mcpBootstrap.portInUse",
+                                                         String.valueOf( e.getPort() ) ) );
         }
         catch ( Exception e ) {
             Logger.logError( LocalizationManager.get( "log.mcpBootstrap.startFailed" ) );
@@ -214,6 +228,18 @@ public final class McpBootstrap
     public static synchronized boolean isRunning()
     {
         return server != null && server.isRunning();
+    }
+
+    /**
+     * Returns the configured port another program held when the server last tried to start.
+     *
+     * @return the port, or {@code 0} when the last start had no such conflict
+     *
+     * @since 2026.12
+     */
+    public static synchronized int getPortConflict()
+    {
+        return portConflict;
     }
 
     /**

@@ -277,6 +277,14 @@ public final class LoopbackHttpTransport
     private void serve( HttpExchange exchange ) throws IOException
     {
         try {
+            // Answer the relay's challenge, whatever the verdict below, so it can confirm this
+            // is the launcher that wrote the endpoint file before it sends the token.
+            String challenge = exchange.getRequestHeaders().getFirst( McpLauncherProof.CHALLENGE_HEADER );
+            if ( McpLauncherProof.isWellFormed( challenge ) ) {
+                exchange.getResponseHeaders().set( McpLauncherProof.PROOF_HEADER,
+                                                   McpLauncherProof.answer( token, challenge ) );
+            }
+
             McpHttpGuard.Request request = new McpHttpGuard.Request(
                     exchange.getRequestMethod(),
                     exchange.getRequestHeaders().getFirst( "Authorization" ),

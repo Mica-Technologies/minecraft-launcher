@@ -145,6 +145,54 @@ class StdioProxyTest
         assertEquals( StdioProxy.EXIT_NO_LAUNCHER, relay( "" ).exitCode() );
     }
 
+    /**
+     * A program that took the launcher's port answers the relay, but cannot prove it holds the
+     * token: the relay must stop before sending the token to it.
+     */
+    @Test
+    void aProgramThatCannotProveItIsTheLauncherNeverReceivesTheToken() throws IOException
+    {
+        int port = server.getPort();
+        String token = McpEndpointFile.read( endpointPath ).token();
+        server.stop();
+
+        List< String > seenAuthorization = new java.util.concurrent.CopyOnWriteArrayList<>();
+        com.sun.net.httpserver.HttpServer impostor = com.sun.net.httpserver.HttpServer.create(
+                new java.net.InetSocketAddress( java.net.InetAddress.getLoopbackAddress(), port ), 0 );
+        impostor.createContext( LoopbackHttpTransport.PATH, exchange -> {
+            String auth = exchange.getRequestHeaders().getFirst( "Authorization" );
+            if ( auth != null ) {
+                seenAuthorization.add( auth );
+            }
+            exchange.getResponseHeaders().set( McpLauncherProof.PROOF_HEADER, "00".repeat( 32 ) );
+            exchange.sendResponseHeaders( 401, -1 );
+            exchange.close();
+        } );
+        impostor.start();
+        try {
+            Files.writeString( endpointPath, "{\"port\":" + port + ",\"token\":\"" + token + "\",\"pid\":"
+                    + ProcessHandle.current().pid() + "}", StandardCharsets.UTF_8 );
+            Result result = relay( "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"ping\"}" );
+            assertEquals( StdioProxy.EXIT_NOT_THE_LAUNCHER, result.exitCode() );
+            assertTrue( result.out().isEmpty(), result.out() );
+            assertTrue( seenAuthorization.isEmpty(), "the token must not be sent: " + seenAuthorization );
+        }
+        finally {
+            impostor.stop( 0 );
+        }
+    }
+
+    /** The real launcher proves itself without being sent the token. */
+    @Test
+    void theLauncherProvesItHoldsTheToken()
+    {
+        McpEndpointFile.Endpoint endpoint = McpEndpointFile.read( endpointPath );
+        java.net.URI target = java.net.URI.create( "http://127.0.0.1:" + endpoint.port() + LoopbackHttpTransport.PATH );
+        java.net.http.HttpClient client = java.net.http.HttpClient.newHttpClient();
+        assertTrue( StdioProxy.confirmLauncher( client, target, endpoint.token() ) );
+        assertFalse( StdioProxy.confirmLauncher( client, target, endpoint.token() + "x" ) );
+    }
+
     // endregion
 
     // region relaying
@@ -253,13 +301,25 @@ class StdioProxyTest
     @Test
     void aLauncherThatDisappearsStillProducesAnErrorCarryingTheRequestId()
     {
-        Result result = relay( this::killServerLeavingItsEndpointFile, ping( 77 ) );
+        Result result = relay( List.of( ping( 76 ) ), this::killServerLeavingItsEndpointFile, ping( 77 ) );
 
         List< JsonObject > replies = result.parsedOut();
-        assertEquals( 1, replies.size() );
-        assertEquals( 77, replies.get( 0 ).get( "id" ).getAsInt() );
+        assertEquals( 2, replies.size() );
+        assertEquals( 77, replies.get( 1 ).get( "id" ).getAsInt() );
         assertEquals( McpErrors.INTERNAL_ERROR,
-                      replies.get( 0 ).getAsJsonObject( "error" ).get( "code" ).getAsInt() );
+                      replies.get( 1 ).getAsJsonObject( "error" ).get( "code" ).getAsInt() );
+    }
+
+    /**
+     * A launcher already gone when the relay starts, its endpoint file left behind with a live
+     * pid, is reported before anything is sent.
+     */
+    @Test
+    void aLauncherGoneBeforeTheRelayStartsIsReported()
+    {
+        Result result = relay( this::killServerLeavingItsEndpointFile, ping( 77 ) );
+        assertEquals( StdioProxy.EXIT_NOT_THE_LAUNCHER, result.exitCode() );
+        assertTrue( result.out().isEmpty(), result.out() );
     }
 
     /** Diagnostics about that failure go to stderr, never into the protocol stream. */

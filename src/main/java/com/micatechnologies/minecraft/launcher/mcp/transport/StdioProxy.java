@@ -71,6 +71,12 @@ public final class StdioProxy
     public static final int EXIT_NO_LAUNCHER = 2;
 
     /**
+     * Exit code used when the program on the endpoint file's port could not show that it is
+     * the launcher that wrote the file. The token is not sent to it.
+     */
+    public static final int EXIT_NOT_THE_LAUNCHER = 3;
+
+    /**
      * Runs the relay until stdin closes.
      *
      * @param endpointPath where to read the running launcher's endpoint descriptor
@@ -98,6 +104,14 @@ public final class StdioProxy
                 .connectTimeout( Duration.ofSeconds( 10 ) )
                 .build();
         URI target = URI.create( "http://127.0.0.1:" + endpoint.port() + LoopbackHttpTransport.PATH );
+        if ( !confirmLauncher( client, target, endpoint.token() ) ) {
+            // Whatever answers on that port does not hold the token: the launcher has gone and
+            // something else took the port. Sending it the token would hand it over.
+            err.println( "The program on port " + endpoint.port() + " is not the Mica Minecraft "
+                                 + "Launcher that wrote the endpoint file. Restart the launcher, "
+                                 + "then reconnect." );
+            return EXIT_NOT_THE_LAUNCHER;
+        }
         String sessionId = null;
         String initializeLine = null;
 
@@ -153,6 +167,40 @@ public final class StdioProxy
      *
      * @return {@code true} for a well-formed {@code initialize}
      */
+    /**
+     * Asks the program on the endpoint's port to prove it holds the token, without sending the
+     * token: a request with no credentials and a fresh challenge, whose answer must match.
+     *
+     * @param client the HTTP client
+     * @param target the endpoint URL
+     * @param token  the token from the endpoint file
+     *
+     * @return {@code true} only when the answer proves the program holds the token
+     */
+    static boolean confirmLauncher( HttpClient client, URI target, String token )
+    {
+        String challenge = McpLauncherProof.newChallenge();
+        try {
+            HttpResponse< Void > response = client.send(
+                    HttpRequest.newBuilder( target )
+                               .POST( HttpRequest.BodyPublishers.noBody() )
+                               .header( McpLauncherProof.CHALLENGE_HEADER, challenge )
+                               .header( "Content-Type", "application/json" )
+                               .timeout( Duration.ofSeconds( 10 ) )
+                               .build(),
+                    HttpResponse.BodyHandlers.discarding() );
+            return McpLauncherProof.verify( token, challenge, response.headers()
+                    .firstValue( McpLauncherProof.PROOF_HEADER ).orElse( null ) );
+        }
+        catch ( InterruptedException e ) {
+            Thread.currentThread().interrupt();
+            return false;
+        }
+        catch ( Exception e ) {
+            return false;
+        }
+    }
+
     private static boolean isInitialize( String line )
     {
         JsonRpcCodec.Parse parse = JsonRpcCodec.parse( line );

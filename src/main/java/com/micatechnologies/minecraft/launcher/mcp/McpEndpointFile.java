@@ -174,9 +174,9 @@ public final class McpEndpointFile
         if ( endpoint == null ) {
             return null;
         }
-        // A file with no recorded pid predates this check; treat it as live rather than
-        // discarding an endpoint that may well be valid.
-        if ( endpoint.pid() > 0 && !isProcessAlive( endpoint.pid() ) ) {
+        // A file must name a live process. One with no recorded pid cannot be checked, so it
+        // is treated as stale; every launcher that writes the file records its pid.
+        if ( !isProcessAlive( endpoint.pid() ) ) {
             return null;
         }
         return endpoint;

@@ -158,6 +158,22 @@ class McpServerLoopbackTest
 
     // region lifecycle
 
+    /**
+     * A configured port held by another program stops the start with an error naming the
+     * port, instead of moving to another port that clients configured for this one never see.
+     */
+    @Test
+    void aTakenPortIsReportedNotReplaced() throws IOException
+    {
+        McpServer second = new McpServer( new McpToolRegistry(), new McpResourceRegistry(), ( t, c, a ) -> true );
+        McpServer.PortInUseException thrown = org.junit.jupiter.api.Assertions.assertThrows(
+                McpServer.PortInUseException.class,
+                () -> second.start( port, tempDir.resolve( "second-endpoint.json" ), "a".repeat( 64 ) ) );
+        assertEquals( port, thrown.getPort() );
+        assertFalse( second.isRunning() );
+        assertFalse( Files.exists( tempDir.resolve( "second-endpoint.json" ) ) );
+    }
+
     @Test
     void theServerBindsAnEphemeralLoopbackPort()
     {

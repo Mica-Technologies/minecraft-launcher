@@ -196,13 +196,13 @@ class McpEndpointFileTest
         assertNull( McpEndpointFile.readLive( path ), "the live read must not" );
     }
 
-    /** A file predating the pid field is not discarded — it may well still be valid. */
+    /** A file that names no process cannot be checked, so it is not trusted. */
     @Test
-    void aFileWithNoRecordedPidIsTreatedAsLive() throws IOException
+    void aFileWithNoRecordedPidIsTreatedAsStale() throws IOException
     {
         Path path = tempDir.resolve( McpEndpointFile.FILENAME );
         Files.writeString( path, "{\"port\":51234,\"token\":\"" + TOKEN + "\"}", StandardCharsets.UTF_8 );
-        assertNotNull( McpEndpointFile.readLive( path ) );
+        assertNull( McpEndpointFile.readLive( path ) );
     }
 
     @Test

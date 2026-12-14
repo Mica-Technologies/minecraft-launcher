@@ -2931,7 +2931,11 @@ public class MCLauncherSettingsGui extends MCLauncherAbstractGui
                                 + LocalizationManager.format( "settings.mcp.status.sessions",
                                                               com.micatechnologies.minecraft.launcher.mcp.McpBootstrap
                                                                       .getSessions().size() )
-                        : LocalizationManager.get( "settings.mcp.status.stopped" );
+                        : com.micatechnologies.minecraft.launcher.mcp.McpBootstrap.getPortConflict() > 0
+                          ? LocalizationManager.format( "settings.mcp.status.portInUse",
+                                                        String.valueOf( com.micatechnologies.minecraft.launcher.mcp
+                                                                                .McpBootstrap.getPortConflict() ) )
+                          : LocalizationManager.get( "settings.mcp.status.stopped" );
         mcpStatusLabel.setText( status );
 
         if ( mcpGrantsLabel != null ) {
@@ -3275,9 +3279,8 @@ public class MCLauncherSettingsGui extends MCLauncherAbstractGui
      * The port a client should actually use: the one the server bound if it is running, and
      * otherwise the configured one.
      *
-     * <p>They differ when the configured port was busy and the server fell back to an
-     * OS-assigned one. Showing the configured port in that case would hand the user a URL that
-     * does not answer.</p>
+     * <p>They differ only when the port setting was changed while the server was running,
+     * until it restarts on the new one.</p>
      *
      * @return the port to display
      */
