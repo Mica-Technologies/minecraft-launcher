@@ -308,6 +308,10 @@ public class LauncherCore
             fxToolkitPrestart.start();
         }
 
+        // The first session acts on everything argv asked for; a session started by an
+        // in-process restart keeps the launch mode but does not repeat one-time actions
+        // (open a link, launch a pack straight away).
+        String[] sessionArgs = args;
         while ( restartFlag ) {
             // Reset restart flag and create a new session for this lifecycle iteration
             String previousRestartError = restartError;
@@ -333,8 +337,9 @@ public class LauncherCore
                                                  + "forwarding may be unavailable this session." );
             }
 
-            currentSession = new LauncherSession( args, previousRestartError );
+            currentSession = new LauncherSession( sessionArgs, previousRestartError );
             currentSession.run();
+            sessionArgs = LauncherArgs.forRestart( args );
         }
     }
 
