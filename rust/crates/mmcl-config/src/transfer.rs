@@ -11,6 +11,7 @@
 
 use serde_json::{Map, Value};
 
+use crate::keys::{CONFIG_VERSION, CONFIG_VERSION_KEY, DISCORD_INVITES_ENABLE_KEY};
 use crate::store::Document;
 
 /// The settings an export writes and an import may change (the Java list, in its order).
@@ -97,7 +98,23 @@ pub fn exportable(config: &Document) -> Map<String, Value> {
             out.insert(key.to_string(), v.clone());
         }
     }
+    // Says which settings format wrote the file (see `invites_setting_is_a_choice`). Rust and
+    // Java number the format the same way, so a file from either launcher reads alike.
+    out.insert(CONFIG_VERSION_KEY.to_string(), Value::from(CONFIG_VERSION));
     out
+}
+
+/// The first settings format in which Discord invites are off unless the player chose them.
+pub const INVITES_OPT_IN_VERSION: i64 = 8;
+
+/// Whether a file's Discord invites value was a choice. Exports written before invites became
+/// opt-in carry no version, and their value is only the old default (on), so it is not
+/// imported.
+fn invites_setting_is_a_choice(imported: &Map<String, Value>) -> bool {
+    imported
+        .get(CONFIG_VERSION_KEY)
+        .and_then(Value::as_f64)
+        .is_some_and(|v| v >= INVITES_OPT_IN_VERSION as f64)
 }
 
 /// What importing `imported` into `current` would change. `None` when the file does not hold
@@ -107,8 +124,15 @@ pub fn plan(current: &Document, imported: &Value) -> Option<Plan> {
         return None;
     };
     let mut plan = Plan::default();
+    let invites_trusted = invites_setting_is_a_choice(imported);
     for (key, value) in imported {
-        if !is_transferable(key) || !acceptable(current.get(key), value) {
+        if key == CONFIG_VERSION_KEY {
+            continue;
+        }
+        if !is_transferable(key)
+            || !acceptable(current.get(key), value)
+            || (key == DISCORD_INVITES_ENABLE_KEY && !invites_trusted)
+        {
             plan.skipped.push(key.clone());
         }
     }
@@ -116,6 +140,9 @@ pub fn plan(current: &Document, imported: &Value) -> Option<Plan> {
         let Some(value) = imported.get(key) else {
             continue;
         };
+        if key == DISCORD_INVITES_ENABLE_KEY && !invites_trusted {
+            continue;
+        }
         let existing = current.get(key);
         if !acceptable(existing, value) || existing == Some(value) {
             continue;
@@ -180,8 +207,45 @@ mod tests {
             "theme": "dark", "minRAM": 2048, "mcpToken": "secret", "jvmArgs": "-x",
             "modpacks": ["https://a"], "debug": {"nested": true}
         }));
-        let out = exportable(&config);
+        let mut out = exportable(&config);
+        assert_eq!(out.remove(CONFIG_VERSION_KEY), Some(json!(CONFIG_VERSION)));
         assert_eq!(Value::Object(out), json!({"minRAM": 2048, "theme": "dark"}));
+    }
+
+    #[test]
+    fn an_old_export_cannot_switch_invites_back_on() {
+        let current = doc(json!({ "discordInvites": false }));
+        for old in [
+            json!({ "discordInvites": true }),
+            json!({ "discordInvites": true, "configVersion": 7 }),
+            json!({ "discordInvites": true, "configVersion": "8" }),
+        ] {
+            let p = plan(&current, &old).unwrap();
+            assert!(p.changes.is_empty(), "{old}");
+            assert!(p.skipped.contains(&"discordInvites".to_string()), "{old}");
+            assert!(!p.skipped.contains(&"configVersion".to_string()), "{old}");
+        }
+    }
+
+    #[test]
+    fn a_new_export_carries_the_invites_choice() {
+        let exported = exportable(&doc(json!({ "discordInvites": true })));
+        assert_eq!(exported.get("configVersion"), Some(&json!(8)));
+        let mut current = doc(json!({ "discordInvites": false }));
+        let p = plan(&current, &Value::Object(exported)).unwrap();
+        assert_eq!(p.changes.len(), 1);
+        assert!(p.skipped.is_empty());
+        apply(&mut current, &p);
+        assert_eq!(current.get("discordInvites"), Some(&json!(true)));
+        // A Java export of the same version reads alike.
+        let java = json!({ "discordInvites": true, "configVersion": 8 });
+        assert_eq!(
+            plan(&doc(json!({ "discordInvites": false })), &java)
+                .unwrap()
+                .changes
+                .len(),
+            1
+        );
     }
 
     #[test]

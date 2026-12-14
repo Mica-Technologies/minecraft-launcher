@@ -357,7 +357,8 @@ fn import_merges_only_plain_preferences_and_writes_immediately() {
     let plan = config.plan_import(&src).unwrap();
     assert_eq!(plan.changes.len(), 1);
     assert_eq!(plan.changes[0].key, THEME_KEY);
-    assert_eq!(plan.skipped.len(), 2, "{:?}", plan.skipped);
+    // jvmArgs only: the file's configVersion says which format wrote it and is never listed.
+    assert_eq!(plan.skipped, ["jvmArgs"], "{:?}", plan.skipped);
     config.apply_import(&plan);
     let doc = read_doc(&file);
     assert_eq!(doc[THEME_KEY], json!("Dark"));
@@ -375,10 +376,12 @@ fn import_merges_only_plain_preferences_and_writes_immediately() {
     config.export_to(&out).unwrap();
     let exported = read_doc(&out);
     assert_eq!(exported[THEME_KEY], json!("Dark"));
-    assert!(exported.get(CONFIG_VERSION_KEY).is_none());
+    // The format version travels so an import knows whether the invites value was a choice.
+    assert_eq!(exported[CONFIG_VERSION_KEY], json!(8));
     assert!(
         exported
             .keys()
+            .filter(|k| k.as_str() != CONFIG_VERSION_KEY)
             .all(|k| mmcl_config::transfer::TRANSFERABLE_KEYS.contains(&k.as_str()))
     );
 }
