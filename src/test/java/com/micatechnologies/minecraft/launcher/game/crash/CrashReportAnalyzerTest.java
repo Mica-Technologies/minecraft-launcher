@@ -412,5 +412,8 @@ class CrashReportAnalyzerTest
         org.junit.jupiter.api.Assertions.assertTrue( scrubbed.startsWith( "java.io.FileNotFoundException: ~" ), scrubbed );
         String other = CrashReportAnalyzer.scrubForWebSearch( "at /home/bob/pack and /Users/carol/pack", null );
         org.junit.jupiter.api.Assertions.assertEquals( "at ~/pack and ~/pack", other );
+        String data = CrashReportAnalyzer.scrubForWebSearch( "missing D:\\Games\\alice-mica\\packs\\x.jar", home,
+                                                             "D:\\Games\\alice-mica\\" );
+        org.junit.jupiter.api.Assertions.assertEquals( "missing ~\\packs\\x.jar", data );
     }
 }

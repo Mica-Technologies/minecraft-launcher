@@ -943,13 +943,37 @@ public final class CrashReportAnalyzer
      */
     static String scrubForWebSearch( String text, String home )
     {
-        String out = text;
-        if ( home != null && home.length() > 3 ) {
-            out = Pattern.compile( Pattern.quote( home ), Pattern.CASE_INSENSITIVE ).matcher( out ).replaceAll( "~" );
-            String other = home.indexOf( '\\' ) >= 0 ? home.replace( '\\', '/' ) : home.replace( '/', '\\' );
-            out = Pattern.compile( Pattern.quote( other ), Pattern.CASE_INSENSITIVE ).matcher( out ).replaceAll( "~" );
-        }
+        return scrubForWebSearch( text, home, null );
+    }
+
+    /**
+     * {@link #scrubForWebSearch(String, String)} that also replaces the launcher's own data
+     * folder, which can sit outside the home folder (a portable install or another drive) and
+     * still name the user.
+     *
+     * @param text       the text to scrub
+     * @param home       the home folder, or {@code null}
+     * @param dataFolder the launcher's data folder, or {@code null}
+     *
+     * @return the scrubbed text
+     */
+    static String scrubForWebSearch( String text, String home, String dataFolder )
+    {
+        String out = replaceFolder( text, dataFolder );
+        out = replaceFolder( out, home );
         return USER_PROFILE_PATH.matcher( out ).replaceAll( "~" );
+    }
+
+    /** Replaces a folder path in either slash style, ignoring case, with {@code ~}. */
+    private static String replaceFolder( String text, String folder )
+    {
+        if ( folder == null || folder.length() <= 3 ) {
+            return text;
+        }
+        String trimmed = folder.replaceAll( "[\\\\/]+$", "" );
+        String out = Pattern.compile( Pattern.quote( trimmed ), Pattern.CASE_INSENSITIVE ).matcher( text ).replaceAll( "~" );
+        String other = trimmed.indexOf( '\\' ) >= 0 ? trimmed.replace( '\\', '/' ) : trimmed.replace( '/', '\\' );
+        return Pattern.compile( Pattern.quote( other ), Pattern.CASE_INSENSITIVE ).matcher( out ).replaceAll( "~" );
     }
 
     /** A user-profile folder on any platform, up to (not including) the separator after the name. */
@@ -966,7 +990,8 @@ public final class CrashReportAnalyzer
             return null;
         }
         String query = ( pack != null && pack.getPackName() != null ? pack.getPackName() + " " : "" )
-                + scrubForWebSearch( crashPhrase, System.getProperty( "user.home" ) );
+                + scrubForWebSearch( crashPhrase, System.getProperty( "user.home" ),
+                                     com.micatechnologies.minecraft.launcher.files.LocalPathManager.getLauncherLocalPath() );
         String encoded = URLEncoder.encode( query, StandardCharsets.UTF_8 );
         String url = "https://www.google.com/search?q=" + encoded;
         return Suggestion.of( LocalizationManager.get( "crash.action.searchWeb" ), () -> SystemUtilities.spawnNewTask( () -> {
