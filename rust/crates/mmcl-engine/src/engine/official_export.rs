@@ -53,7 +53,8 @@ pub fn is_official_launcher_available() -> bool {
 }
 
 /// A folder name from a profile name: control characters dropped, `<>:"/\|?*` as `_`, at
-/// most 80 characters, `modpack` when nothing is left.
+/// most 80 characters, trailing dots and spaces removed after the cut (Windows drops them, and
+/// it leaves nothing of `.` or `..`), `modpack` when nothing is left.
 pub fn sanitize_folder_name(name: &str) -> String {
     let cleaned: String = name
         .chars()
@@ -62,17 +63,15 @@ pub fn sanitize_folder_name(name: &str) -> String {
         .collect();
     let mut cleaned = cleaned.trim().to_string();
     if cleaned.chars().count() > 80 {
-        cleaned = cleaned
-            .chars()
-            .take(80)
-            .collect::<String>()
-            .trim()
-            .to_string();
+        cleaned = cleaned.chars().take(80).collect::<String>();
     }
+    let cleaned = cleaned
+        .trim_end_matches(|c: char| c.is_whitespace() || c == '.')
+        .trim();
     if cleaned.is_empty() {
         "modpack".to_string()
     } else {
-        cleaned
+        cleaned.to_string()
     }
 }
 
@@ -160,6 +159,33 @@ pub fn export_game_dir(paths: &DataPaths, pack: &GameModPack) -> PathBuf {
         )))
 }
 
+/// Refuses an export folder that is not a plain folder directly inside `exports`: its last
+/// part must be a normal name and, when it exists, its real location (links resolved) must
+/// sit directly in the real exports folder. Checked before anything is copied or deleted.
+pub fn ensure_inside_exports(exports: &Path, game_dir: &Path) -> std::io::Result<()> {
+    let refuse = || {
+        std::io::Error::other(mmcl_i18n::tf!(
+            "officialExport.error.folderOutsideExports",
+            game_dir.display().to_string()
+        ))
+    };
+    let plain_name = matches!(
+        game_dir.components().next_back(),
+        Some(std::path::Component::Normal(_))
+    );
+    if !plain_name || game_dir.parent() != Some(exports) {
+        return Err(refuse());
+    }
+    if game_dir.symlink_metadata().is_ok() {
+        let real = game_dir.canonicalize()?;
+        let real_exports = exports.canonicalize()?;
+        if real.parent() != Some(real_exports.as_path()) {
+            return Err(refuse());
+        }
+    }
+    Ok(())
+}
+
 fn copy_recursively(src: &Path, dst: &Path) -> std::io::Result<()> {
     std::fs::create_dir_all(dst)?;
     for e in std::fs::read_dir(src)?.flatten() {
@@ -206,12 +232,15 @@ pub fn copy_pack_contents(root: &Path, game_dir: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
+/// The profile file as an object. An empty file reads as an empty object; text that does not
+/// parse as an object is an error, so the caller writes nothing over the user's profiles.
 fn read_profiles(file: &Path) -> std::io::Result<Map<String, Value>> {
     let text = std::fs::read_to_string(file)?;
-    Ok(match serde_json::from_str::<Value>(&text) {
-        Ok(Value::Object(m)) => m,
-        _ => Map::new(),
-    })
+    if text.trim_start_matches('\u{feff}').trim().is_empty() {
+        return Ok(Map::new());
+    }
+    mmcl_util::json::string_to_object(&text)
+        .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e.to_string()))
 }
 
 fn write_profiles(file: &Path, json: &Map<String, Value>) -> std::io::Result<()> {
@@ -563,8 +592,10 @@ impl Engine {
         };
         let file = profiles_file.clone();
         let shown = profiles_file.display().to_string();
+        let exports = self.inner.paths.official_launcher_exports_dir();
         let res = tokio::task::spawn_blocking(move || -> Result<(), EngineError> {
-            std::fs::create_dir_all(&game_dir)
+            ensure_inside_exports(&exports, &game_dir)
+                .and_then(|()| std::fs::create_dir_all(&game_dir))
                 .and_then(|()| {
                     if vanilla {
                         Ok(())
@@ -667,7 +698,10 @@ impl Engine {
         let file = resolve_dot_minecraft().join(PROFILES_FILE);
         let (_, key) = identity_of(&pack);
         let game_dir = export_game_dir(&self.inner.paths, &pack);
+        let exports = self.inner.paths.official_launcher_exports_dir();
         tokio::task::spawn_blocking(move || -> EngineResult<()> {
+            ensure_inside_exports(&exports, &game_dir)
+                .map_err(|e| EngineError::Other(e.to_string()))?;
             if file.is_file() {
                 match remove_profile(&file, &key) {
                     Ok(true) => mmcl_log::std(&mmcl_i18n::tf!(
@@ -740,6 +774,60 @@ mod tests {
         assert_eq!(sanitize_folder_name(&"x".repeat(100)).len(), 80);
         assert_eq!(profile_display_name("", true), "Minecraft (Mica)");
         assert_eq!(profile_display_name("Alto", false), "Alto (Mica)");
+    }
+
+    #[test]
+    fn folder_names_never_name_the_current_or_parent_folder() {
+        assert_eq!(sanitize_folder_name("."), "modpack");
+        assert_eq!(sanitize_folder_name(".."), "modpack");
+        assert_eq!(sanitize_folder_name(" . . . "), "modpack");
+        let padded = profile_display_name(&format!("..{}Pack", " ".repeat(78)), false);
+        assert_eq!(sanitize_folder_name(&padded), "modpack");
+        assert_eq!(sanitize_folder_name("Pack. . "), "Pack");
+        assert_eq!(sanitize_folder_name("..Pack"), "..Pack");
+    }
+
+    #[test]
+    fn export_folders_must_sit_directly_in_the_exports_folder() {
+        let d = tempfile::tempdir().unwrap();
+        let exports = d.path().join("official-launcher-exports");
+        std::fs::create_dir_all(&exports).unwrap();
+        assert!(ensure_inside_exports(&exports, &exports.join("..")).is_err());
+        assert!(ensure_inside_exports(&exports, &exports.join(".")).is_err());
+        assert!(ensure_inside_exports(&exports, &exports.join("a").join("b")).is_err());
+        assert!(ensure_inside_exports(&exports, d.path()).is_err());
+        assert!(ensure_inside_exports(&exports, &exports.join("Alto (Mica)")).is_ok());
+        std::fs::create_dir_all(exports.join("Alto (Mica)")).unwrap();
+        assert!(ensure_inside_exports(&exports, &exports.join("Alto (Mica)")).is_ok());
+        let padded = profile_display_name(&format!("..{}Pack", " ".repeat(78)), false);
+        let dir = exports.join(sanitize_folder_name(&padded));
+        assert!(ensure_inside_exports(&exports, &dir).is_ok());
+        assert_eq!(dir.parent(), Some(exports.as_path()));
+    }
+
+    #[test]
+    fn a_profile_file_that_does_not_parse_is_left_alone() {
+        let d = tempfile::tempdir().unwrap();
+        let file = d.path().join(PROFILES_FILE);
+        let inputs = ProfileInputs {
+            name: "Alto (Mica)".into(),
+            version_id: "1.20.1".into(),
+            game_dir: d.path().join("g"),
+            java_dir: None,
+            max_ram_mb: 4096,
+            custom_jvm_args: String::new(),
+            loader_jvm_args: Vec::new(),
+            icon: None,
+        };
+        for bad in [r#"{"profiles":{"other":{"name":"Mine""#, "[1, 2]", "not json"] {
+            std::fs::write(&file, bad).unwrap();
+            assert!(upsert_profile(&file, "k", &inputs).is_err(), "{bad}");
+            assert!(remove_profile(&file, "k").is_err(), "{bad}");
+            assert_eq!(std::fs::read_to_string(&file).unwrap(), bad);
+        }
+        std::fs::write(&file, "").unwrap();
+        upsert_profile(&file, "k", &inputs).unwrap();
+        assert!(read_profiles(&file).unwrap()["profiles"]["k"].is_object());
     }
 
     #[test]
