@@ -141,14 +141,36 @@ class AccountStoreTest
         assertArrayEquals( authFile( "a" ), store.readAuthFile( uuid( 'a' ) ) );
     }
 
-    @Test
-    void acceptsALegacyUnencryptedGzipAuthFile() throws IOException
+    private static byte[] gzip( byte[] data ) throws IOException
     {
-        byte[] gzip = { (byte) 0x1F, (byte) 0x8B, 8, 0, 1, 2, 3 };
+        java.io.ByteArrayOutputStream out = new java.io.ByteArrayOutputStream();
+        try ( java.util.zip.GZIPOutputStream z = new java.util.zip.GZIPOutputStream( out ) ) {
+            z.write( data );
+        }
+        return out.toByteArray();
+    }
+
+    @Test
+    void anUnencryptedAuthFileIsAcceptedOnlyByTheLegacyMigration() throws IOException
+    {
+        byte[] gzip = gzip( "{}".getBytes( java.nio.charset.StandardCharsets.UTF_8 ) );
         Path folder = Files.createDirectories( root.resolve( uuid( 'a' ) ) );
         Files.write( folder.resolve( AccountStore.AUTH_FILE ), gzip );
 
-        assertArrayEquals( gzip, store.readAuthFile( uuid( 'a' ) ) );
+        org.junit.jupiter.api.Assertions.assertNull( store.readAuthFile( uuid( 'a' ) ) );
+        assertArrayEquals( gzip, AccountStore.readAuthFileAt( folder.resolve( AccountStore.AUTH_FILE ),
+                                                              FAKE_CIPHER, true ) );
+    }
+
+    @Test
+    void anAuthFileThatExpandsTooFarIsRefused() throws Exception
+    {
+        byte[] bomb = gzip( new byte[ AccountStore.MAX_AUTH_FILE_BYTES + 1 ] );
+        Path file = Files.createDirectories( root.resolve( uuid( 'a' ) ) ).resolve( AccountStore.AUTH_FILE );
+        Files.write( file, FAKE_CIPHER.encrypt( bomb ) );
+        org.junit.jupiter.api.Assertions.assertNull( store.readAuthFile( uuid( 'a' ) ) );
+        Files.write( file, bomb );
+        org.junit.jupiter.api.Assertions.assertNull( AccountStore.readAuthFileAt( file, FAKE_CIPHER, true ) );
     }
 
     @Test

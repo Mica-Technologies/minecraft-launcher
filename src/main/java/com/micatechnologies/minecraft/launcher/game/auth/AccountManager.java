@@ -288,7 +288,7 @@ public final class AccountManager
         if ( !Files.isRegularFile( legacyAuth ) ) {
             return null;
         }
-        byte[] authFile = AccountStore.readAuthFileAt( legacyAuth, cipher );
+        byte[] authFile = AccountStore.readAuthFileAt( legacyAuth, cipher, true );
         if ( authFile == null ) {
             // Unreadable here (another machine, or corrupt): it can never be used, so it is
             // dropped rather than migrated. The user signs in again, exactly as before.

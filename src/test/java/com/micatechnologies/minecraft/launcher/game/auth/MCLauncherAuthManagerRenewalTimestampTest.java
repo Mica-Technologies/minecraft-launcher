@@ -116,7 +116,7 @@ class MCLauncherAuthManagerRenewalTimestampTest
     }
 
     /**
-     * "12345678901234" (14 digits) IS valid Base64 (length % 4 == 2 is
+     * "01234567890123" (14 digits) IS valid Base64 (length % 4 == 2 is
      * legal, no padding required) and decodes to 10 bytes — under the
      * 28-byte salt+IV floor, so {@code decryptBytes} returns {@code null}
      * without deriving a key. {@code readRenewalTimestamp} then falls back
@@ -127,8 +127,15 @@ class MCLauncherAuthManagerRenewalTimestampTest
     @Test
     void base64ShapedNumberThatDecodesTooShortFallsBackToParsingTheOriginalString()
     {
-        assertEquals( 12_345_678_901_234L,
-                MCLauncherAuthManager.readRenewalTimestamp( "12345678901234" ) );
+        assertEquals( 1_234_567_890_123L,
+                MCLauncherAuthManager.readRenewalTimestamp( "01234567890123" ) );
+    }
+
+    /** A renewal time in the future reads as never renewed, so renewal is not skipped. */
+    @Test
+    void aFutureRenewalTimeReadsAsNeverRenewed()
+    {
+        assertEquals( 0L, MCLauncherAuthManager.readRenewalTimestamp( "99999999999999" ) );
     }
 
     // ===================================================================
