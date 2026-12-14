@@ -438,7 +438,7 @@ public final class MrpackImporter
                 Logger.logWarningSilent( LocalizationManager.format( "log.mrpackImporter.skipNoSha1", entryPath ) );
                 continue;
             }
-            boolean clientReq = f.env == null || !"unsupported".equalsIgnoreCase( f.env.client );
+            boolean clientReq = true;
             boolean serverReq = f.env != null && "required".equalsIgnoreCase( f.env.server );
 
             JsonObject node = new JsonObject();
@@ -449,16 +449,13 @@ public final class MrpackImporter
             node.addProperty( "clientReq", clientReq );
             node.addProperty( "serverReq", serverReq );
 
-            String lowerPath = entryPath.toLowerCase( java.util.Locale.ROOT );
-            if ( lowerPath.startsWith( "mods/" ) ) packMods.add( node );
-            else if ( lowerPath.startsWith( "config/" ) ) packConfigs.add( node );
-            else if ( lowerPath.startsWith( "resourcepacks/" ) ) packResourcePacks.add( node );
-            else if ( lowerPath.startsWith( "shaderpacks/" ) ) packShaderPacks.add( node );
-            else {
-                // Unknown path prefix — treat as a mod by default. Most
-                // alternative layouts mean it, and at worst Mica's installer
-                // will refuse to drop it somewhere broken.
-                packMods.add( node );
+            // The import confirmation lists files by this same target, so what it shows is what
+            // gets installed.
+            switch ( targetOf( entryPath ) ) {
+                case CONFIG -> packConfigs.add( node );
+                case RESOURCE_PACKS -> packResourcePacks.add( node );
+                case SHADER_PACKS -> packShaderPacks.add( node );
+                default -> packMods.add( node );
             }
         }
 
@@ -700,6 +697,82 @@ public final class MrpackImporter
         return s.isEmpty() ? fallback : s;
     }
 
+    /** Where an index file is installed. A path with none of the known folder prefixes is
+     *  installed as a mod (most alternative layouts mean that), and is listed as one. */
+    public enum Target
+    {
+        MODS, CONFIG, RESOURCE_PACKS, SHADER_PACKS
+    }
+
+    /**
+     * The index path in the form it is classified by: forward slashes, without leading
+     * {@code ./} or {@code /} segments.
+     *
+     * @param path an index file's path
+     *
+     * @return the normalised path, or {@code ""} for {@code null}
+     *
+     * @since 2026.12
+     */
+    public static String normalizePath( String path )
+    {
+        if ( path == null ) return "";
+        String p = path.replace( '\\', '/' );
+        while ( p.startsWith( "./" ) || p.startsWith( "/" ) ) {
+            p = p.startsWith( "./" ) ? p.substring( 2 ) : p.substring( 1 );
+        }
+        return p;
+    }
+
+    /**
+     * Where an index file with this path is installed.
+     *
+     * @param path the file's path in the index
+     *
+     * @return its target folder
+     *
+     * @since 2026.12
+     */
+    public static Target targetOf( String path )
+    {
+        String lower = normalizePath( path ).toLowerCase( java.util.Locale.ROOT );
+        if ( lower.startsWith( "config/" ) ) return Target.CONFIG;
+        if ( lower.startsWith( "resourcepacks/" ) ) return Target.RESOURCE_PACKS;
+        if ( lower.startsWith( "shaderpacks/" ) ) return Target.SHADER_PACKS;
+        return Target.MODS;
+    }
+
+    /**
+     * Whether the importer installs this index file at all: it has a path, a download and a
+     * SHA-1, and is not marked unsupported on the client.
+     *
+     * @param f an index file
+     *
+     * @return {@code true} when it is installed
+     *
+     * @since 2026.12
+     */
+    public static boolean isInstalled( ModrinthIndex.File f )
+    {
+        return f != null && f.path != null && f.downloads != null && !f.downloads.isEmpty()
+                && !( f.env != null && "unsupported".equalsIgnoreCase( f.env.client ) )
+                && f.hashes != null && f.hashes.sha1 != null && !f.hashes.sha1.isBlank();
+    }
+
+    /**
+     * The name a file is installed under: the last segment of its path.
+     *
+     * @param path the file's path in the index
+     *
+     * @return the file name
+     *
+     * @since 2026.12
+     */
+    public static String installedName( String path )
+    {
+        return filenameOf( normalizePath( path ) );
+    }
+
     /** Extracts the trailing filename component from a forward-slash path.
      *
      *  @param path a pack-root-relative path (may be {@code null})
@@ -722,8 +795,7 @@ public final class MrpackImporter
         int count = 0;
         if ( index == null || index.files == null ) return 0;
         for ( ModrinthIndex.File f : index.files ) {
-            if ( f != null && f.path != null
-                    && f.path.toLowerCase( java.util.Locale.ROOT ).startsWith( "mods/" ) ) {
+            if ( isInstalled( f ) && targetOf( f.path ) == Target.MODS ) {
                 count++;
             }
         }

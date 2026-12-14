@@ -19,6 +19,7 @@ package com.micatechnologies.minecraft.launcher.gui;
 
 import com.micatechnologies.minecraft.launcher.consts.localization.LocalizationManager;
 import com.micatechnologies.minecraft.launcher.game.modpack.import_.ModrinthIndex;
+import com.micatechnologies.minecraft.launcher.game.modpack.import_.MrpackImporter;
 import io.github.palexdev.materialfx.controls.MFXButton;
 import javafx.geometry.Insets;
 import javafx.geometry.Pos;
@@ -99,10 +100,16 @@ public final class MCLauncherImportConfirmDialog
             if ( subBuilder.length() > 0 ) subBuilder.append( " · " );
             subBuilder.append( LocalizationManager.format( "importConfirm.meta.minecraft", mc ) );
         }
-        String forge = ( index.dependencies != null ) ? index.dependencies.get( "forge" ) : null;
-        if ( forge != null && !forge.isBlank() ) {
-            if ( subBuilder.length() > 0 ) subBuilder.append( " · " );
-            subBuilder.append( LocalizationManager.format( "importConfirm.meta.forge", forge ) );
+        String[][] loaders = { { "forge", "importConfirm.meta.forge" },
+                               { "neoforge", "importConfirm.meta.neoforge" },
+                               { "fabric-loader", "importConfirm.meta.fabric" },
+                               { "quilt-loader", "importConfirm.meta.quilt" } };
+        for ( String[] loader : loaders ) {
+            String v = ( index.dependencies != null ) ? index.dependencies.get( loader[ 0 ] ) : null;
+            if ( v != null && !v.isBlank() ) {
+                if ( subBuilder.length() > 0 ) subBuilder.append( " · " );
+                subBuilder.append( LocalizationManager.format( loader[ 1 ], v ) );
+            }
         }
         Label subtitle = new Label( subBuilder.toString() );
         subtitle.getStyleClass().add( "subtle" );
@@ -116,21 +123,36 @@ public final class MCLauncherImportConfirmDialog
         int spCount = 0;
         int otherCount = 0;
         long totalBytes = 0;
+        java.util.Set< String > hosts = new java.util.TreeSet<>();
         if ( index.files != null ) {
+            // Classified the way the importer installs them, so every file that lands in mods/
+            // is listed below by the name it gets there.
             for ( ModrinthIndex.File f : index.files ) {
-                if ( f == null || f.path == null ) continue;
-                totalBytes += f.fileSize;
-                String lower = f.path.toLowerCase( Locale.ROOT ).replace( '\\', '/' );
-                if ( lower.startsWith( "mods/" ) ) modCount++;
-                else if ( lower.startsWith( "config/" ) ) configCount++;
-                else if ( lower.startsWith( "resourcepacks/" ) ) rpCount++;
-                else if ( lower.startsWith( "shaderpacks/" ) ) spCount++;
-                else otherCount++;
+                if ( !MrpackImporter.isInstalled( f ) ) continue;
+                totalBytes += Math.max( 0L, f.fileSize );
+                try {
+                    String host = java.net.URI.create( f.downloads.get( 0 ) ).getHost();
+                    if ( host != null ) hosts.add( host.toLowerCase( Locale.ROOT ) );
+                }
+                catch ( IllegalArgumentException ignored ) {
+                    hosts.add( "?" );
+                }
+                switch ( MrpackImporter.targetOf( f.path ) ) {
+                    case CONFIG -> configCount++;
+                    case RESOURCE_PACKS -> rpCount++;
+                    case SHADER_PACKS -> spCount++;
+                    default -> modCount++;
+                }
             }
         }
 
         Label totals = new Label( buildTotalsText( modCount, configCount, rpCount, spCount, otherCount, totalBytes ) );
         totals.getStyleClass().add( "type-body-small" );
+        Label hostsLabel = new Label( LocalizationManager.format( "importConfirm.hosts", String.join( ", ", hosts ) ) );
+        hostsLabel.getStyleClass().add( "type-body-small" );
+        hostsLabel.setWrapText( true );
+        hostsLabel.setVisible( !hosts.isEmpty() );
+        hostsLabel.setManaged( !hosts.isEmpty() );
 
         // ----- Mod list (scrollable) -----
         VBox modListContent = new VBox( 2 );
@@ -138,11 +160,10 @@ public final class MCLauncherImportConfirmDialog
         boolean anyShown = false;
         if ( index.files != null ) {
             for ( ModrinthIndex.File f : index.files ) {
-                if ( f == null || f.path == null ) continue;
-                String lower = f.path.toLowerCase( Locale.ROOT ).replace( '\\', '/' );
-                if ( !lower.startsWith( "mods/" ) ) continue;
-                String filename = fileBasename( f.path );
-                String size = formatBytes( f.fileSize );
+                if ( !MrpackImporter.isInstalled( f )
+                        || MrpackImporter.targetOf( f.path ) != MrpackImporter.Target.MODS ) continue;
+                String filename = MrpackImporter.installedName( f.path );
+                String size = formatBytes( Math.max( 0L, f.fileSize ) );
                 Label row = new Label( ( size == null ? "" : "[" + size + "]  " ) + filename );
                 row.getStyleClass().addAll( "type-label-small", "text-mono" );
                 modListContent.getChildren().add( row );
@@ -187,7 +208,7 @@ public final class MCLauncherImportConfirmDialog
         note.getStyleClass().add( "subtle" );
         note.getStyleClass().add( "type-label-small" );
 
-        VBox root = new VBox( 8, title, subtitle, totals, modListScroll, note, footer );
+        VBox root = new VBox( 8, title, subtitle, totals, hostsLabel, modListScroll, note, footer );
         root.setPadding( new Insets( 16 ) );
         root.getStyleClass().add( "rootPane" );
 
