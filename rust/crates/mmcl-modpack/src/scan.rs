@@ -200,7 +200,9 @@ pub async fn scan_pack_root(
     cancel: CancelToken,
 ) -> Result<ScanReport> {
     let root = pack.checked_pack_root()?;
-    let exclusions = mmcl_scan::filter_untrusted(pack.manifest().scan_exclusions());
+    // Allowed exclusions, minus folders that hold archives right now; both passes use them.
+    let exclusions =
+        mmcl_scan::exclusion::filter_for_scan(&root, pack.manifest().scan_exclusions());
     let threads = scan_threads();
     let (r, ex, s, c) = (
         root.clone(),

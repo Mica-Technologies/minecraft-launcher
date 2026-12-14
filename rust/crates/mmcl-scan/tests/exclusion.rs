@@ -78,3 +78,34 @@ fn filter_handles_none_and_empty() {
     assert!(filter_untrusted_opt::<&str>(None).is_empty());
     assert!(filter_untrusted::<&str>(&[]).is_empty());
 }
+
+#[test]
+fn loader_folders_are_protected() {
+    for root in [
+        "coremods",
+        "jarmods",
+        "plugins",
+        "saves",
+        "global_packs",
+        "openloader",
+        ".fabric",
+    ] {
+        assert!(rejection_reason(root).is_some(), "{root}");
+    }
+}
+
+#[test]
+fn an_excluded_folder_holding_archives_is_scanned_anyway() {
+    let pack = tempfile::tempdir().unwrap();
+    let p = pack.path();
+    std::fs::create_dir_all(p.join("tools/deep")).unwrap();
+    std::fs::write(p.join("tools/deep/payload.JAR"), "x").unwrap();
+    std::fs::create_dir_all(p.join("tools2")).unwrap();
+    std::fs::write(p.join("tools2/a.litemod"), "x").unwrap();
+    std::fs::create_dir_all(p.join("screens")).unwrap();
+    std::fs::write(p.join("screens/a.png"), "x").unwrap();
+    assert_eq!(
+        mmcl_scan::exclusion::filter_for_scan(p, &["tools", "tools2", "screens", "later"]),
+        ["screens", "later"]
+    );
+}
