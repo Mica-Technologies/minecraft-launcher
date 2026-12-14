@@ -743,6 +743,9 @@ impl ImportPreview {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct OfficialExportReport {
     pub outcome: OfficialExportOutcome,
+    /// The localized `officialExport.installLoader.success.body` text when the loader install
+    /// ran and succeeded (Java's "loader installed" toast body).
+    pub loader_install_success: Option<String>,
     /// The localized `officialExport.installLoader.failed.body` text when the loader install
     /// ran and failed (Java's `installLoader.failed` toast body).
     pub loader_install_error: Option<String>,
