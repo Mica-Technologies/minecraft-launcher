@@ -150,7 +150,33 @@ public final class SettingsTransfer
                 out.add( key, value.deepCopy() );
             }
         }
+        // Says which settings format wrote the file; see invitesSettingIsAChoice.
+        out.addProperty( ConfigConstants.CONFIG_VERSION_KEY, ConfigConstants.CONFIG_VERSION );
         return out;
+    }
+
+    /** The first settings format in which Discord invites are off unless the player chose them. */
+    static final int INVITES_OPT_IN_VERSION = 8;
+
+    /**
+     * Whether a file's Discord invites value was a choice. Exports written before invites became
+     * opt-in carry no version, and their value is only the old default (on), so it is not
+     * imported.
+     *
+     * @param imported the file's top-level object
+     *
+     * @return {@code true} if the file comes from version {@link #INVITES_OPT_IN_VERSION} or later
+     */
+    static boolean invitesSettingIsAChoice( JsonObject imported )
+    {
+        JsonElement v = imported.get( ConfigConstants.CONFIG_VERSION_KEY );
+        try {
+            return v != null && v.isJsonPrimitive() && v.getAsJsonPrimitive().isNumber()
+                    && v.getAsInt() >= INVITES_OPT_IN_VERSION;
+        }
+        catch ( NumberFormatException e ) {
+            return false;
+        }
     }
 
     /**
@@ -179,15 +205,23 @@ public final class SettingsTransfer
         List< String > skipped = new ArrayList<>();
         JsonObject values = new JsonObject();
 
+        boolean invitesTrusted = invitesSettingIsAChoice( imported );
         for ( Map.Entry< String, JsonElement > entry : imported.entrySet() ) {
-            if ( !TRANSFERABLE_KEYS.contains( entry.getKey() ) || !acceptable( now.get( entry.getKey() ),
-                                                                                entry.getValue() ) ) {
-                skipped.add( entry.getKey() );
+            String key = entry.getKey();
+            if ( key.equals( ConfigConstants.CONFIG_VERSION_KEY ) ) {
+                continue;
+            }
+            if ( !TRANSFERABLE_KEYS.contains( key ) || !acceptable( now.get( key ), entry.getValue() )
+                    || ( key.equals( ConfigConstants.DISCORD_INVITES_ENABLE_KEY ) && !invitesTrusted ) ) {
+                skipped.add( key );
             }
         }
         for ( String key : TRANSFERABLE_KEYS ) {
             JsonElement value = imported.get( key );
             if ( value == null || !acceptable( now.get( key ), value ) ) {
+                continue;
+            }
+            if ( key.equals( ConfigConstants.DISCORD_INVITES_ENABLE_KEY ) && !invitesTrusted ) {
                 continue;
             }
             JsonElement existing = now.get( key );

@@ -46,6 +46,7 @@ class SettingsTransferTest
                                           + "\"jvmArgs\":\"-javaagent:x.jar\",\"proxyHost\":\"h\","
                                           + "\"uriHandlerEnabled\":true,\"modpacks\":[\"a\"]}" );
         JsonObject exported = SettingsTransfer.exportable( config );
+        exported.remove( ConfigConstants.CONFIG_VERSION_KEY );
         assertEquals( json( "{\"theme\":\"dark\",\"maxRAM\":4096}" ), exported );
     }
 
@@ -102,5 +103,33 @@ class SettingsTransferTest
     void aFileWithoutAnObjectIsRefused()
     {
         assertThrows( IllegalArgumentException.class, () -> SettingsTransfer.plan( new JsonObject(), null ) );
+    }
+
+    @Test
+    void anOldExportCannotSwitchInvitesBackOn()
+    {
+        JsonObject current = new JsonObject();
+        current.addProperty( ConfigConstants.DISCORD_INVITES_ENABLE_KEY, false );
+        JsonObject old = new JsonObject();
+        old.addProperty( ConfigConstants.DISCORD_INVITES_ENABLE_KEY, true );
+
+        SettingsTransfer.Plan plan = SettingsTransfer.plan( current, old );
+        assertTrue( plan.changes().isEmpty() );
+        assertTrue( plan.skipped().contains( ConfigConstants.DISCORD_INVITES_ENABLE_KEY ) );
+    }
+
+    @Test
+    void aNewExportCarriesTheInvitesChoice()
+    {
+        JsonObject chosen = new JsonObject();
+        chosen.addProperty( ConfigConstants.DISCORD_INVITES_ENABLE_KEY, true );
+        JsonObject exported = SettingsTransfer.exportable( chosen );
+        assertEquals( ConfigConstants.CONFIG_VERSION, exported.get( ConfigConstants.CONFIG_VERSION_KEY ).getAsInt() );
+
+        JsonObject current = new JsonObject();
+        current.addProperty( ConfigConstants.DISCORD_INVITES_ENABLE_KEY, false );
+        SettingsTransfer.Plan plan = SettingsTransfer.plan( current, exported );
+        assertEquals( 1, plan.changes().size() );
+        assertFalse( plan.skipped().contains( ConfigConstants.CONFIG_VERSION_KEY ) );
     }
 }
