@@ -968,7 +968,10 @@ fn saved_servers_and_the_auto_join_switch_are_stored_beside_the_pack() {
 
     let alto = mmcl_engine::parse_server("Alto", "alto.example:8585").unwrap();
     let beta = mmcl_engine::parse_server("", "beta.example").unwrap();
-    assert_eq!(e.add_server_favorite(&id, &alto).unwrap(), [alto.clone()]);
+    assert_eq!(
+        e.add_server_favorite(&id, &alto).unwrap(),
+        std::slice::from_ref(&alto)
+    );
     assert_eq!(
         e.add_server_favorite(&id, &beta).unwrap(),
         [alto.clone(), beta.clone()]
@@ -990,11 +993,11 @@ fn saved_servers_and_the_auto_join_switch_are_stored_beside_the_pack() {
     // Removing keeps the switch, and an unknown server changes nothing.
     assert_eq!(
         e.remove_server_favorite(&id, &alto).unwrap(),
-        [beta.clone()]
+        std::slice::from_ref(&beta)
     );
     assert_eq!(
         e.remove_server_favorite(&id, &alto).unwrap(),
-        [beta.clone()]
+        std::slice::from_ref(&beta)
     );
     let text = std::fs::read_to_string(root.join("server-favorites.json")).unwrap();
     assert!(text.contains(r#""disableDefaultServer":true"#), "{text}");
