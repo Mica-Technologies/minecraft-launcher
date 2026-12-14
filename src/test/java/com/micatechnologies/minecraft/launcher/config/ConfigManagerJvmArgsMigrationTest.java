@@ -150,7 +150,9 @@ class ConfigManagerJvmArgsMigrationTest
         assertTrue( ConfigConstants.CONFIG_VERSION >= 8 );
         JsonObject config = new JsonObject();
         config.addProperty( ConfigConstants.DISCORD_INVITES_ENABLE_KEY, true );
-        ConfigManager.migrateDiscordInvitesOff( config );
+        assertTrue( ConfigManager.migrateDiscordInvitesOff( config ) );
         assertFalse( config.get( ConfigConstants.DISCORD_INVITES_ENABLE_KEY ).getAsBoolean() );
+        // A fresh config has nothing to switch off, so the step reports no change.
+        assertFalse( ConfigManager.migrateDiscordInvitesOff( new JsonObject() ) );
     }
 }

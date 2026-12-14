@@ -803,10 +803,17 @@ public class ConfigManager
      * Version 8 step: switches Discord "Join Game" invites off once, now that they are opt-in.
      *
      * @param config the stored configuration
+     *
+     * @return {@code true} if invites were on and are now off
      */
-    static void migrateDiscordInvitesOff( com.google.gson.JsonObject config )
+    static boolean migrateDiscordInvitesOff( com.google.gson.JsonObject config )
     {
+        boolean wasOn = config.has( ConfigConstants.DISCORD_INVITES_ENABLE_KEY )
+                && config.get( ConfigConstants.DISCORD_INVITES_ENABLE_KEY ).isJsonPrimitive()
+                && config.get( ConfigConstants.DISCORD_INVITES_ENABLE_KEY ).getAsJsonPrimitive().isBoolean()
+                && config.get( ConfigConstants.DISCORD_INVITES_ENABLE_KEY ).getAsBoolean();
         config.addProperty( ConfigConstants.DISCORD_INVITES_ENABLE_KEY, false );
+        return wasOn;
     }
 
     /**
@@ -935,8 +942,9 @@ public class ConfigManager
             // v7 → v8: Discord "Join Game" invites became opt-in. They were on by default and
             // the default was persisted on first read, so switch them off once here; a player
             // who turns them back on afterwards keeps that choice.
-            migrateDiscordInvitesOff( configObject );
-            Logger.logStd( LocalizationManager.get( "log.configManager.migrateV8DiscordInvites" ) );
+            if ( migrateDiscordInvitesOff( configObject ) ) {
+                Logger.logStd( LocalizationManager.get( "log.configManager.migrateV8DiscordInvites" ) );
+            }
         }
 
         // Touch every key so the default-write path fires for anything

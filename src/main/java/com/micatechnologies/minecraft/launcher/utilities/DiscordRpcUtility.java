@@ -107,14 +107,16 @@ public class DiscordRpcUtility
                         // as the wire format, so this is just a deep-link delivered via
                         // the Discord IPC channel instead of via the OS scheme handler.
                         // Routes through the same dispatcher as cold-start argv URIs.
-                        Logger.logStd( LocalizationManager.format( "log.discordRpc.joinReceived", joinSecret ) );
+                        Logger.logStd( LocalizationManager.format( "log.discordRpc.joinReceived",
+                                                                   describeJoinSecret( joinSecret ) ) );
                         try {
                             if ( LauncherUriHandler.isLauncherUri( joinSecret ) ) {
                                 LauncherUriHandler.handle( joinSecret );
                             }
                             else {
                                 Logger.logWarningSilent(
-                                        LocalizationManager.format( "log.discordRpc.joinNotRecognized", joinSecret ) );
+                                        LocalizationManager.format( "log.discordRpc.joinNotRecognized",
+                                                                    describeJoinSecret( joinSecret ) ) );
                             }
                         }
                         catch ( Throwable t ) {
@@ -370,19 +372,58 @@ public class DiscordRpcUtility
 
     /**
      * Builds the {@code mmcl://join?url=...} join secret for a modpack manifest URL, returning
-     * {@code null} if the resulting secret would exceed Discord's 128-byte joinSecret limit.
+     * {@code null} if the resulting secret would exceed Discord's 128-byte joinSecret limit, or
+     * if the URL carries a query string or fragment. The secret goes to anyone who presses Join,
+     * and a query is where a private link keeps its access token.
      *
      * @param manifestUrl the modpack's manifest URL
-     * @return the join secret or null if it exceeds the limit
+     * @return the join secret, or null if it may not be offered
      */
-    private static String buildJoinSecret( String manifestUrl )
+    static String buildJoinSecret( String manifestUrl )
     {
+        if ( !isShareableManifestUrl( manifestUrl ) ) return null;
+        try {
+            java.net.URI uri = new java.net.URI( manifestUrl.trim() );
+            if ( uri.getRawQuery() != null || uri.getRawFragment() != null ) return null;
+        }
+        catch ( java.net.URISyntaxException e ) {
+            return null;
+        }
         String secret = buildInviteLink( manifestUrl );
         if ( secret == null ) return null;
         if ( secret.getBytes( StandardCharsets.UTF_8 ).length > DISCORD_SECRET_MAX_BYTES ) {
             return null;
         }
         return secret;
+    }
+
+    /**
+     * Describes a received join secret for the log without its full text: the manifest host
+     * when it is a launcher join link, otherwise only its length.
+     *
+     * @param joinSecret the secret Discord delivered
+     * @return a short description that is safe to log
+     */
+    static String describeJoinSecret( String joinSecret )
+    {
+        if ( joinSecret == null ) return LocalizationManager.format( "log.discordRpc.joinSecretLength", 0 );
+        try {
+            java.net.URI outer = new java.net.URI( joinSecret.trim() );
+            String query = outer.getRawQuery();
+            if ( query != null ) {
+                for ( String part : query.split( "&" ) ) {
+                    if ( part.startsWith( "url=" ) ) {
+                        String inner = java.net.URLDecoder.decode( part.substring( 4 ), StandardCharsets.UTF_8 );
+                        String host = new java.net.URI( inner.trim() ).getHost();
+                        if ( host != null ) return LocalizationManager.format( "log.discordRpc.joinSecretHost", host );
+                    }
+                }
+            }
+        }
+        catch ( java.net.URISyntaxException | IllegalArgumentException e ) {
+            // fall through to the length-only description
+        }
+        return LocalizationManager.format( "log.discordRpc.joinSecretLength", joinSecret.length() );
     }
 
     /**
