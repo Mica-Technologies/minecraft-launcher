@@ -11,8 +11,10 @@
 //! - In a window whose root is gpui-component's `Root` the dialog is an in-window, themed
 //!   gpui-component `Dialog` (solid launcher surface, Esc = the cancel role). Any other window
 //!   falls back to the platform prompt (`window.prompt`), which is native and unthemed.
-//! - Caller text is sanitized ([`sanitize_single_line`] / [`sanitize_multiline`]): redacted,
-//!   whitespace-normalised and length-capped.
+//! - Caller text is sanitized ([`sanitize_single_line`] / [`sanitize_multiline`]): controls,
+//!   direction overrides and invisible format characters removed, redacted,
+//!   whitespace-normalised and length-capped. Titles and headers of every dialog are cleaned
+//!   the same way and kept on one line ([`with_clean_title_and_header`]).
 
 use crate::rtl::Direction as _;
 use std::cell::RefCell;
@@ -34,6 +36,7 @@ use mmcl_i18n::{t, tf};
 use crate::scale::{scaled_px, u};
 use crate::sys;
 use crate::theme::{ThemeExt, TypeStyleExt, hsla};
+use mmcl_util::untrusted;
 
 /// Single-line content cap (characters).
 pub const MAX_SINGLE_LINE: usize = 600;
@@ -140,7 +143,7 @@ pub fn sanitize_single_line(s: &str) -> String {
     if s.is_empty() {
         return String::new();
     }
-    let redacted = sys::redact(s);
+    let redacted = sys::redact(&untrusted::display_line(s, usize::MAX));
     let one_line = redacted.split_whitespace().collect::<Vec<_>>().join(" ");
     cap(one_line, MAX_SINGLE_LINE)
 }
@@ -152,7 +155,7 @@ pub fn sanitize_multiline(s: &str) -> String {
     if s.is_empty() {
         return String::new();
     }
-    let redacted = sys::redact(s);
+    let redacted = sys::redact(&untrusted::display_multi_line(s, usize::MAX));
     let normalized = redacted.replace("\r\n", "\n").replace('\r', "\n");
     let trimmed_lines = normalized
         .split('\n')
@@ -409,6 +412,31 @@ fn present_native(window: &mut Window, cx: &mut App, spec: DialogSpec, slot: Rep
     .detach();
 }
 
+/// A dialog title: one line, controls and direction overrides removed, at most
+/// [`untrusted::TITLE_CAP`] characters.
+pub fn clean_title(title: &str) -> String {
+    untrusted::display_line(title, untrusted::TITLE_CAP)
+}
+
+/// A dialog header: one line, controls and direction overrides removed, at most
+/// [`untrusted::HEADER_CAP`] characters.
+pub fn clean_header(header: &str) -> String {
+    untrusted::display_line(header, untrusted::HEADER_CAP)
+}
+
+/// `spec` with its title and header cleaned ([`clean_title`], [`clean_header`]); a header
+/// left empty is dropped. Every dialog goes through this, so a pack name or a link's text in a
+/// title or header cannot start new lines, reorder the text around it or run on without end.
+pub fn with_clean_title_and_header(mut spec: DialogSpec) -> DialogSpec {
+    spec.title = clean_title(&spec.title).into();
+    spec.header = spec
+        .header
+        .map(|h| clean_header(&h))
+        .filter(|h| !h.is_empty())
+        .map(Into::into);
+    spec
+}
+
 /// Shows any dialog; the clicked button's index, or `None` when closed/cancelled by Esc.
 /// (Cancel-role buttons report their index too; use [`answer_for`] to fold them.)
 pub async fn show(
@@ -416,6 +444,7 @@ pub async fn show(
     spec: DialogSpec,
     owner: Option<AnyWindowHandle>,
 ) -> Option<usize> {
+    let spec = with_clean_title_and_header(spec);
     run(cx, owner, None, move |window, cx, slot| {
         if has_component_root(window) {
             present_component(window, cx, spec, slot);
@@ -601,9 +630,9 @@ pub async fn input(
     initial: &str,
     owner: Option<AnyWindowHandle>,
 ) -> Option<String> {
-    let title: SharedString = title.to_string().into();
-    let header: SharedString = header.to_string().into();
-    let label: SharedString = label.to_string().into();
+    let title: SharedString = clean_title(title).into();
+    let header: SharedString = clean_header(header).into();
+    let label: SharedString = clean_header(label).into();
     let initial = initial.to_string();
     run(cx, owner, None, move |window, cx, slot| {
         if !has_component_root(window) {
@@ -704,9 +733,13 @@ pub async fn choose(
     items: Vec<SharedString>,
     owner: Option<AnyWindowHandle>,
 ) -> Option<usize> {
-    let title: SharedString = title.to_string().into();
-    let header: SharedString = header.to_string().into();
-    let label: SharedString = label.to_string().into();
+    let title: SharedString = clean_title(title).into();
+    let header: SharedString = clean_header(header).into();
+    let label: SharedString = clean_header(label).into();
+    let items: Vec<SharedString> = items
+        .iter()
+        .map(|i| untrusted::display_line(i, untrusted::HEADER_CAP).into())
+        .collect();
     let items = Rc::new(items);
     run(cx, owner, None, move |window, cx, slot| {
         if !has_component_root(window) {
@@ -818,6 +851,44 @@ mod tests {
         assert_eq!(out.chars().filter(|c| *c == 'x').count(), 599);
         let exact = "y".repeat(600);
         assert_eq!(sanitize_single_line(&exact), exact);
+    }
+
+    #[test]
+    fn titles_and_headers_are_cleaned_onto_one_line() {
+        let spec = with_clean_title_and_header(DialogSpec {
+            level: DialogLevel::Question,
+            title: "Launch\n\u{202e}gpj.exe".into(),
+            header: Some(format!("a\n\n\u{202E}b{}", "h".repeat(500)).into()),
+            body: "body".into(),
+            multiline: false,
+            buttons: Vec::new(),
+        });
+        assert_eq!(spec.title.as_ref(), "Launch gpj.exe");
+        let header = spec.header.unwrap();
+        assert!(header.starts_with("a b"), "{header}");
+        assert!(!header.contains(['\n', '\u{202e}']));
+        assert_eq!(header.chars().count(), untrusted::HEADER_CAP);
+        let empty = with_clean_title_and_header(DialogSpec {
+            level: DialogLevel::Info,
+            title: "x".repeat(500).into(),
+            header: Some("\u{2066}\u{7}".into()),
+            body: "".into(),
+            multiline: false,
+            buttons: Vec::new(),
+        });
+        assert_eq!(empty.header, None);
+        assert_eq!(empty.title.chars().count(), untrusted::TITLE_CAP);
+        // A translation's own direction marks stay.
+        assert_eq!(
+            clean_header("\u{200f}مرحبا \u{200e}1.20"),
+            "\u{200f}مرحبا \u{200e}1.20"
+        );
+    }
+
+    #[test]
+    fn bodies_lose_controls_and_overrides() {
+        assert_eq!(sanitize_single_line("a\u{202e}b\u{1b}c"), "abc");
+        assert_eq!(sanitize_multiline("a\u{2067}\nb\u{feff}"), "a\nb");
     }
 
     #[test]

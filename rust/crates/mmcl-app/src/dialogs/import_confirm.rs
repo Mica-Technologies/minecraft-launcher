@@ -99,15 +99,15 @@ impl Shown {
     }
 }
 
-fn present(s: Option<&str>) -> Option<&str> {
-    s.filter(|v| !v.trim().is_empty())
+/// A value from the pack, cleaned of controls and direction characters; `None` when blank.
+fn present(s: Option<&str>) -> Option<String> {
+    s.map(mmcl_util::untrusted::value).filter(|v| !v.is_empty())
 }
 
 /// The heading: the name, else the source label, else the localized fallback.
 pub fn title_text(name: Option<&str>, source_label: &str) -> String {
     present(name)
-        .or(present(Some(source_label)))
-        .map(str::to_string)
+        .or_else(|| present(Some(source_label)))
         .unwrap_or_else(|| t!("dialog.importConfirm.fallbackName").into_owned())
 }
 
@@ -131,13 +131,13 @@ pub fn subtitle_text(
 ) -> String {
     let mut parts = Vec::new();
     if let Some(v) = present(version) {
-        parts.push(tf!("importConfirm.meta.version", v));
+        parts.push(tf!("importConfirm.meta.version", v.as_str()));
     }
     if let Some(mc) = present(minecraft) {
-        parts.push(tf!("importConfirm.meta.minecraft", mc));
+        parts.push(tf!("importConfirm.meta.minecraft", mc.as_str()));
     }
     if let (Some(l), Some(v)) = (present(loader), present(loader_version)) {
-        parts.push(loader_label(l, v));
+        parts.push(loader_label(&l, &v));
     }
     parts.join(" \u{00B7} ")
 }

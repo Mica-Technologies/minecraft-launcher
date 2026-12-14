@@ -382,7 +382,8 @@ pub fn badges(summary: &PackSummary) -> Vec<(String, bool)> {
 pub fn display_name(summary: &PackSummary) -> String {
     non_blank(&summary.friendly_name)
         .or_else(|| non_blank(&summary.name))
-        .map(str::to_string)
+        .map(mmcl_util::untrusted::value)
+        .filter(|s| !s.is_empty())
         .unwrap_or_else(|| t!("modal.unnamedPack").into_owned())
 }
 

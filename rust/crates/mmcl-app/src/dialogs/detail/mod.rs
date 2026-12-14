@@ -1239,7 +1239,10 @@ impl DetailModal {
         cx.spawn(async move |this, cx| {
             let q = mmcl_ui::Question::new(
                 t!("detailModal.content.deleteConfirm.title"),
-                tf!("detailModal.content.deleteConfirm.body", e.name.as_str()),
+                tf!(
+                    "detailModal.content.deleteConfirm.body",
+                    mmcl_util::untrusted::value(&e.name).as_str()
+                ),
                 e.path.display().to_string(),
                 t!("detailModal.content.delete"),
                 t!("dialog.button.cancel"),

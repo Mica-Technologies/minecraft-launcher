@@ -126,7 +126,10 @@ impl RuntimeScreen {
         cx.spawn(async move |this, cx| {
             let q = Question::new(
                 t!("dialog.runtime.delete.title"),
-                tf!("dialog.runtime.delete.header", runtime.component.as_str()),
+                tf!(
+                    "dialog.runtime.delete.header",
+                    mmcl_util::untrusted::value(&runtime.component).as_str()
+                ),
                 t!("dialog.runtime.delete.body"),
                 t!("dialog.runtime.delete.button.delete"),
                 t!("dialog.button.cancel"),

@@ -80,12 +80,14 @@ pub fn find_by_url(url: &str, installed: &[PackSummary]) -> Option<PackSummary> 
         .cloned()
 }
 
+/// The name a question shows for `p`, cleaned of controls and direction characters.
 fn display_name(p: &PackSummary) -> String {
-    if p.friendly_name.trim().is_empty() {
-        p.name.clone()
+    let name = if p.friendly_name.trim().is_empty() {
+        &p.name
     } else {
-        p.friendly_name.clone()
-    }
+        &p.friendly_name
+    };
+    mmcl_util::untrusted::value(name)
 }
 
 async fn add(url: String, engine: Engine, cx: &mut AsyncApp) {

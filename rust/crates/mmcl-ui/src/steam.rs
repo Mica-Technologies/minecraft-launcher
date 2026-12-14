@@ -146,7 +146,10 @@ pub fn offer_removal_after_uninstall(cx: &mut App, pack_name: String) {
         }
         let q = Question::new(
             t!("steam.remove.title"),
-            tf!("steam.remove.afterUninstall.header", pack_name.as_str()),
+            tf!(
+                "steam.remove.afterUninstall.header",
+                mmcl_util::untrusted::value(&pack_name).as_str()
+            ),
             t!("steam.remove.afterUninstall.body"),
             t!("steam.remove.afterUninstall.remove"),
             t!("steam.remove.afterUninstall.keep"),

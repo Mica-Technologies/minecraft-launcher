@@ -53,7 +53,10 @@ pub fn confirm_sign_out(cx: &mut App, uuid: String, name: String) {
     cx.spawn(async move |cx: &mut AsyncApp| {
         let q = Question::new(
             t!("settings.accounts.confirmSignOut.title"),
-            tf!("settings.accounts.confirmSignOut.header", name.as_str()),
+            tf!(
+                "settings.accounts.confirmSignOut.header",
+                mmcl_util::untrusted::value(&name).as_str()
+            ),
             t!("settings.accounts.confirmSignOut.body"),
             t!("settings.accounts.signOut"),
             t!("dialog.button.cancel"),

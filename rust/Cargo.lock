@@ -5583,6 +5583,7 @@ dependencies = [
  "mmcl-i18n",
  "mmcl-platform",
  "mmcl-theme",
+ "mmcl-util",
  "notify-rust",
  "parking_lot",
  "regex",
