@@ -401,6 +401,17 @@ public class ConfigConstants
     public static final String MCP_TOOL_POLICIES_DEFAULT = "";
 
     /**
+     * Key for the authentication code of {@link #MCP_TOOL_POLICIES_KEY}: lower-case hex
+     * HMAC-SHA256 over the stored policy string, keyed from this install's secret. Written
+     * with every policy change. When it does not match, "always allow" entries are ignored,
+     * so a policy edited outside the launcher, or brought in from another install, cannot
+     * grant standing permission.
+     *
+     * @since 2026.12
+     */
+    public static final String MCP_TOOL_POLICIES_MAC_KEY = "mcpToolPoliciesMac";
+
+    /**
      * Key for whether the MCP server exposes tools that change state — install, create, fork,
      * edit, uninstall, launch, stop.
      *

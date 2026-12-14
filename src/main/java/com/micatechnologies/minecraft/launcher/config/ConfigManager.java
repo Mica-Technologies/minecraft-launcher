@@ -698,6 +698,10 @@ public class ConfigManager
     public synchronized static String  getMcpToolPolicies()             { return AppConfig.getMcpToolPolicies(); }
     /** Stores the per-tool MCP approval choices. @param v the JSON object string. @see AppConfig#setMcpToolPolicies(String) @since 1.0 */
     public synchronized static void    setMcpToolPolicies( String v )   { AppConfig.setMcpToolPolicies( v ); }
+    /** @return the MCP tool policies' authentication code. @see AppConfig#getMcpToolPoliciesMac() @since 2026.12 */
+    public synchronized static String  getMcpToolPoliciesMac()          { return AppConfig.getMcpToolPoliciesMac(); }
+    /** Stores the MCP tool policies with their authentication code. @param v the JSON object string. @param mac the code. @see AppConfig#setMcpToolPoliciesSigned(String, String) @since 2026.12 */
+    public synchronized static void    setMcpToolPoliciesSigned( String v, String mac ) { AppConfig.setMcpToolPoliciesSigned( v, mac ); }
     /** @return whether the MCP server exposes state-changing tools. @see AppConfig#getMcpAllowStateChanges() @since 1.0 */
     public synchronized static boolean getMcpAllowStateChanges()        { return AppConfig.getMcpAllowStateChanges(); }
     /** Sets whether the MCP server exposes state-changing tools. @param v the new flag. @see AppConfig#setMcpAllowStateChanges(boolean) @since 1.0 */

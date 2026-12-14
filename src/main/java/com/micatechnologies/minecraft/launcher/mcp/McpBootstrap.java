@@ -72,6 +72,9 @@ public final class McpBootstrap
      */
     private static final McpActivityLog ACTIVITY = new McpActivityLog();
 
+    /** Context string of the MCP tool policies' authentication code. */
+    static final String POLICY_MAC_CONTEXT = "mmcl-mcp-policy-v1";
+
     /** The user's durable per-tool choices, read from and written to launcher config. */
     private static final McpToolPolicyStore POLICIES = new McpToolPolicyStore(
             new McpToolPolicyStore.Backing()
@@ -87,7 +90,23 @@ public final class McpBootstrap
                 {
                     ConfigManager.setMcpToolPolicies( json );
                 }
-            } );
+
+                @Override
+                public String readMac()
+                {
+                    return ConfigManager.getMcpToolPoliciesMac();
+                }
+
+                @Override
+                public void write( String json, String mac )
+                {
+                    ConfigManager.setMcpToolPoliciesSigned( json, mac );
+                }
+            },
+            // "Always allow" holds only when signed with this install's secret, so a policy
+            // edited outside the launcher or imported from elsewhere cannot grant it.
+            json -> com.micatechnologies.minecraft.launcher.utilities.MachineSecretCipher.installSecretMac(
+                    POLICY_MAC_CONTEXT, json.getBytes( java.nio.charset.StandardCharsets.UTF_8 ) ) );
 
     /**
      * Starts the MCP server if the user has enabled it.
@@ -165,6 +184,9 @@ public final class McpBootstrap
             // re-editing every client's config every time the launcher started.
             started.start( ConfigManager.getMcpPort(), McpEndpointFile.defaultPath(), ensureToken() );
             server = started;
+            if ( POLICIES.ignoredUnsignedEntries() ) {
+                Logger.logWarning( LocalizationManager.get( "log.mcpBootstrap.unsignedPolicyIgnored" ) );
+            }
         }
         catch ( McpServer.PortInUseException e ) {
             // Clients configured for that port may already have sent the token to whatever
