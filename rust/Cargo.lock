@@ -5044,17 +5044,20 @@ dependencies = [
 name = "mmcl-discord"
 version = "0.1.0"
 dependencies = [
+ "libc",
  "mmcl-core",
  "mmcl-i18n",
  "mmcl-log",
  "mmcl-util",
  "parking_lot",
  "serde_json",
+ "tempfile",
  "thiserror 2.0.21",
  "tokio",
  "tracing",
  "url",
  "uuid",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

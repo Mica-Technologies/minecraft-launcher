@@ -82,9 +82,25 @@ pub fn unix_socket_candidates(env: impl Fn(&str) -> Option<String>) -> Vec<PathB
 
 impl Connector for SystemConnector {
     fn connect(&self) -> ConnectFuture<'_> {
-        Box::pin(connect_system())
+        Box::pin(async {
+            // Connect only when every Discord endpoint belongs to this account: another account
+            // on the computer could otherwise stand in for Discord.
+            if let Some(foreign) = crate::endpoint_check::first_foreign_endpoint() {
+                if !FOREIGN_LOGGED.swap(true, std::sync::atomic::Ordering::Relaxed) {
+                    mmcl_log::warn_silent(&mmcl_i18n::tf!(
+                        "log.discordRpc.endpointNotOwned",
+                        foreign
+                    ));
+                }
+                return Ok(None);
+            }
+            connect_system().await
+        })
     }
 }
+
+/// Whether the foreign-endpoint line was logged already (once per run: the client retries).
+static FOREIGN_LOGGED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 #[cfg(windows)]
 async fn connect_system() -> io::Result<Option<(BoxStream, String)>> {

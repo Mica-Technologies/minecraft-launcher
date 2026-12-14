@@ -18,6 +18,7 @@
 
 pub mod activity;
 pub mod client;
+pub mod endpoint_check;
 pub mod error;
 pub mod frame;
 pub mod presence;
@@ -58,6 +59,7 @@ mod tests {
             "discordRpc.image.launcher",
             "discordRpc.image.inGame",
             "log.discordRpc.setupFailed",
+            "log.discordRpc.endpointNotOwned",
             "log.discordRpc.updateFailed",
             "log.discordRpc.exitFailed",
             "log.discordRpc.joinReceived",
