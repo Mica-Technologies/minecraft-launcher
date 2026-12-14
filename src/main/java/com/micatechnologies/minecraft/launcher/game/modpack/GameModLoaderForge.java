@@ -1296,8 +1296,7 @@ class GameModLoaderForge extends ManagedGameFile implements GameModLoader
         // Path inside the installer JAR (e.g. /data/client.lzma)
         if ( value.startsWith( "/" ) ) {
             String entryName = value.substring( 1 ); // remove leading /
-            File extractedFile = new File( libsFolder, "forge-installer-data" + File.separator +
-                    entryName.replace( "/", File.separator ) );
+            File extractedFile = resolveInstallerDataFile( libsFolder, entryName );
             if ( !extractedFile.exists() ) {
                 try ( JarFile forgeJar = getForgeJarFile() ) {
                     JarEntry entry = forgeJar.getJarEntry( entryName );
@@ -1319,6 +1318,39 @@ class GameModLoaderForge extends ManagedGameFile implements GameModLoader
         }
 
         return value;
+    }
+
+    /**
+     * Where an installer {@code data} entry is extracted: under
+     * {@code <libsFolder>/forge-installer-data}, and never outside it.
+     *
+     * @param libsFolder the libraries folder
+     * @param entryName  the installer entry, without its leading {@code /}
+     *
+     * @return the file to extract to
+     *
+     * @throws ModpackException when the entry would land outside the data folder
+     *
+     * @since 2026.12
+     */
+    static File resolveInstallerDataFile( String libsFolder, String entryName ) throws ModpackException
+    {
+        java.nio.file.Path base = java.nio.file.Path.of( libsFolder, "forge-installer-data" )
+                                                    .toAbsolutePath().normalize();
+        java.nio.file.Path target;
+        try {
+            if ( entryName.indexOf( '\0' ) >= 0 ) {
+                throw new java.nio.file.InvalidPathException( entryName, "NUL" );
+            }
+            target = base.resolve( entryName.replace( "/", File.separator ) ).normalize();
+        }
+        catch ( java.nio.file.InvalidPathException e ) {
+            throw new ModpackException( LocalizationManager.format( "forge.error.unsafeLibraryPath", entryName ) );
+        }
+        if ( !target.startsWith( base ) || target.equals( base ) ) {
+            throw new ModpackException( LocalizationManager.format( "forge.error.unsafeLibraryPath", entryName ) );
+        }
+        return target.toFile();
     }
 
     /**
