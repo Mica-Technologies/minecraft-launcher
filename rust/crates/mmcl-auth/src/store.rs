@@ -153,7 +153,7 @@ impl AccountStore {
 
     /// The gzip'd authentication file of `uuid`, or `None` when absent or unreadable here.
     pub fn read_auth_file(&self, uuid: &str) -> Option<Vec<u8>> {
-        read_auth_file_at(&self.file(uuid, AUTH_FILE), self.cipher.as_ref())
+        read_auth_file_at(&self.file(uuid, AUTH_FILE), self.cipher.as_ref(), false)
     }
 
     /// Writes the gzip'd authentication file of `uuid`, encrypted.
@@ -262,10 +262,32 @@ impl AccountStore {
     }
 }
 
+/// The most an authentication file may expand to; real ones are a few kilobytes.
+pub const MAX_AUTH_FILE_BYTES: u64 = 1024 * 1024;
+
+/// Whether a gzip stream expands to at most [`MAX_AUTH_FILE_BYTES`] (the code that reads it
+/// next has no limit of its own). `false` when it is larger or not valid gzip.
+pub fn expands_within_limit(gzipped: &[u8]) -> bool {
+    use std::io::Read;
+    let mut out = Vec::new();
+    flate2::read::GzDecoder::new(gzipped)
+        .take(MAX_AUTH_FILE_BYTES + 1)
+        .read_to_end(&mut out)
+        .is_ok_and(|n| n as u64 <= MAX_AUTH_FILE_BYTES)
+}
+
 /// Reads a gzip'd authentication file at `path` (also the legacy flat file): missing or empty
-/// is `None`; bytes starting with the gzip magic are a legacy unencrypted file, returned as-is;
-/// anything else is decrypted, and a failure is `None`.
-pub fn read_auth_file_at(path: &Path, cipher: &dyn Cipher) -> Option<Vec<u8>> {
+/// is `None`; anything else is decrypted, and a failure is `None`.
+///
+/// Only the one-time move from the old single-account layout (`allow_plain_gzip`) accepts the
+/// unencrypted gzip form a pre-encryption install wrote; in an account folder an unencrypted
+/// file reads as absent. Either way the gzip stream must expand to at most
+/// [`MAX_AUTH_FILE_BYTES`].
+pub fn read_auth_file_at(
+    path: &Path,
+    cipher: &dyn Cipher,
+    allow_plain_gzip: bool,
+) -> Option<Vec<u8>> {
     if !path.is_file() {
         return None;
     }
@@ -280,10 +302,19 @@ pub fn read_auth_file_at(path: &Path, cipher: &dyn Cipher) -> Option<Vec<u8>> {
         return None;
     }
     if bytes.starts_with(&GZIP_MAGIC) {
-        return Some(bytes);
+        if !allow_plain_gzip {
+            mmcl_log::warn_silent(&mmcl_i18n::t!("log.accountStore.plainAuthRefused"));
+            return None;
+        }
+        return expands_within_limit(&bytes).then_some(bytes);
     }
     match cipher.decrypt(&bytes) {
-        Ok(Some(plain)) => Some(plain),
+        Ok(Some(plain)) => {
+            if plain.starts_with(&GZIP_MAGIC) && !expands_within_limit(&plain) {
+                return None;
+            }
+            Some(plain)
+        }
         Ok(None) => {
             mmcl_log::warn_silent(&tf!("log.authManager.loadAuthFileFailed", "TooShort"));
             None
@@ -344,8 +375,25 @@ pub fn read_renewal_ms_at(path: &Path, cipher: &dyn Cipher) -> i64 {
 }
 
 /// Parses `renewal.timestamp` contents: the encrypted Base64 form, else the legacy plain
-/// decimal (negative numbers included), else `0`.
+/// decimal (negative numbers included), else `0`. A time later than now (plus a minute of
+/// clock slack) reads as never renewed, so a planted far-future value cannot stop the token
+/// from being renewed.
 pub fn parse_renewal_timestamp(raw: &str, cipher: &dyn Cipher) -> i64 {
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX));
+    parse_renewal_timestamp_at(raw, cipher, now)
+}
+
+/// [`parse_renewal_timestamp`] against a given current time in ms.
+pub fn parse_renewal_timestamp_at(raw: &str, cipher: &dyn Cipher, now_ms: i64) -> i64 {
+    let not_in_the_future = |ms: i64| {
+        if ms > now_ms.saturating_add(60_000) {
+            0
+        } else {
+            ms
+        }
+    };
     if raw.trim().is_empty() {
         return 0;
     }
@@ -354,9 +402,9 @@ pub fn parse_renewal_timestamp(raw: &str, cipher: &dyn Cipher) -> i64 {
         && let Ok(text) = std::str::from_utf8(&plain)
         && let Ok(v) = text.trim().parse::<i64>()
     {
-        return v;
+        return not_in_the_future(v);
     }
-    raw.parse::<i64>().unwrap_or(0)
+    not_in_the_future(raw.parse::<i64>().unwrap_or(0))
 }
 
 /// Writes `bytes` through an owner-only `<name>.tmp` sibling and an atomic rename, then
@@ -534,14 +582,62 @@ mod tests {
         assert_eq!(store.read_auth_file(&uuid('a')), Some(auth_file("a")));
     }
 
+    fn gzip(bytes: &[u8]) -> Vec<u8> {
+        use std::io::Write;
+        let mut enc = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::best());
+        enc.write_all(bytes).unwrap();
+        enc.finish().unwrap()
+    }
+
     #[test]
-    fn accepts_a_legacy_unencrypted_gzip_auth_file() {
+    fn an_unencrypted_auth_file_is_read_only_by_the_old_layout_move() {
         let (_d, root, store) = setup();
-        let gzip = vec![0x1f, 0x8b, 8, 0, 1, 2, 3];
+        let small = gzip(b"{\"accounts\":[]}");
         let folder = root.join(uuid('a'));
         fs::create_dir_all(&folder).unwrap();
-        fs::write(folder.join(AUTH_FILE), &gzip).unwrap();
-        assert_eq!(store.read_auth_file(&uuid('a')), Some(gzip));
+        fs::write(folder.join(AUTH_FILE), &small).unwrap();
+        assert_eq!(
+            store.read_auth_file(&uuid('a')),
+            None,
+            "absent in an account folder"
+        );
+        let path = folder.join(AUTH_FILE);
+        assert_eq!(read_auth_file_at(&path, &FakeCipher, true), Some(small));
+        // Too large once expanded, or not gzip at all: refused even by the move.
+        let big = gzip(&vec![b'x'; MAX_AUTH_FILE_BYTES as usize + 1]);
+        fs::write(&path, &big).unwrap();
+        assert_eq!(read_auth_file_at(&path, &FakeCipher, true), None);
+        fs::write(&path, [0x1f, 0x8b, 8, 0, 1, 2, 3]).unwrap();
+        assert_eq!(read_auth_file_at(&path, &FakeCipher, true), None);
+        // An encrypted gzip that expands past the limit is refused too.
+        store.write_auth_file(&uuid('b'), &big).unwrap();
+        assert_eq!(store.read_auth_file(&uuid('b')), None);
+        let ok = gzip(b"fine");
+        store.write_auth_file(&uuid('b'), &ok).unwrap();
+        assert_eq!(store.read_auth_file(&uuid('b')), Some(ok));
+    }
+
+    #[test]
+    fn a_renewal_time_in_the_future_reads_as_never_renewed() {
+        let now = 1_700_000_000_000;
+        assert_eq!(
+            parse_renewal_timestamp_at(&now.to_string(), &FakeCipher, now),
+            now
+        );
+        assert_eq!(
+            parse_renewal_timestamp_at(&(now + 59_000).to_string(), &FakeCipher, now),
+            now + 59_000,
+            "a minute of clock slack"
+        );
+        assert_eq!(
+            parse_renewal_timestamp_at(&(now + 61_000).to_string(), &FakeCipher, now),
+            0
+        );
+        assert_eq!(
+            parse_renewal_timestamp_at(&i64::MAX.to_string(), &FakeCipher, now),
+            0
+        );
+        assert_eq!(parse_renewal_timestamp("99999999999999", &FakeCipher), 0);
     }
 
     #[test]
@@ -692,9 +788,10 @@ mod tests {
         assert_eq!(parse_renewal_timestamp("   ", &FakeCipher), 0);
         assert_eq!(parse_renewal_timestamp("not-a-number", &FakeCipher), 0);
         assert_eq!(parse_renewal_timestamp("-5", &FakeCipher), -5);
-        // Base64-shaped, decodes too short for an envelope: falls back to the raw string.
+        // Base64-shaped, decodes too short for an envelope: falls back to the raw string (a
+        // far-future time, so read against a clock that is later still).
         assert_eq!(
-            parse_renewal_timestamp("12345678901234", &FakeCipher),
+            parse_renewal_timestamp_at("12345678901234", &FakeCipher, i64::MAX),
             12_345_678_901_234
         );
         assert_eq!(parse_renewal_timestamp("1234", &FakeCipher), 1234);

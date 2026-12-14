@@ -685,7 +685,7 @@ impl Inner {
         if !legacy_auth.is_file() {
             return None;
         }
-        let Some(auth) = store::read_auth_file_at(&legacy_auth, self.cipher.as_ref()) else {
+        let Some(auth) = store::read_auth_file_at(&legacy_auth, self.cipher.as_ref(), true) else {
             mmcl_log::warn_silent(&t!("log.accountStore.legacyUnreadable"));
             self.delete_legacy_files();
             return None;
