@@ -151,6 +151,18 @@ public class Logger
         if ( !mkdirs && !logFile.getParentFile().exists() ) {
             Logger.logDebug( LocalizationManager.LOG_FILE_DIR_NOT_CREATED_TEXT );
         }
+        // On macOS and Linux the client's data folder and its logs folder are made owner-only:
+        // they hold tokens, keys and logs, and a home folder is often readable by others.
+        // A server keeps its folder as the admin set it up (it is usually shared with a service).
+        if ( com.micatechnologies.minecraft.launcher.config.GameModeManager.isClient() ) {
+            java.nio.file.Path logDir = logFile.getParentFile().toPath().toAbsolutePath().normalize();
+            java.nio.file.Path dataDir = java.nio.file.Path.of( LocalPathManager.getLauncherLocalPath() )
+                                                           .toAbsolutePath().normalize();
+            if ( logDir.startsWith( dataDir ) ) {
+                com.micatechnologies.minecraft.launcher.utilities.FilePermissions.restrictDirectoryOnPosix( dataDir );
+                com.micatechnologies.minecraft.launcher.utilities.FilePermissions.restrictDirectoryOnPosix( logDir );
+            }
+        }
 
         // Rotate existing log file if it exceeds the size threshold
         if ( logFile.exists() && logFile.length() > MAX_LOG_FILE_SIZE ) {
