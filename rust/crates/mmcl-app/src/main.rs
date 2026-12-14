@@ -98,7 +98,10 @@ fn run() -> i32 {
     }
     let terminal_mode = cl.tui || !cl.likely_client() || cl.session.invalid;
     if terminal_mode {
-        startup_guard::attach_console();
+        startup_guard::attach_console_for(
+            cl.tui,
+            mmcl_core::mode::is_headless(&|k| std::env::var(k).ok()),
+        );
     } else if !mmcl_core::mode::is_headless(&|k| std::env::var(k).ok()) {
         // A GUI start: a failure before the window shows the "couldn't start" dialog.
         startup_failure::allow();
