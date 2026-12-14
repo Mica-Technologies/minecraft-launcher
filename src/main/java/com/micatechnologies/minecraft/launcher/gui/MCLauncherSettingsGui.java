@@ -756,6 +756,9 @@ public class MCLauncherSettingsGui extends MCLauncherAbstractGui
     boolean scanning         = false;
     /** {@code true} when the user cancelled the in-progress scan; consumed in the result summary. */
     boolean scanningCanceled = false;
+
+    /** The thread running the folder scan started from this screen, so Cancel stops only it. */
+    private volatile Thread scanThread;
     /** The folder targeted by the security scan; defaults to the launcher data directory. */
     File    scanFolder       = null;
 
@@ -1503,8 +1506,11 @@ public class MCLauncherSettingsGui extends MCLauncherAbstractGui
         } );
         scanBtn.setOnAction( actionEvent -> {
             if ( scanning ) {
-                Main.cancelScanIfRunning();
                 scanningCanceled = true;
+                Thread running = scanThread;
+                if ( running != null ) {
+                    Main.cancelScansStartedBy( running );
+                }
             }
             else {
                 if ( scanFolder != null ) {
@@ -1522,6 +1528,7 @@ public class MCLauncherSettingsGui extends MCLauncherAbstractGui
 
                         // Run scan
                         scanning = true;
+                        scanThread = Thread.currentThread();
                         try {
                             GUIUtilities.JFXPlatformRun( () -> scanProgressBar.setProgress( 0.0 ) );
                             scanSelectedFolder();
@@ -1534,6 +1541,7 @@ public class MCLauncherSettingsGui extends MCLauncherAbstractGui
                             Logger.logThrowable( e );
                         }
                         scanning = false;
+                        scanThread = null;
 
                         // Restore GUI
                         GUIUtilities.JFXPlatformRun( () -> {
@@ -2370,8 +2378,19 @@ public class MCLauncherSettingsGui extends MCLauncherAbstractGui
             }
             return progress;
         };
-        Results scanResults = Main.run( scanCoreCount, scanFolder.toPath(), emitWalkErrors, new ArrayList<>(),
-                                        logOutput, progressOutput );
+        Results scanResults;
+        try {
+            scanResults = Main.run( scanCoreCount, scanFolder.toPath(), emitWalkErrors, new ArrayList<>(),
+                                    logOutput, progressOutput );
+        }
+        catch ( InterruptedException e ) {
+            if ( !scanningCanceled ) {
+                throw e;
+            }
+            logOutput.apply( LocalizationManager.get( "settings.scan.canceled" ) );
+            scanningCanceled = false;
+            return;
+        }
 
         // Layer the supplemental heuristics on top so the user-triggered scan
         // surfaces the same broader findings the per-launch scan does. Counted
