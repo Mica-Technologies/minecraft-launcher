@@ -509,8 +509,13 @@ public final class OfficialLauncherExporter
     public static Path computeExportGameDir( GameModPack pack )
     {
         String launcherLocal = LocalPathManager.getLauncherLocalPath();
-        Path base = Paths.get( launcherLocal, "official-launcher-exports" );
-        return base.resolve( sanitizeFolderName( profileDisplayName( pack ) ) );
+        Path base = Paths.get( launcherLocal, "official-launcher-exports" ).toAbsolutePath().normalize();
+        Path dir = base.resolve( sanitizeFolderName( profileDisplayName( pack ) ) ).normalize();
+        if ( !base.equals( dir.getParent() ) ) {
+            throw new IllegalStateException(
+                    LocalizationManager.format( "officialExport.error.folderOutsideExports", dir.toString() ) );
+        }
+        return dir;
     }
 
     /** Strips characters Windows / macOS / Linux disallow in folder names
@@ -536,7 +541,10 @@ public final class OfficialLauncherExporter
             }
         }
         String cleaned = sb.toString().trim();
-        if ( cleaned.length() > 80 ) cleaned = cleaned.substring( 0, 80 ).trim();
+        if ( cleaned.length() > 80 ) cleaned = cleaned.substring( 0, 80 );
+        // Windows drops trailing dots and spaces from folder names, so they go here too;
+        // that also leaves nothing of a name made only of dots ("." or "..").
+        cleaned = cleaned.replaceAll( "[\\s.]+$", "" ).trim();
         return cleaned.isEmpty() ? "modpack" : cleaned;
     }
 
