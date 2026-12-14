@@ -19,13 +19,13 @@
 //! **Guard (issue #92):** a second launch whose request was not delivered must tell the user
 //! why ([`ForwardResult::user_message_key`]) instead of exiting silently.
 
-use std::io::{self, BufRead, BufReader, Write};
+use std::io::{self, BufRead, BufReader, Read, Write};
 use std::net::{Ipv4Addr, SocketAddr, SocketAddrV4, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::thread::JoinHandle;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use parking_lot::Mutex;
 use rand::RngCore;
@@ -35,6 +35,18 @@ use crate::host::{self, PlatformHost};
 
 /// Read timeout on both ends of the IPC.
 pub const IPC_TIMEOUT: Duration = Duration::from_secs(2);
+
+/// Longest line read from a hand-off connection (8 KiB); a longer one ends the connection.
+pub const MAX_LINE_BYTES: usize = 8 * 1024;
+
+/// Longest a hand-off connection may take in all, however slowly it sends.
+pub const CONNECTION_DEADLINE: Duration = Duration::from_secs(3);
+
+/// Hand-off connections handled at once; more are closed straight away.
+pub const MAX_CONNECTIONS: usize = 8;
+
+/// Hand-off connections being handled now.
+static OPEN_CONNECTIONS: AtomicUsize = AtomicUsize::new(0);
 
 /// Listen backlog of the lock socket.
 pub const BACKLOG: i32 = 8;
@@ -391,6 +403,13 @@ fn accept_loop(
     while !stop.load(Ordering::SeqCst) {
         match listener.accept() {
             Ok((stream, _)) => {
+                // At most MAX_CONNECTIONS at once: a flood of connections cannot pile up
+                // handler threads.
+                if OPEN_CONNECTIONS.fetch_add(1, Ordering::SeqCst) >= MAX_CONNECTIONS {
+                    OPEN_CONNECTIONS.fetch_sub(1, Ordering::SeqCst);
+                    drop(stream);
+                    continue;
+                }
                 let token = token.clone();
                 let host = host_override.clone();
                 let probe = probe_override.clone();
@@ -402,7 +421,8 @@ fn accept_loop(
                             host.or_else(host::host),
                             probe.or_else(global_probe),
                         )
-                    })
+                    });
+                    OPEN_CONNECTIONS.fetch_sub(1, Ordering::SeqCst);
                 });
             }
             Err(e) if e.kind() == io::ErrorKind::WouldBlock => std::thread::sleep(ACCEPT_POLL),
@@ -426,8 +446,9 @@ fn handle_incoming(
     };
     let mut reader = BufReader::new(read_half);
     let mut writer = stream;
+    let deadline = Instant::now() + CONNECTION_DEADLINE;
 
-    let token_line = read_line(&mut reader);
+    let token_line = read_capped_line(&mut reader, MAX_LINE_BYTES, deadline);
     let token_ok = token_line
         .as_deref()
         .is_some_and(|t| !expected.is_empty() && slow_equals(Some(expected), Some(t.trim())));
@@ -437,7 +458,7 @@ fn handle_incoming(
         return;
     }
 
-    let Some(line) = read_line(&mut reader) else {
+    let Some(line) = read_capped_line(&mut reader, MAX_LINE_BYTES, deadline) else {
         return;
     };
     let line = line.trim();
@@ -488,13 +509,49 @@ fn handle_incoming(
     }
 }
 
-/// One line without its terminator; `None` at EOF or on an error.
-fn read_line(reader: &mut impl BufRead) -> Option<String> {
-    let mut s = String::new();
-    match reader.read_line(&mut s) {
-        Ok(0) | Err(_) => None,
-        Ok(_) => Some(s.trim_end_matches(['\n', '\r']).to_string()),
+/// One line of at most `max` bytes, without its terminator, read before `deadline`. `None` at
+/// EOF, on an error, for a longer line or once the deadline passes: a peer that sends without
+/// end, or one byte at a time, cannot hold the connection.
+pub fn read_capped_line(
+    reader: &mut impl BufRead,
+    max: usize,
+    deadline: Instant,
+) -> Option<String> {
+    let mut line: Vec<u8> = Vec::new();
+    loop {
+        if Instant::now() > deadline {
+            return None;
+        }
+        let available = match reader.fill_buf() {
+            Ok(b) => b,
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+            Err(_) => return None,
+        };
+        if available.is_empty() {
+            break;
+        }
+        let (taken, done) = match available.iter().position(|b| *b == b'\n') {
+            Some(pos) => (pos + 1, true),
+            None => (available.len(), false),
+        };
+        let content = if done { taken - 1 } else { taken };
+        if line.len() + content > max {
+            return None;
+        }
+        line.extend_from_slice(&available[..content]);
+        reader.consume(taken);
+        if done {
+            return Some(trim_cr(line));
+        }
     }
+    (!line.is_empty()).then(|| trim_cr(line))
+}
+
+fn trim_cr(mut line: Vec<u8>) -> String {
+    if line.last() == Some(&b'\r') {
+        line.pop();
+    }
+    String::from_utf8_lossy(&line).into_owned()
 }
 
 /// Writes one reply line. Errors are ignored: an older sender hangs up early, and its request
@@ -531,7 +588,7 @@ fn forward_to(port: u16, token_file: &Path, payload: Option<&str>) -> ForwardRes
     {
         return ForwardResult::Unreachable;
     }
-    let mut reader = BufReader::new(stream);
+    let mut reader = BufReader::new(stream.take(MAX_LINE_BYTES as u64));
     let mut line = String::new();
     let reply = match reader.read_line(&mut line) {
         Ok(0) => None,
@@ -556,6 +613,28 @@ mod tests {
     use super::*;
 
     // ---- SingleInstanceLockReplyTest ----
+
+    #[test]
+    fn hand_off_lines_are_bounded_in_length_and_time() {
+        let far = Instant::now() + Duration::from_secs(60);
+        let mut r = io::Cursor::new(b"token\r\nmmcl://open\n".to_vec());
+        assert_eq!(read_capped_line(&mut r, 64, far).as_deref(), Some("token"));
+        assert_eq!(
+            read_capped_line(&mut r, 64, far).as_deref(),
+            Some("mmcl://open")
+        );
+        assert_eq!(read_capped_line(&mut r, 64, far), None);
+        let mut r = io::Cursor::new(vec![b'a'; 65]);
+        assert_eq!(read_capped_line(&mut r, 64, far), None, "too long");
+        let mut r = io::Cursor::new(b"exactly8\n".to_vec());
+        assert_eq!(
+            read_capped_line(&mut r, 8, far).as_deref(),
+            Some("exactly8")
+        );
+        let past = Instant::now() - Duration::from_millis(1);
+        let mut r = io::Cursor::new(b"late\n".to_vec());
+        assert_eq!(read_capped_line(&mut r, 64, past), None, "deadline passed");
+    }
 
     #[test]
     fn a_holder_with_a_window_is_delivered() {

@@ -439,6 +439,50 @@ pub fn may_end(pid: u32) -> bool {
     pid != 0 && pid != std::process::id()
 }
 
+/// Whether `pid` is another copy of this launcher run by this OS user: the same executable as
+/// this process, and the same user. Only such a process may be offered for ending when a
+/// hand-off reports it frozen.
+pub fn is_own_launcher_process(pid: u32) -> bool {
+    if !may_end(pid) {
+        return false;
+    }
+    use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
+    let me = Pid::from_u32(std::process::id());
+    let other = Pid::from_u32(pid);
+    let mut sys = System::new();
+    sys.refresh_processes_specifics(
+        ProcessesToUpdate::Some(&[me, other]),
+        ProcessRefreshKind::new()
+            .with_exe(UpdateKind::Always)
+            .with_user(UpdateKind::Always),
+    );
+    let (Some(o), Some(s)) = (sys.process(other), sys.process(me)) else {
+        return false;
+    };
+    same_program_and_user(o.exe(), s.exe(), o.user_id(), s.user_id())
+}
+
+/// Whether two processes run the same executable as the same user. A process whose details
+/// the OS does not reveal (as for another user's process) never matches. Paths compare without
+/// case on Windows.
+pub fn same_program_and_user<U: PartialEq>(
+    other_exe: Option<&Path>,
+    self_exe: Option<&Path>,
+    other_user: Option<&U>,
+    self_user: Option<&U>,
+) -> bool {
+    let (Some(oe), Some(se), Some(ou), Some(su)) = (other_exe, self_exe, other_user, self_user)
+    else {
+        return false;
+    };
+    let same_exe = if cfg!(windows) {
+        oe.to_string_lossy().to_lowercase() == se.to_string_lossy().to_lowercase()
+    } else {
+        oe == se
+    };
+    same_exe && ou == su
+}
+
 /// Ends the frozen launcher `pid` (forced at once: it cannot run its shutdown), waits for it to
 /// go, then takes the single-instance lock with `take_lock`. Ends that process only, by that id.
 /// `true` once this process holds the lock.

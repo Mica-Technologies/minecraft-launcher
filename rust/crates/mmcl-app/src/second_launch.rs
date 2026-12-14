@@ -59,6 +59,18 @@ pub fn failure_message(result: ForwardResult, port: u16, bind_error: &str) -> St
     }
 }
 
+/// A frozen-holder reply that names no process, or one that is not this launcher run by this
+/// user (`is_own`), counts as no launcher answering: whatever answered is never offered for
+/// ending.
+pub fn vet_reply(result: ForwardResult, is_own: impl Fn(u32) -> bool) -> ForwardResult {
+    match result {
+        ForwardResult::HolderNotResponding(pid) if !pid.is_some_and(&is_own) => {
+            ForwardResult::Unreachable
+        }
+        other => other,
+    }
+}
+
 /// The frozen holder's id, when this launch may offer to end it: a dialog can be shown (not
 /// `--cli`, not headless) and the reply named a process other than this one.
 pub fn offer_to_end(result: ForwardResult, no_dialog: bool) -> Option<u32> {
@@ -82,7 +94,10 @@ pub fn run(args: &[String], tui: bool, headless: bool) -> Outcome {
             Outcome::Exit(0)
         }
         Plan::Forward(payload) => {
-            let result = lock.forward(Some(&payload));
+            let result = vet_reply(
+                lock.forward(Some(&payload)),
+                crate::watchdog::is_own_launcher_process,
+            );
             startup_guard::record(&format!("Second launch hand-off: {result:?}"));
             if result.delivered() {
                 return Outcome::Exit(0);
@@ -173,6 +188,68 @@ mod tests {
             plan(&argv(&["--tui", "mmcl://open"]), true),
             Plan::Forward("mmcl://open".into())
         );
+    }
+
+    #[test]
+    fn only_a_frozen_copy_of_this_launcher_is_ever_offered_for_ending() {
+        let hung = ForwardResult::HolderNotResponding(Some(4242));
+        assert_eq!(vet_reply(hung, |p| p == 4242), hung);
+        assert_eq!(vet_reply(hung, |_| false), ForwardResult::Unreachable);
+        assert_eq!(
+            vet_reply(ForwardResult::HolderNotResponding(None), |_| true),
+            ForwardResult::Unreachable
+        );
+        assert_eq!(
+            vet_reply(ForwardResult::DeliveredNoWindow, |_| false),
+            ForwardResult::DeliveredNoWindow
+        );
+        // The real check never matches this process or a process that is not running.
+        assert!(!crate::watchdog::is_own_launcher_process(std::process::id()));
+        assert!(!crate::watchdog::is_own_launcher_process(0));
+        // The OS reveals this process's own program and user, so a real frozen copy can match.
+        {
+            use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
+            let me = Pid::from_u32(std::process::id());
+            let mut sys = System::new();
+            sys.refresh_processes_specifics(
+                ProcessesToUpdate::Some(&[me]),
+                ProcessRefreshKind::new()
+                    .with_exe(UpdateKind::Always)
+                    .with_user(UpdateKind::Always),
+            );
+            let p = sys.process(me).unwrap();
+            assert!(p.exe().is_some() && p.user_id().is_some());
+        }
+        use std::path::Path;
+        let exe = Some(Path::new("/opt/mica/launcher"));
+        let other = Some(Path::new("/tmp/evil"));
+        assert!(crate::watchdog::same_program_and_user(
+            exe,
+            exe,
+            Some(&1),
+            Some(&1)
+        ));
+        assert!(!crate::watchdog::same_program_and_user(
+            other,
+            exe,
+            Some(&1),
+            Some(&1)
+        ));
+        assert!(!crate::watchdog::same_program_and_user(
+            exe,
+            exe,
+            Some(&2),
+            Some(&1)
+        ));
+        assert!(!crate::watchdog::same_program_and_user(
+            None,
+            exe,
+            Some(&1),
+            Some(&1)
+        ));
+        assert!(!crate::watchdog::same_program_and_user::<u32>(
+            exe, exe, None, None
+        ));
     }
 
     #[test]
