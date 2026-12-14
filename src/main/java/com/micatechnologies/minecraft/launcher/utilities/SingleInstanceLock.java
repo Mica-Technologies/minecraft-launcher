@@ -118,6 +118,56 @@ public class SingleInstanceLock
      *  crashed, or one this holder couldn't write). */
     static final String REPLY_REJECTED = "REJECTED";
 
+    /** First line of a sender that wants the holder to prove it is this launcher: {@code PROVE <nonce>}. */
+    static final String PROVE = "PROVE";
+
+    /** The holder's answer to {@link #PROVE}: {@code PROOF <hex HMAC>}. */
+    static final String PROOF = "PROOF";
+
+    /** Bound into every proof so it cannot be reused by another protocol keyed on the same token. */
+    private static final String PROOF_LABEL = "mmcl-single-instance-proof-v1|";
+
+    /**
+     * The proof a holder gives for a nonce: hex HMAC-SHA256 keyed with the token over a fixed
+     * label and the nonce. Only a process that knows the token can produce it, and the token
+     * itself never leaves the sender until the proof checks out. Package-private for tests.
+     *
+     * @param token the shared token
+     * @param nonce the sender's nonce
+     *
+     * @return the lowercase hex proof
+     */
+    static String proofFor( String token, String nonce )
+    {
+        try {
+            javax.crypto.Mac mac = javax.crypto.Mac.getInstance( "HmacSHA256" );
+            mac.init( new javax.crypto.spec.SecretKeySpec( token.getBytes( StandardCharsets.UTF_8 ), "HmacSHA256" ) );
+            byte[] out = mac.doFinal( ( PROOF_LABEL + nonce ).getBytes( StandardCharsets.UTF_8 ) );
+            return java.util.HexFormat.of().formatHex( out );
+        }
+        catch ( java.security.GeneralSecurityException e ) {
+            throw new IllegalStateException( e );
+        }
+    }
+
+    /**
+     * Whether a holder's reply line is the right proof for {@code nonce}. Package-private for tests.
+     *
+     * @param token the shared token
+     * @param nonce the nonce that was sent
+     * @param reply the holder's reply line, or {@code null}
+     *
+     * @return {@code true} only for {@code PROOF <the expected HMAC>}
+     */
+    static boolean isValidProof( String token, String nonce, String reply )
+    {
+        if ( reply == null ) {
+            return false;
+        }
+        String[] words = reply.trim().split( " " );
+        return words.length == 2 && PROOF.equals( words[ 0 ] ) && slowEquals( proofFor( token, nonce ), words[ 1 ] );
+    }
+
     /**
      * What happened when a second launch handed its request to the copy holding the lock.
      *
@@ -339,7 +389,29 @@ public class SingleInstanceLock
               BufferedReader reader = new BufferedReader(
                       new InputStreamReader( socket.getInputStream(), StandardCharsets.UTF_8 ) ) ) {
             socket.setSoTimeout( 2000 );
-            // Protocol: line 1 = token, line 2 = payload; the holder answers with one line.
+            // First the holder proves it knows the token, so nothing that merely holds the port
+            // sees the token or the payload, or gets a "not responding" answer believed.
+            byte[] nonceBytes = new byte[ 32 ];
+            new SecureRandom().nextBytes( nonceBytes );
+            String nonce = java.util.HexFormat.of().formatHex( nonceBytes );
+            writer.write( PROVE + " " + nonce + "\n" );
+            writer.flush();
+            String proof;
+            try {
+                proof = readCappedLine( reader, MAX_LINE_CHARS, System.nanoTime() + CONNECTION_DEADLINE_MS * 1_000_000L );
+            }
+            catch ( IOException e ) {
+                proof = null;
+            }
+            if ( proof != null && REPLY_REJECTED.equals( proof.trim() ) ) {
+                // A launcher from before this check: it read the challenge as a wrong token.
+                return ForwardResult.REJECTED;
+            }
+            if ( !isValidProof( token, nonce, proof ) ) {
+                hungHolderPid = -1;
+                return ForwardResult.UNREACHABLE;
+            }
+            // Then, as before: line 1 = token, line 2 = payload; the holder answers with one line.
             writer.write( token );
             writer.write( '\n' );
             writer.write( safePayload );
@@ -630,6 +702,16 @@ public class SingleInstanceLock
             // port but cannot read the token, so this gate stops cross-UID injection.
             String tokenLine = readCappedLine( reader, MAX_LINE_CHARS, deadline );
             String expected = ipcToken;
+            // A sender may first ask for proof that this is the launcher (see forwardToRunningInstance).
+            if ( tokenLine != null && expected != null && tokenLine.startsWith( PROVE + " " ) ) {
+                String nonce = tokenLine.substring( PROVE.length() + 1 ).trim();
+                if ( !nonce.matches( "[0-9a-f]{64}" ) ) {
+                    reply( writer, REPLY_REJECTED );
+                    return;
+                }
+                reply( writer, PROOF + " " + proofFor( expected, nonce ) );
+                tokenLine = readCappedLine( reader, MAX_LINE_CHARS, deadline );
+            }
             if ( expected == null || tokenLine == null
                     || !slowEquals( expected, tokenLine.trim() ) ) {
                 Logger.logWarningSilent( LocalizationManager.get( "log.singleInstance.badToken" ) );
