@@ -34,6 +34,10 @@ impl Fetcher for NetFetcher {
         cancel: &'a CancelToken,
     ) -> BoxFuture<'a, Result<(), DownloadError>> {
         Box::pin(async move {
+            // Runtime files come only from https sources.
+            if !crate::manager::is_https(url) {
+                return Err(DownloadError::NonHttps(url.to_string()));
+            }
             let mut opts = DownloadOpts::new().cancel(cancel.clone());
             if let Some(a) = accept {
                 opts = opts.accept(a);

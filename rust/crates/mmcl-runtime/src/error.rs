@@ -85,6 +85,12 @@ pub enum RuntimeError {
     /// A runtime name that is not a plain runtime name, refused before any disk access.
     #[error("{}", localized(self))]
     BadComponent { component: String },
+    /// A runtime index named a component file list that is not on an https address.
+    #[error("{}", localized(self))]
+    ManifestNotHttps { component: String },
+    /// A component file list did not match the SHA-1 the runtime index names for it.
+    #[error("{}", localized(self))]
+    ManifestHash { component: String },
 }
 
 impl RuntimeError {
@@ -122,6 +128,8 @@ impl RuntimeError {
             RuntimeError::UnsupportedComponent { .. } => "runtime.error.unsupportedComponent",
             RuntimeError::UnsafeArchiveName { .. } => "runtime.error.unsafeArchiveName",
             RuntimeError::BadComponent { .. } => "runtime.error.badComponent",
+            RuntimeError::ManifestNotHttps { .. } => "runtime.error.manifestNotHttps",
+            RuntimeError::ManifestHash { .. } => "runtime.error.manifestHash",
         }
     }
 
@@ -133,7 +141,9 @@ impl RuntimeError {
             }
             RuntimeError::InUse { component }
             | RuntimeError::UnsupportedComponent { component }
-            | RuntimeError::BadComponent { component } => {
+            | RuntimeError::BadComponent { component }
+            | RuntimeError::ManifestNotHttps { component }
+            | RuntimeError::ManifestHash { component } => {
                 vec![component.clone()]
             }
             RuntimeError::InstallFailed { component, cause } => {

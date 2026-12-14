@@ -559,8 +559,26 @@ impl RuntimeManager {
             15.0,
         );
         let manifest_file = dir.join(RUNTIME_MANIFEST_FILE_NAME);
+        if !is_https(&entry.manifest.url) {
+            return Err(RuntimeError::ManifestNotHttps {
+                component: component.to_string(),
+            });
+        }
         self.fetch(&entry.manifest.url, &manifest_file, None, cancel)
             .await?;
+        // The index names the file list's SHA-1; a list that does not match it is not used.
+        if let Some(sha1) = entry
+            .manifest
+            .sha1
+            .as_deref()
+            .filter(|s| !s.trim().is_empty())
+            && !hash_ok(&manifest_file, Digest::Sha1, sha1).await
+        {
+            let _ = fs::remove_file(&manifest_file);
+            return Err(RuntimeError::ManifestHash {
+                component: component.to_string(),
+            });
+        }
         let manifest = ComponentManifest::parse(&fs::read(&manifest_file)?)?;
         let total = manifest.files.len();
         mmcl_log::std(&tf!(
@@ -1391,6 +1409,12 @@ fn remove_dir_if_exists(p: &Path) -> io::Result<()> {
     } else {
         Ok(())
     }
+}
+
+/// Whether `url` is an https address (scheme compared without case).
+pub(crate) fn is_https(url: &str) -> bool {
+    url.get(..8)
+        .is_some_and(|p| p.eq_ignore_ascii_case("https://"))
 }
 
 async fn hash_ok(path: &Path, digest: Digest, expected: &str) -> bool {

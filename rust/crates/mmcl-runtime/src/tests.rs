@@ -129,11 +129,75 @@ const JAVA_BYTES: &[u8] = b"#!/bin/sh\necho java\n";
 const LIB_BYTES: &[u8] = b"modules-blob";
 
 fn index_json(version: &str) -> String {
+    index_json_with(version, MANIFEST_URL, &sha1_hex(manifest_json().as_bytes()))
+}
+
+fn index_json_with(version: &str, url: &str, sha1: &str) -> String {
     format!(
-        r#"{{"linux": {{"java-runtime-gamma": [{{"manifest": {{"sha1": "x", "size": 1, "url": "{MANIFEST_URL}"}},
+        r#"{{"linux": {{"java-runtime-gamma": [{{"manifest": {{"sha1": "{sha1}", "size": 1, "url": "{url}"}},
             "version": {{"name": "{version}", "released": "2024"}}}}]}},
             "windows-x64": {{}}}}"#
     )
+}
+
+#[tokio::test]
+async fn a_file_list_off_https_or_off_its_checksum_is_not_used() {
+    let e = env(presets::linux_x64());
+    serve_mojang(&e.fake, "17.0.8");
+    e.fake.unserve(RUNTIME_INDEX_URL);
+    e.fake.serve(
+        RUNTIME_INDEX_URL,
+        index_json_with("17.0.8", "http://piston-meta.test/gamma/manifest.json", "x"),
+    );
+    let r = e
+        .mgr
+        .verify("java-runtime-gamma", None, &CancelToken::new())
+        .await;
+    let msg = format!("{r:?}");
+    assert!(msg.contains("ManifestNotHttps"), "{msg}");
+    assert_eq!(
+        e.fake.count("http://piston-meta.test/gamma/manifest.json"),
+        0
+    );
+
+    let e = env(presets::linux_x64());
+    serve_mojang(&e.fake, "17.0.8");
+    e.fake.unserve(RUNTIME_INDEX_URL);
+    e.fake.serve(
+        RUNTIME_INDEX_URL,
+        index_json_with("17.0.8", MANIFEST_URL, &sha1_hex(b"another list")),
+    );
+    let r = e
+        .mgr
+        .verify("java-runtime-gamma", None, &CancelToken::new())
+        .await;
+    let msg = format!("{r:?}");
+    assert!(msg.contains("ManifestHash"), "{msg}");
+    assert_eq!(
+        e.fake.count("https://f.test/java"),
+        0,
+        "nothing installed from it"
+    );
+}
+
+#[tokio::test]
+async fn the_network_fetcher_refuses_plain_http() {
+    use crate::fetch::{Fetcher, NetFetcher};
+    let dir = tempfile::tempdir().unwrap();
+    let r = NetFetcher
+        .fetch(
+            "http://example.test/x",
+            &dir.path().join("x"),
+            None,
+            &CancelToken::new(),
+        )
+        .await;
+    assert!(
+        matches!(r, Err(mmcl_net::DownloadError::NonHttps(_))),
+        "{r:?}"
+    );
+    assert!(crate::manager::is_https("HTTPS://a.test/"));
+    assert!(!crate::manager::is_https("http://a.test/"));
 }
 
 fn manifest_json() -> String {
