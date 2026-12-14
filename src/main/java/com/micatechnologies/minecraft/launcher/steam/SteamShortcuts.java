@@ -80,15 +80,33 @@ public final class SteamShortcuts
     public static String packOptions( String packName, boolean windows )
     {
         StringBuilder quoted = new StringBuilder( "\"" );
+        // Windows command-line rule: a run of backslashes is literal unless a quote follows it,
+        // so the run is doubled before an escaped quote and before the closing quote.
+        int backslashes = 0;
         for ( char c : packName.toCharArray() ) {
             if ( c == '\n' || c == '\r' || c == 0 ) {
                 continue;
             }
-            boolean escape = windows ? c == '"' : c == '"' || c == '\\' || c == '$' || c == '`';
-            if ( escape ) {
+            if ( windows ) {
+                if ( c == '\\' ) {
+                    backslashes++;
+                    quoted.append( c );
+                    continue;
+                }
+                if ( c == '"' ) {
+                    quoted.append( "\\".repeat( backslashes + 1 ) );
+                }
+                backslashes = 0;
+                quoted.append( c );
+                continue;
+            }
+            if ( c == '"' || c == '\\' || c == '$' || c == '`' ) {
                 quoted.append( '\\' );
             }
             quoted.append( c );
+        }
+        if ( windows ) {
+            quoted.append( "\\".repeat( backslashes ) );
         }
         return LauncherConstants.PROGRAM_ARG_STEAM + " " + quoted.append( '"' );
     }
