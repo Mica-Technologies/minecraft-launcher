@@ -63,10 +63,17 @@ pub enum ExtractError {
     },
     /// The archive could not be opened or its directory read.
     #[error("Unable to read archive: {0}")]
-    Zip(#[from] zip::result::ZipError),
+    // Boxed: zip's error is large, and this type is carried inside larger error enums.
+    Zip(Box<zip::result::ZipError>),
     /// Any other I/O failure (opening the archive, creating folders, writing a file).
     #[error(transparent)]
     Io(#[from] io::Error),
+}
+
+impl From<zip::result::ZipError> for ExtractError {
+    fn from(e: zip::result::ZipError) -> Self {
+        ExtractError::Zip(Box::new(e))
+    }
 }
 
 impl From<ExtractError> for io::Error {
