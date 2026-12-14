@@ -7,6 +7,9 @@
   the Java (jpackage) installer had:
 
     Welcome -> License -> InstallDir -> ShortcutPromptDlg -> VerifyReady -> Progress -> Exit
+
+  The per-machine MSI skips InstallDir: the launcher every user starts always sits under
+  Program Files, a folder only administrators can change. The per-user MSI keeps the choice.
 -->
 <Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
   <Fragment>
@@ -40,6 +43,9 @@
       <Publish Dialog="WelcomeDlg" Control="Next" Event="NewDialog" Value="VerifyReadyDlg" Condition="Installed AND PATCH" />
 
       <Publish Dialog="LicenseAgreementDlg" Control="Back" Event="NewDialog" Value="WelcomeDlg" />
+<?if $(var.Scope) = "perMachine" ?>
+      <Publish Dialog="LicenseAgreementDlg" Control="Next" Event="NewDialog" Value="ShortcutPromptDlg" Condition="LicenseAccepted = &quot;1&quot;" />
+<?else?>
       <Publish Dialog="LicenseAgreementDlg" Control="Next" Event="NewDialog" Value="InstallDirDlg" Condition="LicenseAccepted = &quot;1&quot;" />
 
       <Publish Dialog="InstallDirDlg" Control="Back" Event="NewDialog" Value="LicenseAgreementDlg" />
@@ -49,8 +55,13 @@
       <Publish Dialog="InstallDirDlg" Control="Next" Event="NewDialog" Value="ShortcutPromptDlg" Order="4" Condition="WIXUI_DONTVALIDATEPATH OR WIXUI_INSTALLDIR_VALID=&quot;1&quot;" />
       <Publish Dialog="InstallDirDlg" Control="ChangeFolder" Property="_BrowseProperty" Value="[WIXUI_INSTALLDIR]" Order="1" />
       <Publish Dialog="InstallDirDlg" Control="ChangeFolder" Event="SpawnDialog" Value="BrowseDlg" Order="2" />
+<?endif?>
 
+<?if $(var.Scope) = "perMachine" ?>
+      <Publish Dialog="ShortcutPromptDlg" Control="Back" Event="NewDialog" Value="LicenseAgreementDlg" />
+<?else?>
       <Publish Dialog="ShortcutPromptDlg" Control="Back" Event="NewDialog" Value="InstallDirDlg" />
+<?endif?>
       <Publish Dialog="ShortcutPromptDlg" Control="Next" Event="NewDialog" Value="VerifyReadyDlg" />
 
       <Publish Dialog="VerifyReadyDlg" Control="Back" Event="NewDialog" Value="ShortcutPromptDlg" Order="1" Condition="NOT Installed" />

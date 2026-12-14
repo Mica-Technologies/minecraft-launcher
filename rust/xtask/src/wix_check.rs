@@ -137,6 +137,32 @@ fn msi_variables_are_all_passed() {
 }
 
 #[test]
+fn only_the_per_user_msi_offers_a_folder_choice() {
+    let ui = read(&win("ui.wxs"));
+    let machine = ui
+        .split("<?if $(var.Scope) = \"perMachine\" ?>")
+        .skip(1)
+        .map(|part| part.split("<?else?>").next().unwrap_or(""))
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(!machine.is_empty(), "ui.wxs has a per-machine flow");
+    assert!(!machine.contains("InstallDirDlg"), "{machine}");
+    // Outside the per-machine branches, no path reaches InstallDirDlg unconditionally.
+    let mut outside = String::new();
+    for (i, part) in ui
+        .split("<?if $(var.Scope) = \"perMachine\" ?>")
+        .enumerate()
+    {
+        if i == 0 {
+            outside.push_str(part);
+        } else if let Some(rest) = part.split_once("<?endif?>") {
+            outside.push_str(rest.1);
+        }
+    }
+    assert!(!outside.contains("Value=\"InstallDirDlg\""), "{outside}");
+}
+
+#[test]
 fn bundle_variables_are_all_passed() {
     let ctx = test_ctx();
     let passed: BTreeSet<String> =
