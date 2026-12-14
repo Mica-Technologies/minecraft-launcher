@@ -58,14 +58,57 @@ pub fn redact(input: &str) -> Cow<'_, str> {
     replace(out, &LEGACY_SESSION, "token:[REDACTED]:${1}")
 }
 
-/// [`redact`] plus every dashed UUID and bare 32-hex run.
+/// [`redact`] plus every dashed UUID and bare 32-hex run, and the user's home folder shown
+/// as `~` (it usually holds the account name).
 pub fn redact_strict(input: &str) -> Cow<'_, str> {
     if input.is_empty() {
         return Cow::Borrowed(input);
     }
     let out = redact(input);
     let out = replace(out, &UUID_DASHED, REDACTED);
-    replace(out, &UUID_UNDASHED, REDACTED)
+    let out = replace(out, &UUID_UNDASHED, REDACTED);
+    match &*HOME {
+        Some(re) => replace(out, re, "~${after}"),
+        None => out,
+    }
+}
+
+static HOME: LazyLock<Option<Regex>> =
+    LazyLock::new(|| std::env::home_dir().and_then(|h| home_pattern(&h.to_string_lossy())));
+
+/// A pattern for `home` in its plain, forward-slash, backslash and JSON-escaped (doubled
+/// backslash) spellings, any case, when followed by a separator, white space, a quote, other
+/// punctuation or the end (so `/home/al` never matches inside `/home/alice`). `None` for a
+/// home shorter than 4 characters or a bare drive.
+fn home_pattern(home: &str) -> Option<Regex> {
+    let home = home.trim_end_matches(['/', '\\']);
+    let bare_drive = home.len() == 2 && home.ends_with(':');
+    if home.chars().count() < 4 || bare_drive {
+        return None;
+    }
+    let mut spellings = vec![
+        home.to_string(),
+        home.replace('\\', "/"),
+        home.replace('/', "\\"),
+        home.replace('/', "\\").replace('\\', "\\\\"),
+    ];
+    // Longest first, so the doubled spelling wins over its single-backslash prefix.
+    spellings.sort_by_key(|s| std::cmp::Reverse(s.len()));
+    spellings.dedup();
+    let alternatives: Vec<String> = spellings.iter().map(|s| regex::escape(s)).collect();
+    Regex::new(&format!(
+        r"(?i)(?:{})(?P<after>[^\p{{L}}\p{{N}}_]|$)",
+        alternatives.join("|")
+    ))
+    .ok()
+}
+
+/// [`redact_strict`]'s home masking against a given home folder (for tests).
+pub fn mask_home<'a>(input: &'a str, home: &str) -> Cow<'a, str> {
+    match home_pattern(home) {
+        Some(re) => re.replace_all(input, "~${after}"),
+        None => Cow::Borrowed(input),
+    }
 }
 
 #[cfg(test)]
@@ -79,6 +122,28 @@ mod tests {
 
     fn rs(s: String) -> String {
         redact_strict(&s).into_owned()
+    }
+
+    #[test]
+    fn the_home_folder_is_masked_in_every_spelling_but_not_a_longer_name() {
+        let home = "C:\\Users\\Al";
+        assert_eq!(
+            mask_home(r"at C:\Users\Al\mods\x.jar", home),
+            r"at ~\mods\x.jar"
+        );
+        assert_eq!(mask_home("at c:/users/al/mods", home), "at ~/mods");
+        assert_eq!(
+            mask_home(r#"{"p":"C:\\Users\\Al\\x"}"#, home),
+            r#"{"p":"~\\x"}"#
+        );
+        assert_eq!(mask_home(r"C:\Users\Al", home), "~");
+        assert_eq!(mask_home(r"C:\Users\Alice\x", home), r"C:\Users\Alice\x");
+        assert_eq!(
+            mask_home("/home/al/x and /home/alice", "/home/al/"),
+            "~/x and /home/alice"
+        );
+        assert_eq!(mask_home("C:/x", "C:"), "C:/x");
+        assert_eq!(mask_home("/a/b", "/a"), "/a/b");
     }
 
     const FAKE_TOKEN: &str = "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJ0ZXN0In0.Zm9vYmFyYmF6cXV4";
