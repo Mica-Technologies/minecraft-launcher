@@ -1957,10 +1957,48 @@ class GameModPackLauncher
             if ( arg == null || arg.indexOf( '$' ) < 0 ) {
                 continue;
             }
-            for ( java.util.Map.Entry< String, String > entry : placeholders.entrySet() ) {
-                arg = arg.replace( entry.getKey(), entry.getValue() );
-            }
-            argv.set( i, arg );
+            argv.set( i, substituteOnce( arg, placeholders ) );
         }
+    }
+
+    /**
+     * Replaces each {@code ${name}} in one argument in a single left-to-right pass. Text that a
+     * substitution inserts is never scanned again, so a value that itself contains a placeholder
+     * (a loader version id, say) stays literal and cannot pull in another value such as a token.
+     * Unknown placeholders are left as they are.
+     *
+     * @param arg          the argument
+     * @param placeholders placeholder (including {@code ${}} and {@code }}) to value
+     *
+     * @return the argument with known placeholders replaced
+     */
+    static String substituteOnce( String arg, java.util.Map< String, String > placeholders )
+    {
+        StringBuilder out = new StringBuilder( arg.length() + 32 );
+        int pos = 0;
+        while ( pos < arg.length() ) {
+            int start = arg.indexOf( "${", pos );
+            if ( start < 0 ) {
+                break;
+            }
+            int end = arg.indexOf( '}', start + 2 );
+            if ( end < 0 ) {
+                break;
+            }
+            String key = arg.substring( start, end + 1 );
+            String value = placeholders.get( key );
+            out.append( arg, pos, start );
+            if ( value != null ) {
+                out.append( value );
+                pos = end + 1;
+            }
+            else {
+                // Not a known placeholder: keep "${" and look for the next one after it.
+                out.append( "${" );
+                pos = start + 2;
+            }
+        }
+        out.append( arg, pos, arg.length() );
+        return out.toString();
     }
 }

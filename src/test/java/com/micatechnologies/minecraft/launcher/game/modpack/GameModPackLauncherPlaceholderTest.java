@@ -145,56 +145,38 @@ class GameModPackLauncherPlaceholderTest
     }
 
     // =========================================================================
-    //  Order dependence — latent hazard, documented
+    //  Single pass: substituted text is never rescanned
     // =========================================================================
 
     /**
-     * Documents that substitution is single-pass but <em>order-dependent</em>: each
-     * argument is rewritten by applying map entries in turn, so if one placeholder's value
-     * contains another placeholder's key, the second is expanded as well. Production passes
-     * a {@code HashMap}, whose iteration order is arbitrary, so which behaviour occurs is
-     * not something the call site controls.
-     *
-     * <p><b>Reachability, checked:</b> the obvious attack — a modpack named
-     * {@code ${auth_access_token}} flowing into {@code ${game_directory}} — is <b>not</b>
-     * currently possible. {@code GameModPackMetadata.getPackRootFolder()} builds the path
-     * from {@code getPackSanitizedName()}, which applies
-     * {@code replaceAll( "[^a-zA-Z0-9]", "" )} and therefore strips {@code $}, <code>{</code>
-     * and <code>}</code> outright. The other server-influenced values (asset index version,
-     * version name) and the Microsoft username are likewise not free-form enough to carry a
-     * placeholder.</p>
-     *
-     * <p>So this is a latent hazard rather than a live vulnerability: the mechanism exists,
-     * and it is only unreachable because of a sanitiser several layers away that was not
-     * written with this pass in mind. Worth keeping visible, because the safety of this
-     * code depends on a property of {@code getPackSanitizedName} that nothing here
-     * enforces. A single-pass implementation that never re-examines substituted text would
-     * remove the coupling entirely.</p>
+     * A value that contains another placeholder stays literal, whatever order the map
+     * iterates in: substitution is one left-to-right pass over the original argument.
      */
     @Test
-    void substitutedValuesAreThemselvesRescannedWhichIsOrderDependent()
+    void substitutedValuesAreNeverRescannedInEitherOrder()
     {
-        Map< String, String > leakingOrder = new LinkedHashMap<>();
-        leakingOrder.put( "${game_directory}", "/packs/${auth_access_token}" );
-        leakingOrder.put( "${auth_access_token}", "SECRET-TOKEN" );
+        Map< String, String > first = new LinkedHashMap<>();
+        first.put( "${game_directory}", "/packs/${auth_access_token}" );
+        first.put( "${auth_access_token}", "SECRET-TOKEN" );
+        Map< String, String > second = new LinkedHashMap<>();
+        second.put( "${auth_access_token}", "SECRET-TOKEN" );
+        second.put( "${game_directory}", "/packs/${auth_access_token}" );
 
-        List< String > argv = argv( "--gameDir", "${game_directory}" );
-        GameModPackLauncher.substitutePlaceholders( argv, leakingOrder );
+        for ( Map< String, String > p : java.util.List.of( first, second ) ) {
+            List< String > argv = argv( "--gameDir", "${game_directory}", "${auth_access_token}" );
+            GameModPackLauncher.substitutePlaceholders( argv, p );
+            assertEquals( "/packs/${auth_access_token}", argv.get( 1 ) );
+            assertEquals( "SECRET-TOKEN", argv.get( 2 ) );
+        }
+    }
 
-        assertEquals( "/packs/SECRET-TOKEN", argv.get( 1 ),
-                      "a value substituted earlier is rescanned by later entries" );
-
-        // Reversed order: the token is expanded before game_directory is introduced, so the
-        // literal placeholder survives untouched. Same inputs, different outcome.
-        Map< String, String > safeOrder = new LinkedHashMap<>();
-        safeOrder.put( "${auth_access_token}", "SECRET-TOKEN" );
-        safeOrder.put( "${game_directory}", "/packs/${auth_access_token}" );
-
-        List< String > argv2 = argv( "--gameDir", "${game_directory}" );
-        GameModPackLauncher.substitutePlaceholders( argv2, safeOrder );
-
-        assertEquals( "/packs/${auth_access_token}", argv2.get( 1 ),
-                      "with the opposite ordering the same inputs produce a different result" );
+    @Test
+    void unclosedAndUnknownPlaceholdersAreKeptAndScanningContinues()
+    {
+        Map< String, String > p = new LinkedHashMap<>();
+        p.put( "${a}", "A" );
+        assertEquals( "${x}A${", GameModPackLauncher.substituteOnce( "${x}${a}${", p ) );
+        assertEquals( "x${A", GameModPackLauncher.substituteOnce( "x${${a}", p ) );
     }
 
     /**
