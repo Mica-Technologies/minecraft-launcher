@@ -2,17 +2,14 @@
 <!--
   Supply-chain hardening for CI builds. Passed to Maven via `-s .mvn/ci-settings.xml`.
 
-  The mirror routes EVERY repository through Maven Central EXCEPT the two narrow
-  third-party repos the project genuinely needs (jitpack.io, repo.u-team.info),
-  identified by their repository <id>. The effect: those third-party hosts can
-  only ever serve their own artifacts — a compromised jitpack / u-team response
-  cannot substitute a Maven Central artifact (gson, commons-*, asm, etc.) into
-  the build, closing the dependency-confusion vector. Their own pinned-release
-  artifacts (DiscordIPC, jSystemThemeDetector, FXTaskbarProgressBar,
-  minecraft_authenticator) still resolve directly from them.
+  The mirror routes every repository through Maven Central except the two
+  third-party repos the project needs (jitpack.io, repo.u-team.info), identified
+  by their repository <id>. Repositories that dependencies' own POMs declare
+  therefore resolve from Central.
 
-  Local dev (IntelliJ-bundled Maven) does not use this file, so it cannot break
-  a developer's build; it only tightens resolution in CI.
+  The mirror does not limit what jitpack.io or repo.u-team.info may serve. That
+  is done by Maven's remote repository filter, set in .mvn/maven.config with
+  one allowed group per repo in .mvn/rrf/, which applies to local builds too.
 -->
 <settings xmlns="http://maven.apache.org/SETTINGS/1.0.0"
           xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"

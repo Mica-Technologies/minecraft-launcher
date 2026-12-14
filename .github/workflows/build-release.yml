@@ -317,7 +317,7 @@ jobs:
       # security scanners can audit what's inside without unzipping the JAR.
       - name: Generate dependency SBOM
         run: >
-          mvn -B -P sbom org.cyclonedx:cyclonedx-maven-plugin:makeAggregateBom
+          mvn -B -s .mvn/ci-settings.xml -P sbom org.cyclonedx:cyclonedx-maven-plugin:makeAggregateBom
 
       - name: Upload Linux artifacts
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
