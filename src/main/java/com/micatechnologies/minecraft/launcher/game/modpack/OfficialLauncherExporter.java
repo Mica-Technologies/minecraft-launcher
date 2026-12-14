@@ -1012,7 +1012,7 @@ public final class OfficialLauncherExporter
             if ( installFolder == null ) return null;
             Path logo = Paths.get( installFolder, "logo.png" );
             if ( !Files.isRegularFile( logo ) ) return null;
-            BufferedImage src = ImageIO.read( logo.toFile() );
+            BufferedImage src = com.micatechnologies.minecraft.launcher.utilities.ImageFormatUtilities.readBounded( logo.toFile() );
             if ( src == null ) return null;
             BufferedImage resized = new BufferedImage( 64, 64, BufferedImage.TYPE_INT_ARGB );
             Graphics2D g = resized.createGraphics();

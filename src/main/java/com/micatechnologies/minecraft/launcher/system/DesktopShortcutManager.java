@@ -357,7 +357,7 @@ public class DesktopShortcutManager
      */
     private static void convertPngToIco( String pngPath, String icoPath ) throws IOException
     {
-        BufferedImage original = ImageIO.read( new File( pngPath ) );
+        BufferedImage original = com.micatechnologies.minecraft.launcher.utilities.ImageFormatUtilities.readBounded( new File( pngPath ) );
         if ( original == null ) {
             throw new IOException( "Unable to read PNG image: " + pngPath );
         }
@@ -420,7 +420,7 @@ public class DesktopShortcutManager
     {
         Path iconsetDir = null;
         try {
-            BufferedImage original = ImageIO.read( new File( pngPath ) );
+            BufferedImage original = com.micatechnologies.minecraft.launcher.utilities.ImageFormatUtilities.readBounded( new File( pngPath ) );
             if ( original == null ) {
                 return false;
             }

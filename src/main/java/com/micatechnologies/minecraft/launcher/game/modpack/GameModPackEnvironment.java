@@ -374,7 +374,9 @@ class GameModPackEnvironment
                     // Reuse an already-cached copy for this exact URL when the file still
                     // exists; otherwise download + hash into the shared content-addressed slot.
                     String known = sidecarSha1( existing, url );
-                    sha1 = ( known != null && new File( computedImageFile( known ) ).exists() )
+                    sha1 = ( known != null && new File( computedImageFile( known ) ).exists()
+                             && com.micatechnologies.minecraft.launcher.utilities.ImageFormatUtilities
+                                    .hasSafeDimensions( new File( computedImageFile( known ) ) ) )
                            ? known
                            : downloadAndHashToContentAddressedFile( url, tempFileName );
                 }
@@ -642,7 +644,7 @@ class GameModPackEnvironment
     private static String resolveDeclaredImage( File destFile, String declaredSha1, String effectiveUrl,
                                                 String packName ) throws IOException
     {
-        if ( HashUtilities.verifySHA1( destFile, declaredSha1 ) ) {
+        if ( HashUtilities.verifySHA1( destFile, declaredSha1 ) && com.micatechnologies.minecraft.launcher.utilities.ImageFormatUtilities.hasSafeDimensions( destFile ) ) {
             if ( !com.micatechnologies.minecraft.launcher.utilities.ImageFormatUtilities
                     .isJavaFxDecodable( destFile ) ) {
                 com.micatechnologies.minecraft.launcher.utilities.ImageFormatUtilities
@@ -651,7 +653,7 @@ class GameModPackEnvironment
             return declaredSha1;
         }
         if ( destFile.exists() && com.micatechnologies.minecraft.launcher.utilities.ImageFormatUtilities
-                .isJavaFxDecodable( destFile ) ) {
+                .isJavaFxDecodable( destFile ) && com.micatechnologies.minecraft.launcher.utilities.ImageFormatUtilities.hasSafeDimensions( destFile ) ) {
             return declaredSha1;
         }
         // Download beside the cache, and give the file the declared name only when the
@@ -663,6 +665,7 @@ class GameModPackEnvironment
         java.nio.file.Path temp = Files.createTempFile( folder.toPath(), "image-", ".download" );
         try {
             NetworkUtilities.downloadFileFromURL( new URL( effectiveUrl ), temp.toFile() );
+            com.micatechnologies.minecraft.launcher.utilities.ImageFormatUtilities.requireSafeDimensions( temp.toFile() );
             boolean matches = HashUtilities.verifySHA1( temp.toFile(), declaredSha1 );
             com.micatechnologies.minecraft.launcher.utilities.ImageFormatUtilities
                     .ensureJavaFxDecodable( temp.toFile() );
@@ -710,6 +713,13 @@ class GameModPackEnvironment
         //noinspection ResultOfMethodCallIgnored
         tempFile.getParentFile().mkdirs();
         NetworkUtilities.downloadFileFromURL( new URL( url ), tempFile );
+        try {
+            com.micatechnologies.minecraft.launcher.utilities.ImageFormatUtilities.requireSafeDimensions( tempFile );
+        }
+        catch ( IOException e ) {
+            Files.deleteIfExists( tempFile.toPath() );
+            throw e;
+        }
 
         // Transcode WebP / other ImageIO-readable formats to PNG in place
         // before hashing, so the content-addressed slot always holds a PNG
