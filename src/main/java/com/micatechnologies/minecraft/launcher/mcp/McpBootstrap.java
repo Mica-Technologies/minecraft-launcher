@@ -59,6 +59,9 @@ public final class McpBootstrap
     /** The running server, or {@code null} when the feature is off or not yet started. */
     private static McpServer server;
 
+    /** The configured port another program held at the last start attempt; {@code 0} for none. */
+    private static int portConflict;
+
     /** Consent granted this run. Outlives individual server restarts within one launcher run. */
     private static final McpGrantStore GRANTS = new McpGrantStore();
 
@@ -68,6 +71,9 @@ public final class McpBootstrap
      * happened before, which is the thing a user goes looking for after something surprising.
      */
     private static final McpActivityLog ACTIVITY = new McpActivityLog();
+
+    /** Context string of the MCP tool policies' authentication code. */
+    static final String POLICY_MAC_CONTEXT = "mmcl-mcp-policy-v1";
 
     /** The user's durable per-tool choices, read from and written to launcher config. */
     private static final McpToolPolicyStore POLICIES = new McpToolPolicyStore(
@@ -84,22 +90,56 @@ public final class McpBootstrap
                 {
                     ConfigManager.setMcpToolPolicies( json );
                 }
-            } );
+
+                @Override
+                public String readMac()
+                {
+                    return ConfigManager.getMcpToolPoliciesMac();
+                }
+
+                @Override
+                public void write( String json, String mac )
+                {
+                    ConfigManager.setMcpToolPoliciesSigned( json, mac );
+                }
+            },
+            // "Always allow" holds only when signed with this install's secret, so a policy
+            // edited outside the launcher or imported from elsewhere cannot grant it.
+            json -> com.micatechnologies.minecraft.launcher.utilities.MachineSecretCipher.installSecretMac(
+                    POLICY_MAC_CONTEXT, json.getBytes( java.nio.charset.StandardCharsets.UTF_8 ) ) );
 
     /**
      * Starts the MCP server if the user has enabled it.
      * <p>
      * Safe to call when already running, and safe to call when the feature is off. A failure to
-     * bind is logged and swallowed: the MCP server is an optional convenience, and refusing to
-     * start the launcher because a port was busy would be a poor trade.
+     * start never stops the launcher: the MCP server is an optional convenience. A configured
+     * port held by another program is shown as an error, the access token is replaced, and the
+     * Settings page says the port is in use.
      *
      * @since 3.0
      */
+    /**
+     * Reports whether the MCP server may run in a launcher mode. Only the client (windowed)
+     * launcher runs it: every call that is not auto-approved needs the consent dialog, and a
+     * headless server has no window to show it in.
+     *
+     * @param mode the launcher's mode, {@code null} when not yet known
+     *
+     * @return {@code true} only for client mode
+     *
+     * @since 2026.12
+     */
+    static boolean runsInMode( com.micatechnologies.minecraft.launcher.utilities.objects.GameMode mode )
+    {
+        return mode == com.micatechnologies.minecraft.launcher.utilities.objects.GameMode.CLIENT;
+    }
+
     public static synchronized void startIfEnabled()
     {
         if ( server != null ) {
             return;
         }
+        portConflict = 0;
         boolean enabled;
         try {
             enabled = ConfigManager.getMcpServerEnabled();
@@ -110,6 +150,10 @@ public final class McpBootstrap
             return;
         }
         if ( !enabled ) {
+            return;
+        }
+        if ( !runsInMode( com.micatechnologies.minecraft.launcher.config.GameModeManager.getCurrentGameMode() ) ) {
+            Logger.logStd( LocalizationManager.get( "log.mcpBootstrap.serverModeSkipped" ) );
             return;
         }
 
@@ -134,11 +178,25 @@ public final class McpBootstrap
                     new ConfigSettings(), GRANTS, new FxConsentPrompt(), System::currentTimeMillis );
 
             McpServer started = new McpServer( tools, resources, authorizer, ACTIVITY );
+            // "Allow for this session" lasts as long as the session it was given in.
+            started.setSessionEndListener( GRANTS::revokeSession );
             // A fixed, configured port and a persisted token, so a client's configuration stays
             // valid across launches. An OS-assigned port and a per-launch token would mean
             // re-editing every client's config every time the launcher started.
             started.start( ConfigManager.getMcpPort(), McpEndpointFile.defaultPath(), ensureToken() );
             server = started;
+            if ( POLICIES.ignoredUnsignedEntries() ) {
+                Logger.logWarning( LocalizationManager.get( "log.mcpBootstrap.unsignedPolicyIgnored" ) );
+            }
+        }
+        catch ( McpServer.PortInUseException e ) {
+            // Clients configured for that port may already have sent the token to whatever
+            // holds it, so the token is replaced. The relay reads the new one from the endpoint
+            // file; directly configured clients need the new value.
+            server = null;
+            recordPortConflict( e.getPort(), ConfigManager::setMcpToken );
+            Logger.logError( LocalizationManager.format( "log.mcpBootstrap.portInUse",
+                                                         String.valueOf( e.getPort() ) ) );
         }
         catch ( Exception e ) {
             Logger.logError( LocalizationManager.get( "log.mcpBootstrap.startFailed" ) );
@@ -192,6 +250,37 @@ public final class McpBootstrap
     public static synchronized boolean isRunning()
     {
         return server != null && server.isRunning();
+    }
+
+    /**
+     * Records that another program held the configured port, and replaces the access token:
+     * a client set up for that port may already have sent the old one to that program.
+     *
+     * @param port       the port that was taken
+     * @param storeToken saves the new token
+     *
+     * @return the new token
+     *
+     * @since 2026.12
+     */
+    static synchronized String recordPortConflict( int port, java.util.function.Consumer< String > storeToken )
+    {
+        portConflict = port;
+        String fresh = McpAccessToken.generate();
+        storeToken.accept( fresh );
+        return fresh;
+    }
+
+    /**
+     * Returns the configured port another program held when the server last tried to start.
+     *
+     * @return the port, or {@code 0} when the last start had no such conflict
+     *
+     * @since 2026.12
+     */
+    public static synchronized int getPortConflict()
+    {
+        return portConflict;
     }
 
     /**

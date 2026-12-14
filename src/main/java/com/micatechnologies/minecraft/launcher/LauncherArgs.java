@@ -176,4 +176,48 @@ public record LauncherArgs( ModeAction modeAction,
         }
         return new LauncherArgs( ModeAction.NONE, "", null, true );
     }
+
+    /**
+     * Returns the arguments a session started by an in-process restart (sign-out, account
+     * switch, reset) runs with: the launch mode is kept, but actions the arguments asked for
+     * once are dropped, so a restart does not repeat them. Dropped: an {@code mmcl://} link,
+     * and the modpack a client ({@code -c}), Steam ({@code --steam}) or terminal UI start
+     * launches straight away. A server start ({@code -s pack}) and the legacy bare-name form
+     * are kept as they are, since a server is meant to come back with its pack.
+     *
+     * @param args the arguments the launcher process was started with
+     *
+     * @return the arguments for a restarted session
+     *
+     * @since 2026.12
+     */
+    public static String[] forRestart( String[] args )
+    {
+        String[] safeArgs = ( args == null ) ? new String[ 0 ] : args;
+        for ( String arg : safeArgs ) {
+            if ( LauncherUriHandler.isLauncherUri( arg ) ) {
+                return new String[]{ LauncherConstants.PROGRAM_ARG_CLIENT_MODE };
+            }
+        }
+        java.util.List< String > flags = new java.util.ArrayList<>();
+        boolean tui = false;
+        for ( String arg : safeArgs ) {
+            if ( "--cli".equals( arg ) || "--tui".equals( arg ) ) {
+                tui = true;
+                flags.add( arg );
+            }
+            else if ( LauncherConstants.PROGRAM_ARG_CLIENT_MODE.equalsIgnoreCase( arg )
+                    || LauncherConstants.PROGRAM_ARG_SERVER_MODE.equalsIgnoreCase( arg ) ) {
+                flags.add( arg );
+            }
+        }
+        if ( tui ) {
+            return flags.toArray( new String[ 0 ] );
+        }
+        if ( safeArgs.length > 0 && ( LauncherConstants.PROGRAM_ARG_STEAM.equalsIgnoreCase( safeArgs[ 0 ] )
+                || LauncherConstants.PROGRAM_ARG_CLIENT_MODE.equalsIgnoreCase( safeArgs[ 0 ] ) ) ) {
+            return new String[]{ safeArgs[ 0 ] };
+        }
+        return safeArgs.clone();
+    }
 }

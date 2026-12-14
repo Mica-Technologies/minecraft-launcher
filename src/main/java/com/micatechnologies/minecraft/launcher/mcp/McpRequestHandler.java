@@ -19,6 +19,8 @@ package com.micatechnologies.minecraft.launcher.mcp;
 
 import com.google.gson.JsonArray;
 import com.google.gson.JsonObject;
+import com.google.gson.JsonPrimitive;
+import com.micatechnologies.minecraft.launcher.utilities.JSONUtilities;
 import com.micatechnologies.minecraft.launcher.consts.LauncherConstants;
 import com.micatechnologies.minecraft.launcher.consts.localization.LocalizationManager;
 import com.micatechnologies.minecraft.launcher.files.Logger;
@@ -33,6 +35,7 @@ import com.micatechnologies.minecraft.launcher.mcp.resources.McpResourceRegistry
 import com.micatechnologies.minecraft.launcher.mcp.session.McpSession;
 import com.micatechnologies.minecraft.launcher.mcp.tools.McpCallContext;
 import com.micatechnologies.minecraft.launcher.mcp.tools.McpTool;
+import com.micatechnologies.minecraft.launcher.mcp.tools.McpToolArguments;
 import com.micatechnologies.minecraft.launcher.mcp.tools.McpToolRegistry;
 import com.micatechnologies.minecraft.launcher.mcp.tools.McpToolResult;
 
@@ -231,6 +234,11 @@ public final class McpRequestHandler
             return JsonRpcCodec.error( message.id(), McpErrors.INVALID_PARAMS, "Unknown tool: " + name );
         }
 
+        if ( params.has( "arguments" ) && !params.get( "arguments" ).isJsonNull()
+                && !params.get( "arguments" ).isJsonObject() ) {
+            return JsonRpcCodec.error( message.id(), McpErrors.INVALID_PARAMS,
+                                       "Tool arguments must be a JSON object" );
+        }
         JsonObject arguments = params.has( "arguments" ) && params.get( "arguments" ).isJsonObject()
                                ? params.getAsJsonObject( "arguments" )
                                : new JsonObject();
@@ -238,10 +246,15 @@ public final class McpRequestHandler
 
         // Content gates run before consent. A request the launcher already refuses must not
         // reach the user as a question -- prompting for something that was never going to run
-        // is how a consent dialog becomes noise to click through.
+        // is how a consent dialog becomes noise to click through. The schema check comes
+        // first: the prompt names only the arguments the schema declares, so an argument it
+        // does not declare must never reach the tool.
         String rejection;
         try {
-            rejection = tool.validateBeforeApproval( arguments );
+            rejection = McpToolArguments.rejection( tool, arguments );
+            if ( rejection == null ) {
+                rejection = tool.validateBeforeApproval( arguments );
+            }
         }
         catch ( Exception e ) {
             Logger.logError( LocalizationManager.format( "log.mcpRequestHandler.preApprovalFailed", name ) );
@@ -366,9 +379,17 @@ public final class McpRequestHandler
 
         // Resource text goes out through the same redaction path as tool output, so a log or
         // crash report exposed as a resource is subject to the same credential invariant.
+        // Third-party text goes out inside the untrusted-content envelope, as tool results do.
+        String source = match.resource().untrustedSource();
+        String mimeType = match.resource().mimeType();
+        if ( source != null ) {
+            text = JSONUtilities.getPrettyGson().toJson(
+                    McpToolResult.untrustedEnvelope( source, new JsonPrimitive( text == null ? "" : text ) ) );
+            mimeType = "application/json";
+        }
         JsonObject contents = new JsonObject();
         contents.addProperty( "uri", uri );
-        contents.addProperty( "mimeType", match.resource().mimeType() );
+        contents.addProperty( "mimeType", mimeType );
         contents.addProperty( "text", redactedTextOf( text ) );
 
         JsonArray array = new JsonArray();

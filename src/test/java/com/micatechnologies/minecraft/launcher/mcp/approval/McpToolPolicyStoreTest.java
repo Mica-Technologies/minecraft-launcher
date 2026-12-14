@@ -23,6 +23,7 @@ import org.junit.jupiter.api.Test;
 import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -70,7 +71,23 @@ class McpToolPolicyStoreTest
             }
             json = value;
         }
+
+        String mac;
+
+        @Override
+        public String readMac() { return mac; }
+
+        @Override
+        public void write( String value, String code )
+        {
+            write( value );
+            mac = code;
+        }
     }
+
+    /** A stand-in signer: any deterministic function of the text does for these tests. */
+    private static final McpToolPolicyStore.Signer SIGNER =
+            json -> Integer.toHexString( ( "key:" + json ).hashCode() );
 
     @BeforeEach
     void setUp()
@@ -261,6 +278,56 @@ class McpToolPolicyStoreTest
             }
             assertNull( store.policyFor( "install_modpack" ), "content: " + hostile );
         }
+    }
+
+    // endregion
+
+    // region signature
+
+    /** "Always allow" written by the launcher itself survives a re-read. */
+    @Test
+    void aSignedAlwaysAllowHolds()
+    {
+        McpToolPolicyStore signed = new McpToolPolicyStore( backing, SIGNER );
+        signed.setPolicy( "install_modpack", McpApprovalPolicy.ALWAYS_ALLOW );
+        assertEquals( McpApprovalPolicy.ALWAYS_ALLOW, new McpToolPolicyStore( backing, SIGNER )
+                .policyFor( "install_modpack" ) );
+        assertFalse( signed.ignoredUnsignedEntries() );
+    }
+
+    /** "Always allow" put in the config by anything else is ignored; restrictive entries stay. */
+    @Test
+    void anUnsignedAlwaysAllowIsIgnoredButRestrictiveEntriesHold()
+    {
+        backing.json = "{\"launch_modpack\":\"ALWAYS_ALLOW\",\"list_modpacks\":\"DISABLED\",\"stop_game\":\"ASK\"}";
+        McpToolPolicyStore signed = new McpToolPolicyStore( backing, SIGNER );
+        assertNull( signed.policyFor( "launch_modpack" ) );
+        assertEquals( McpApprovalPolicy.DISABLED, signed.policyFor( "list_modpacks" ) );
+        assertEquals( McpApprovalPolicy.ASK, signed.policyFor( "stop_game" ) );
+        assertTrue( signed.ignoredUnsignedEntries() );
+    }
+
+    /** Editing signed policies by hand breaks the signature. */
+    @Test
+    void anEditAfterSigningIsIgnored()
+    {
+        McpToolPolicyStore signed = new McpToolPolicyStore( backing, SIGNER );
+        signed.setPolicy( "list_modpacks", McpApprovalPolicy.ALWAYS_ALLOW );
+        backing.json = backing.json.replace( "list_modpacks", "uninstall_modpack" );
+        assertNull( signed.policyFor( "uninstall_modpack" ) );
+        assertTrue( signed.ignoredUnsignedEntries() );
+    }
+
+    /** A signer that fails counts as no signature, never as a valid one. */
+    @Test
+    void aFailingSignerTrustsNothing()
+    {
+        backing.json = "{\"launch_modpack\":\"ALWAYS_ALLOW\"}";
+        backing.mac = "anything";
+        McpToolPolicyStore signed = new McpToolPolicyStore( backing, json -> {
+            throw new IllegalStateException( "no secret" );
+        } );
+        assertNull( signed.policyFor( "launch_modpack" ) );
     }
 
     // endregion

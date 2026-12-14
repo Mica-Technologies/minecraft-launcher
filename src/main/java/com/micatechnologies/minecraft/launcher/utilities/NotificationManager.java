@@ -29,7 +29,6 @@ import java.awt.Image;
 import java.awt.SystemTray;
 import java.awt.TrayIcon;
 import java.io.InputStream;
-import java.io.OutputStream;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.TimeUnit;
@@ -88,8 +87,12 @@ public final class NotificationManager
         display( title, body, TrayIcon.MessageType.ERROR );
     }
 
-    private static synchronized void display( String title, String body, TrayIcon.MessageType type )
+    private static synchronized void display( String rawTitle, String rawBody, TrayIcon.MessageType type )
     {
+        // Titles and bodies can carry pack or network text (names, error messages): every
+        // path below shows them cleaned of control and direction-override characters, capped.
+        String title = UntrustedText.singleLine( rawTitle == null ? "" : rawTitle, UntrustedText.MAX_TITLE_CHARS );
+        String body = rawBody == null ? null : UntrustedText.multiLine( rawBody, MAX_NOTIFY_BODY_CHARS );
         if ( disabled || !ensureInitialized() ) {
             fallback( title, body, type );
             return;
@@ -137,29 +140,57 @@ public final class NotificationManager
             if ( !notifySendAvailable ) {
                 return;
             }
-            List< String > cmd = new ArrayList<>();
-            cmd.add( "notify-send" );
-            cmd.add( "--app-name=" + LauncherConstants.LAUNCHER_APPLICATION_NAME );
-            // Icon-theme name installed by the deb/rpm; ignored gracefully if not present.
-            cmd.add( "--icon=mica-minecraft-launcher" );
-            // Errors raised to critical urgency so they don't auto-expire before the user sees them.
-            cmd.add( "--urgency=" + ( type == TrayIcon.MessageType.ERROR ? "critical" : "normal" ) );
-            cmd.add( title == null ? "" : title );
-            if ( body != null && !body.isBlank() ) {
-                cmd.add( body );
-            }
-            ProcessBuilder pb = new ProcessBuilder( cmd );
+            ProcessBuilder pb = new ProcessBuilder( notifySendCommand( title, body,
+                                                                       type == TrayIcon.MessageType.ERROR ) );
             pb.redirectErrorStream( true );
+            pb.redirectOutput( ProcessBuilder.Redirect.DISCARD );
             Process p = pb.start();
-            try ( var is = p.getInputStream() ) {
-                is.transferTo( OutputStream.nullOutputStream() );
+            if ( !p.waitFor( 2, TimeUnit.SECONDS ) ) {
+                p.destroy();
             }
-            p.waitFor( 2, TimeUnit.SECONDS );
         }
         catch ( Exception | Error ignored ) {
             // notify-send missing / denied / timed out — fall through to the log line.
         }
     }
+
+    /**
+     * Builds the {@code notify-send} command line for one notification.
+     * <p>
+     * Title and body can carry text from modpacks or the network, so: both are cleaned of
+     * control and direction-override characters and capped; the title is one line; {@code --}
+     * ends the options so text starting with {@code -} is never read as one; and the body's
+     * {@code &}, {@code <} and {@code >} are escaped, because notification servers render the
+     * body as markup.
+     *
+     * @param title    the notification title
+     * @param body     the body; blank for none
+     * @param critical {@code true} for an error, shown at critical urgency
+     *
+     * @return the command and its arguments
+     *
+     * @since 2026.12
+     */
+    static List< String > notifySendCommand( String title, String body, boolean critical )
+    {
+        List< String > cmd = new ArrayList<>();
+        cmd.add( "notify-send" );
+        cmd.add( "--app-name=" + LauncherConstants.LAUNCHER_APPLICATION_NAME );
+        // Icon-theme name installed by the deb/rpm; ignored gracefully if not present.
+        cmd.add( "--icon=mica-minecraft-launcher" );
+        // Errors raised to critical urgency so they don't auto-expire before the user sees them.
+        cmd.add( "--urgency=" + ( critical ? "critical" : "normal" ) );
+        cmd.add( "--" );
+        cmd.add( UntrustedText.singleLine( title == null ? "" : title, UntrustedText.MAX_HEADER_CHARS ) );
+        if ( body != null && !body.isBlank() ) {
+            String cleaned = UntrustedText.multiLine( body, MAX_NOTIFY_BODY_CHARS );
+            cmd.add( cleaned.replace( "&", "&amp;" ).replace( "<", "&lt;" ).replace( ">", "&gt;" ) );
+        }
+        return cmd;
+    }
+
+    /** Longest notification body passed to {@code notify-send}, in characters. */
+    static final int MAX_NOTIFY_BODY_CHARS = 1000;
 
     /** @return {@code true} if {@code cmd} resolves on the PATH (via POSIX {@code command -v}). */
     private static boolean commandExists( String cmd )

@@ -120,30 +120,147 @@ final class MicrosoftSignIn
         return new Callback( code, null );
     }
 
+    /** Where Microsoft's sign-in sends the browser back with the result. */
+    static final java.net.URI REDIRECT = java.net.URI.create( Constants.MICROSOFT_OAUTH_REDIRECT_URL );
+
     /**
-     * Watches a WebView for the OAuth redirect. While {@code waiting} is set, the first load
-     * that lands on the redirect URL clears {@code waiting}, blanks the view and passes the
-     * parsed result to {@code onCallback} on the FX thread. Attach once per WebView.
+     * The hosts the sign-in page may navigate to. Microsoft's account sign-in, sign-up,
+     * verification and recovery pages live here; anything else is refused.
+     */
+    static final java.util.Set< String > SIGN_IN_HOSTS = java.util.Set.of(
+            "login.live.com", "account.live.com", "signup.live.com", "login.microsoftonline.com",
+            "login.microsoft.com", "account.microsoft.com" );
+
+    /** Error text a refused navigation reports through the callback. */
+    static final String NAVIGATION_REFUSED = "navigation_refused";
+
+    /**
+     * Reports whether the sign-in page may show this address: {@code about:blank}, or https on
+     * one of {@link #SIGN_IN_HOSTS} with no user name in the address.
+     *
+     * @param location the address
+     *
+     * @return {@code true} when allowed
+     *
+     * @since 2026.12
+     */
+    static boolean isAllowedNavigation( String location )
+    {
+        if ( location == null || location.isEmpty() || "about:blank".equals( location ) ) {
+            return true;
+        }
+        try {
+            java.net.URI uri = new java.net.URI( location );
+            String host = uri.getHost();
+            return "https".equalsIgnoreCase( uri.getScheme() ) && uri.getRawUserInfo() == null && host != null
+                    && SIGN_IN_HOSTS.contains( host.toLowerCase( java.util.Locale.ROOT ) )
+                    && ( uri.getPort() == -1 || uri.getPort() == 443 );
+        }
+        catch ( java.net.URISyntaxException e ) {
+            return false;
+        }
+    }
+
+    /**
+     * Reports whether an address is Microsoft's sign-in redirect: the same scheme, host and
+     * path, compared exactly, not as a prefix.
+     *
+     * @param location the address
+     *
+     * @return {@code true} for the redirect
+     *
+     * @since 2026.12
+     */
+    static boolean isRedirect( String location )
+    {
+        if ( location == null ) {
+            return false;
+        }
+        try {
+            java.net.URI uri = new java.net.URI( location );
+            return "https".equalsIgnoreCase( uri.getScheme() ) && uri.getRawUserInfo() == null
+                    && REDIRECT.getHost().equalsIgnoreCase( uri.getHost() )
+                    && ( uri.getPort() == -1 || uri.getPort() == 443 )
+                    && REDIRECT.getPath().equals( uri.getPath() );
+        }
+        catch ( java.net.URISyntaxException e ) {
+            return false;
+        }
+    }
+
+    /**
+     * The message shown to the user for a sign-in that ended in an error. Fixed text: the
+     * error description in the redirect comes from the address and is not shown.
+     *
+     * @return the localized message
+     *
+     * @since 2026.12
+     */
+    static String errorForDisplay()
+    {
+        return com.micatechnologies.minecraft.launcher.consts.localization.LocalizationManager.get(
+                "login.error.signInRefused" );
+    }
+
+    /**
+     * Writes a sign-in error's description to the log only, cleaned and capped.
+     *
+     * @param callback the failed sign-in
+     *
+     * @since 2026.12
+     */
+    static void logErrorDetail( Callback callback )
+    {
+        String detail = callback == null || callback.error() == null ? "" : callback.error();
+        com.micatechnologies.minecraft.launcher.files.Logger.logWarningSilent(
+                com.micatechnologies.minecraft.launcher.consts.localization.LocalizationManager.format(
+                        "log.login.msLoginErrorDetail",
+                        com.micatechnologies.minecraft.launcher.utilities.UntrustedText.value( detail ) ) );
+    }
+
+    /**
+     * Watches the WebView for the OAuth redirect and hands back its result once. The page may
+     * only go to Microsoft's sign-in hosts over https: any other address is stopped, the page
+     * is cleared, and the wait ends with an error. New windows are never opened.
      *
      * @param view       the sign-in WebView
-     * @param waiting    set by the caller when it loads the sign-in page
-     * @param onCallback receives the code or error
+     * @param waiting    set while a result is awaited; cleared when one is handed back
+     * @param onCallback receives the result
      *
      * @since 2026.10
      */
     static void attach( WebView view, AtomicBoolean waiting, Consumer< Callback > onCallback )
     {
-        view.getEngine().getLoadWorker().stateProperty().addListener( ( obs, oldState, newState ) -> {
+        javafx.scene.web.WebEngine engine = view.getEngine();
+        // A page cannot open windows of its own, so nothing escapes the navigation check.
+        engine.setCreatePopupHandler( features -> null );
+        engine.locationProperty().addListener( ( obs, oldLocation, location ) -> {
+            if ( isAllowedNavigation( location ) ) {
+                return;
+            }
+            // JavaFX offers no veto before navigation, so the load is stopped as soon as the
+            // address changes, before the page can run.
+            engine.getLoadWorker().cancel();
+            javafx.application.Platform.runLater( () -> engine.load( "about:blank" ) );
+            com.micatechnologies.minecraft.launcher.files.Logger.logWarningSilent(
+                    com.micatechnologies.minecraft.launcher.consts.localization.LocalizationManager.format(
+                            "log.login.navigationRefused",
+                            com.micatechnologies.minecraft.launcher.utilities.UntrustedText.value( location ) ) );
+            if ( waiting.getAndSet( false ) ) {
+                onCallback.accept( new Callback( null, NAVIGATION_REFUSED ) );
+            }
+        } );
+        engine.getLoadWorker().stateProperty().addListener( ( obs, oldState, newState ) -> {
             if ( !waiting.get() ) {
                 return;
             }
             // getLocation() is null before the first load and in some transitional states.
-            String location = view.getEngine().getLocation();
-            if ( location == null || !location.startsWith( Constants.MICROSOFT_OAUTH_REDIRECT_URL ) ) {
+            String location = engine.getLocation();
+            if ( !isRedirect( location ) ) {
                 return;
             }
             waiting.set( false );
-            view.getEngine().load( "about:blank" );
+            engine.load( "about:blank" );
             onCallback.accept( parseCallback( location ) );
         } );
     }

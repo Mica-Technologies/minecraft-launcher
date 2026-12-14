@@ -17,7 +17,6 @@
 
 package com.micatechnologies.minecraft.launcher.mcp;
 
-import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
 import com.micatechnologies.minecraft.launcher.consts.localization.LocalizationManager;
 import com.micatechnologies.minecraft.launcher.files.Logger;
@@ -26,7 +25,10 @@ import com.micatechnologies.minecraft.launcher.gui.MCLauncherGuiController;
 import com.micatechnologies.minecraft.launcher.mcp.approval.LauncherMcpAuthorizer;
 import com.micatechnologies.minecraft.launcher.mcp.tools.McpCallContext;
 import com.micatechnologies.minecraft.launcher.mcp.tools.McpTool;
+import com.micatechnologies.minecraft.launcher.mcp.tools.McpToolArguments;
+import com.micatechnologies.minecraft.launcher.utilities.UntrustedText;
 
+import java.util.List;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
@@ -37,23 +39,26 @@ import java.util.concurrent.TimeoutException;
  * The dialog names the <b>client</b>, the <b>tool</b>, and the tool's own description, so the
  * user is answering "Claude Code wants to install a modpack" rather than a bare method name.
  * <p>
- * <b>Every wait is bounded.</b> {@code GUIUtilities.showQuestionMessage} blocks on a latch with
- * no deadline, so it is run on a separate thread and awaited with a timeout: a tool call must
- * never hang a client forever on a dialog nobody is looking at. On timeout the call is denied.
- * The dialog itself stays on screen — the underlying helper offers no way to dismiss it — but
- * the answer has already been decided, which is the fail-closed direction.
+ * <b>The arguments are listed from the tool's schema, one per line.</b> The request handler has
+ * already refused any argument the schema does not declare, so the list names every value the
+ * tool will act on. Each value is cleaned of control and bidirectional characters and shortened
+ * in the middle, and a URL's host gets a line of its own, so no value can push another out of
+ * view or pose as a line of the dialog. The client's self-reported name is cleaned the same way.
  * <p>
- * Three outcomes, per the plan's section 5.4: <b>Allow once</b>, <b>Allow for this session</b>,
- * and deny — which is what dismissing, cancelling, or pressing Escape produces, so the safe
- * answer is the one that requires no decision. The launcher's question helper already appends
- * its own Cancel button when the second label is not itself a cancel, so no new dialog API was
- * needed for the third choice.
+ * <b>Every wait is bounded.</b> {@code GUIUtilities.showQuestionMessageMultiline} blocks on a
+ * latch with no deadline, so it is run on a separate thread and awaited with a timeout: a tool
+ * call must never hang a client forever on a dialog nobody is looking at. On timeout the call
+ * is denied. The dialog itself stays on screen — the underlying helper offers no way to dismiss
+ * it — but the answer has already been decided, which is the fail-closed direction.
+ * <p>
+ * Three outcomes: <b>Allow once</b>, <b>Allow for this session</b> (only when the authorizer
+ * offers it), and deny — which is what dismissing, cancelling, or pressing Escape produces, so
+ * the safe answer is the one that requires no decision.
  * <p>
  * "Always allow, permanently" is deliberately <em>not</em> a button here. A standing grant that
  * survives restarts is a considered decision, not one to make while a model is waiting; it lives
  * in Settings as a per-tool policy, where it sits next to the tool's risk class and can be
- * reviewed and revoked. The destructive-action framing that names what would be lost arrives
- * with the mutating tools — nothing registered today can change anything.
+ * reviewed and revoked.
  *
  * @author Mica Technologies
  * @version 1.0
@@ -70,11 +75,11 @@ public final class FxConsentPrompt implements LauncherMcpAuthorizer.ConsentPromp
      */
     public static final long CONSENT_TIMEOUT_SECONDS = 120L;
 
-    /** Most arguments rendered in the consent dialog before the rest are elided. */
-    private static final int MAX_SUMMARIZED_ARGUMENTS = 6;
+    /** Longest client name shown in the dialog. */
+    static final int MAX_CLIENT_NAME_LENGTH = 64;
 
-    /** Longest argument value rendered in the consent dialog before truncation. */
-    private static final int MAX_SUMMARIZED_VALUE_LENGTH = 120;
+    /** Longest tool-supplied consent detail shown in the dialog. */
+    private static final int MAX_DETAIL_LENGTH = 600;
 
     @Override
     public boolean isAvailable()
@@ -96,9 +101,9 @@ public final class FxConsentPrompt implements LauncherMcpAuthorizer.ConsentPromp
     }
 
     /**
-     * Shows the consent dialog. When {@code offerSessionGrant} is {@code false} — the tool is
-     * set to "Always ask" — the second button is the dialog's own Cancel rather than "Allow for
-     * this session", so the only ways out are allowing this one call or refusing it.
+     * Shows the consent dialog. When {@code offerSessionGrant} is {@code false} the second
+     * button is the dialog's own Cancel rather than "Allow for this session", so the only ways
+     * out are allowing this one call or refusing it.
      *
      * @param tool              the tool being called
      * @param context           who is calling
@@ -117,13 +122,14 @@ public final class FxConsentPrompt implements LauncherMcpAuthorizer.ConsentPromp
             return LauncherMcpAuthorizer.Answer.DENY;
         }
 
+        String client = clientNameShown( context.clientName() );
         CompletableFuture< Integer > answer = CompletableFuture.supplyAsync( () ->
-                GUIUtilities.showQuestionMessage(
+                GUIUtilities.showQuestionMessageMultiline(
                         LocalizationManager.get( "dialog.mcp.consent.title" ),
                         LocalizationManager.format( "dialog.mcp.consent.header",
-                                                    context.clientName(), tool.displayTitle() ),
+                                                    client, tool.displayTitle() ),
                         LocalizationManager.format( "dialog.mcp.consent.body",
-                                                    context.clientName(), tool.name(),
+                                                    client, tool.name(),
                                                     tool.displayDescription(),
                                                     detailedArguments( tool, arguments ) ),
                         LocalizationManager.get( "dialog.mcp.consent.button.allowOnce" ),
@@ -139,7 +145,7 @@ public final class FxConsentPrompt implements LauncherMcpAuthorizer.ConsentPromp
         } );
 
         try {
-            // showQuestionMessage returns 1 for the first button, 2 for the second, and 0 for
+            // The question helper returns 1 for the first button, 2 for the second, and 0 for
             // cancel or dismiss. Dismissing therefore denies, which is the point: the answer
             // that needs no decision is the safe one.
             int chosen = answer.get( CONSENT_TIMEOUT_SECONDS, TimeUnit.SECONDS );
@@ -166,83 +172,66 @@ public final class FxConsentPrompt implements LauncherMcpAuthorizer.ConsentPromp
     }
 
     /**
-     * Renders a tool call's arguments for the dialog, so the user is answering a concrete
-     * question — "install a modpack from example.com" — rather than a bare tool name.
+     * Returns the client's self-reported name as the dialog shows it: one line, cleaned, short.
      *
-     * <p>Arguments are model-chosen, so the summary is bounded rather than trusted: only
-     * primitive values are rendered, each is truncated, and the list is capped. Structured
-     * values are shown by type alone. The dialog helper additionally sanitizes the assembled
-     * text before display.</p>
+     * @param clientName the name the client sent
      *
+     * @return the name to show
+     *
+     * @since 2026.12
+     */
+    static String clientNameShown( String clientName )
+    {
+        String shown = UntrustedText.singleLine( clientName, MAX_CLIENT_NAME_LENGTH );
+        return shown.isEmpty() ? "?" : shown;
+    }
+
+    /**
+     * Renders a tool call's arguments for the dialog, one declared field per line in the
+     * schema's order, so the user is answering a concrete question — "install a modpack from
+     * example.com" — rather than a bare tool name.
+     *
+     * @param tool      the tool being called
      * @param arguments the call arguments, possibly {@code null}
      *
-     * @return a one-line human-readable summary, or a "no arguments" marker
+     * @return the lines, each starting on a new line, or a "no arguments" marker
      *
-     * @since 3.0
+     * @since 2026.12
      */
-    static String summarizeArguments( JsonObject arguments )
+    static String describeArguments( McpTool tool, JsonObject arguments )
     {
-        if ( arguments == null || arguments.isEmpty() ) {
+        List< McpToolArguments.ConsentLine > lines = McpToolArguments.consentLines( tool, arguments );
+        if ( lines.isEmpty() ) {
             return LocalizationManager.get( "dialog.mcp.consent.noArguments" );
         }
-
-        StringBuilder summary = new StringBuilder();
-        int shown = 0;
-        for ( String key : arguments.keySet() ) {
-            if ( shown >= MAX_SUMMARIZED_ARGUMENTS ) {
-                summary.append( ", \u2026" );
-                break;
-            }
-            if ( shown > 0 ) {
-                summary.append( ", " );
-            }
-            summary.append( key ).append( "=" ).append( renderValue( arguments.get( key ) ) );
-            shown++;
+        StringBuilder out = new StringBuilder();
+        for ( McpToolArguments.ConsentLine line : lines ) {
+            out.append( '\n' );
+            String label = line.isHost()
+                           ? LocalizationManager.format( "dialog.mcp.consent.argumentHost", line.name() )
+                           : line.name();
+            out.append( "  " ).append( label ).append( ": " ).append( line.value() );
         }
-        return summary.toString();
+        return out.toString();
     }
 
     /**
-     * Renders one argument value, truncating long strings and reducing structured values to
-     * their type.
-     *
-     * @param value the value to render
-     *
-     * @return the rendered value
-     */
-    private static String renderValue( JsonElement value )
-    {
-        if ( value == null || value.isJsonNull() ) {
-            return "null";
-        }
-        if ( value.isJsonArray() ) {
-            return "[" + value.getAsJsonArray().size() + " items]";
-        }
-        if ( value.isJsonObject() ) {
-            return "{object}";
-        }
-        String text = value.getAsString();
-        return text.length() > MAX_SUMMARIZED_VALUE_LENGTH
-               ? text.substring( 0, MAX_SUMMARIZED_VALUE_LENGTH ) + "\u2026"
-               : text;
-    }
-
-    /**
-     * Builds the argument line for the dialog, appending the tool's own consent detail when it
+     * Builds the argument block for the dialog, appending the tool's own consent detail when it
      * offers one.
      *
      * <p>For a destructive tool that detail is what the user is actually deciding about —
      * "4.2 GB, 3 worlds" rather than a pack name — so it goes after the arguments where it
-     * reads as the consequence rather than as more parameters.</p>
+     * reads as the consequence rather than as more parameters. It can carry a pack name, so it
+     * is cleaned like the arguments.</p>
      *
      * @param tool      the tool being called
      * @param arguments the call arguments
      *
-     * @return the assembled line
+     * @return the assembled block
      */
     private static String detailedArguments( McpTool tool, JsonObject arguments )
     {
-        String summary = summarizeArguments( arguments );
+        String summary = describeArguments( tool, arguments );
         String detail;
         try {
             detail = tool.consentDetail( arguments );
@@ -253,7 +242,9 @@ public final class FxConsentPrompt implements LauncherMcpAuthorizer.ConsentPromp
             Logger.logWarningSilent( LocalizationManager.format( "log.mcpConsent.detailFailed", tool.name() ) );
             detail = null;
         }
-        return detail == null || detail.isBlank() ? summary : summary + "\n\n" + detail;
+        return detail == null || detail.isBlank()
+               ? summary
+               : summary + "\n\n" + UntrustedText.singleLine( detail, MAX_DETAIL_LENGTH );
     }
 
 }

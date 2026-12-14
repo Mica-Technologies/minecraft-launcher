@@ -307,10 +307,7 @@ public final class LauncherUriHandler
             // on an already-installed URL is a no-op.
             GameModPack existing = GameModPackManager.getInstalledModPackByURL( url );
             if ( existing != null ) {
-                // Already installed → no install prompt fired, so confirm the launch
-                // itself (the freshly-installed branch below is covered by its
-                // install confirmation instead).
-                if ( !confirmDeepLinkLaunch( existing.getFriendlyName() ) ) {
+                if ( !confirmJoinLaunch( existing.getFriendlyName(), url ) ) {
                     return;
                 }
                 LauncherCore.play( existing );
@@ -338,7 +335,10 @@ public final class LauncherUriHandler
             // After install, the manager's installed-pack list should now contain the URL.
             GameModPack installed = GameModPackManager.getInstalledModPackByURL( url );
             if ( installed != null ) {
-                LauncherCore.play( installed );
+                // Installing is not consent to run: a pack from a trusted host installs without
+                // a prompt, so the launch is confirmed on its own, naming where the pack is from.
+                launchIfConfirmed( installed, pack -> confirmJoinLaunch( pack.getFriendlyName(), url ),
+                                   LauncherCore::play );
             }
             else {
                 Logger.logErrorSilent( LocalizationManager.get( "log.uriHandler.joinPackNotFound" ) );
@@ -350,8 +350,26 @@ public final class LauncherUriHandler
      *  version if not already present, then launches it. */
     private static void handleJoinVanilla( String versionId )
     {
+        if ( !isPlausibleVanillaId( versionId ) ) {
+            refuseVanillaId( versionId );
+            return;
+        }
         SystemUtilities.spawnNewTask( () -> {
             if ( !readyToLaunchViaDeepLink() ) {
+                return;
+            }
+            // Only a version Mojang lists is asked about, and only it is ever recorded as
+            // installed: a made-up id would otherwise stay in the config as a broken entry.
+            java.util.List< com.google.gson.JsonObject > versions =
+                    com.micatechnologies.minecraft.launcher.game.modpack.VanillaVersionManager.getAllVersions();
+            if ( versions.isEmpty() ) {
+                NotificationManager.error(
+                        LocalizationManager.get( "notification.uri.discordJoinFailed.title" ),
+                        LocalizationManager.get( "notification.uri.vanillaListUnavailable.body" ) );
+                return;
+            }
+            if ( !isListedVanillaId( versionId, versions ) ) {
+                refuseVanillaId( versionId );
                 return;
             }
             if ( !confirmDeepLinkLaunch(
@@ -378,6 +396,140 @@ public final class LauncherUriHandler
                         LocalizationManager.format( "notification.uri.discordJoinVanillaFailed.body", versionId ) );
             }
         } );
+    }
+
+    /**
+     * Reports whether a {@code vanilla=} value looks like a Minecraft version id: 1 to 64
+     * characters, starting with a letter or digit, of letters, digits, {@code . _ -} and space,
+     * and never {@code ..}.
+     *
+     * @param versionId the value from the link
+     *
+     * @return {@code true} when it is worth looking up
+     *
+     * @since 2026.12
+     */
+    static boolean isPlausibleVanillaId( String versionId )
+    {
+        return versionId != null && versionId.matches( "[A-Za-z0-9][A-Za-z0-9._ -]{0,63}" )
+                && !versionId.contains( ".." );
+    }
+
+    /**
+     * Reports whether Mojang's version list holds a version with exactly this id.
+     *
+     * @param versionId the id from the link
+     * @param versions  the version list's entries
+     *
+     * @return {@code true} when listed
+     *
+     * @since 2026.12
+     */
+    static boolean isListedVanillaId( String versionId, java.util.List< com.google.gson.JsonObject > versions )
+    {
+        if ( versionId == null || versions == null ) {
+            return false;
+        }
+        for ( com.google.gson.JsonObject version : versions ) {
+            com.google.gson.JsonElement id = version == null ? null : version.get( "id" );
+            if ( id != null && id.isJsonPrimitive() && versionId.equals( id.getAsString() ) ) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * Tells the user a join link named a version the launcher does not know, and ignores it.
+     *
+     * @param versionId the id from the link
+     */
+    private static void refuseVanillaId( String versionId )
+    {
+        String shown = UntrustedText.value( versionId == null ? "" : versionId );
+        Logger.logWarningSilent( LocalizationManager.format( "log.uriHandler.refuseVanillaId", shown ) );
+        NotificationManager.error(
+                LocalizationManager.get( "notification.uri.discordJoinFailed.title" ),
+                LocalizationManager.format( "notification.uri.vanillaUnknown.body", shown ) );
+    }
+
+    /**
+     * Confirms starting a pack from a join link, naming the host its manifest comes from.
+     * Asked even right after the link installed the pack: an install from a trusted host is
+     * not confirmed, and installing is not agreement to run the pack.
+     *
+     * @param packDisplayName the pack's name
+     * @param url             the pack's manifest URL
+     *
+     * @return {@code true} to launch
+     */
+    private static boolean confirmJoinLaunch( String packDisplayName, String url )
+    {
+        String name = ( packDisplayName == null || packDisplayName.isBlank() )
+                ? LocalizationManager.get( "dialog.uri.confirmLaunch.unknownPack" )
+                : packDisplayName;
+        int answer = GUIUtilities.showQuestionMessage(
+                LocalizationManager.get( "dialog.uri.confirmLaunch.title" ),
+                joinLaunchHeader( name, url ),
+                LocalizationManager.get( "dialog.uri.confirmLaunch.body" ),
+                LocalizationManager.get( "dialog.uri.confirmLaunch.button.launch" ),
+                LocalizationManager.get( "dialog.button.cancel" ),
+                MCLauncherGuiController.getTopStageOrNull() );
+        if ( answer != 1 ) {
+            Logger.logStd( LocalizationManager.format( "log.uriHandler.userDeclinedLaunch", name ) );
+            return false;
+        }
+        return true;
+    }
+
+    /**
+     * Starts a pack only when the confirmation agrees.
+     *
+     * @param pack    the pack
+     * @param confirm asks the user
+     * @param launch  starts the pack
+     * @param <P>     the pack type
+     *
+     * @return {@code true} when the pack was started
+     *
+     * @since 2026.12
+     */
+    static < P > boolean launchIfConfirmed( P pack, java.util.function.Predicate< P > confirm,
+                                            java.util.function.Consumer< P > launch )
+    {
+        if ( pack == null || !confirm.test( pack ) ) {
+            return false;
+        }
+        launch.accept( pack );
+        return true;
+    }
+
+    /** Most characters of the pack name in the join confirmation's header. */
+    static final int JOIN_NAME_MAX_CHARS = 60;
+
+    /** Most characters of the host in the join confirmation's header; a longer one keeps its end. */
+    static final int JOIN_HOST_MAX_CHARS = 120;
+
+    /**
+     * Builds the join confirmation's header. The pack name comes from the pack and is capped
+     * first, so it can never push the host, which says where the pack comes from, out of the
+     * header. A very long host keeps its end, where the registered domain is.
+     *
+     * @param packName the pack's name
+     * @param url      the pack's manifest URL
+     *
+     * @return the header text
+     *
+     * @since 2026.12
+     */
+    static String joinLaunchHeader( String packName, String url )
+    {
+        String name = UntrustedText.singleLine( packName == null ? "" : packName, JOIN_NAME_MAX_CHARS );
+        String host = hostOf( url );
+        if ( host != null && host.length() > JOIN_HOST_MAX_CHARS ) {
+            host = "\u2026" + host.substring( host.length() - JOIN_HOST_MAX_CHARS );
+        }
+        return LocalizationManager.format( "dialog.uri.confirmJoin.header", name, host );
     }
 
     /** {@code mmcl://open} — bring the launcher to focus. Useful as a "click to surface me"
@@ -549,6 +701,11 @@ public final class LauncherUriHandler
         }
         String host = parsed.getHost();
         if ( host == null || host.isBlank() ) {
+            return InstallUrlVerdict.REJECT;
+        }
+        // A user name or password before the host has no place in a pack link, and it lets the
+        // start of a long URL read like a different host than the one it names.
+        if ( parsed.getRawUserInfo() != null ) {
             return InstallUrlVerdict.REJECT;
         }
         if ( TRUSTED_INSTALL_HOSTS.contains( host.toLowerCase( Locale.ROOT ) ) ) {
