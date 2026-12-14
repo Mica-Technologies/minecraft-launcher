@@ -239,8 +239,12 @@ pub fn desktop_entry(
                 strip_controls(&p.safe_display_name())
             ));
             s.push_str(&format!(
-                "Exec={exe_q} \"{}\"\n",
-                mmcl_util::deeplink::play_link(&p.pack_name)
+                "Exec={exe_q} {}\n",
+                // Quoted like any argument, which doubles the link's `%XX` escapes so the
+                // desktop does not read them as field codes.
+                mmcl_util::quote::desktop_exec_quote(Some(&mmcl_util::deeplink::play_link(
+                    &p.pack_name
+                )))
             ));
         }
     }
@@ -477,7 +481,7 @@ mod tests {
         let want = "[Desktop Entry]\n\
 Type=Application\n\
 Name=Mica Minecraft Launcher\n\
-Exec=\"/opt/mica/bin/Mica \\$1\" %u\n\
+Exec=\"/opt/mica/bin/Mica \\\\$1\" %u\n\
 Terminal=false\n\
 Icon=mica-minecraft-launcher\n\
 MimeType=x-scheme-handler/mmcl;application/x-mmcjson;\n\
@@ -488,11 +492,11 @@ Actions=play-pack-0;play-pack-1;\n\
 \n\
 [Desktop Action play-pack-0]\n\
 Name=AltoPack\n\
-Exec=\"/opt/mica/bin/Mica \\$1\" \"mmcl://play?name=Alto%20Pack\"\n\
+Exec=\"/opt/mica/bin/Mica \\\\$1\" \"mmcl://play?name=Alto%%20Pack\"\n\
 \n\
 [Desktop Action play-pack-1]\n\
 Name=X\n\
-Exec=\"/opt/mica/bin/Mica \\$1\" \"mmcl://play?name=x%2Fy\"\n";
+Exec=\"/opt/mica/bin/Mica \\\\$1\" \"mmcl://play?name=x%%2Fy\"\n";
         assert_eq!(got, want);
     }
 

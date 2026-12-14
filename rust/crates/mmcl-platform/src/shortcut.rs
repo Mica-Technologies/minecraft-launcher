@@ -348,7 +348,17 @@ mod tests {
             s,
             "[Desktop Entry]\nType=Application\nName=xExec=evil\nExec=\"/usr/bin/mmcl\" -c \"xExec=evil\"\nIcon=/i.png\nTerminal=false\nCategories=Game;\n"
         );
-        assert!(linux_desktop_shortcut("/b", "$HOME`x`", None).contains("-c \"\\$HOME\\`x\\`\""));
+        assert!(linux_desktop_shortcut("/b", "$HOME`x`", None).contains(r#"-c "\\$HOME\\`x\\`""#));
+    }
+
+    #[test]
+    fn linux_shortcut_pack_names_cannot_name_field_codes() {
+        let s = linux_desktop_shortcut("/b", "%c\" mmcl://join?url=https://h/p.json \"", None);
+        let exec = s.lines().find(|l| l.starts_with("Exec=")).unwrap();
+        assert_eq!(
+            exec,
+            r#"Exec="/b" -c "%%c\\" mmcl://join?url=https://h/p.json \\"""#
+        );
     }
 
     #[test]

@@ -31,8 +31,14 @@ pub fn shell_single_quote(s: Option<&str>) -> String {
     }
 }
 
-/// `.desktop` `Exec=` quoting: wrapped in `"` with `"`, `` ` ``, `$` and `\` backslash-escaped.
-/// `None` gives `""`.
+/// `.desktop` `Exec=` quoting of one argument, following the Desktop Entry Specification's two
+/// layers. The argument is wrapped in `"` with `"`, `` ` ``, `$` and `\` backslash-escaped (the
+/// `Exec` quoting rule); the result is then escaped as a string value, which doubles every
+/// backslash (a desktop reads the value's escapes first, then the quoting). `%` is written as
+/// `%%`, so nothing in the argument can name a field code such as `%c` or `%u`. Control
+/// characters (below U+0020, and U+007F) are dropped. `None` gives `""`.
+///
+/// Only for `Exec=` values: elsewhere `%%` and the doubled backslashes would be taken literally.
 pub fn desktop_exec_quote(s: Option<&str>) -> String {
     let Some(s) = s else {
         return "\"\"".to_string();
@@ -40,10 +46,18 @@ pub fn desktop_exec_quote(s: Option<&str>) -> String {
     let mut out = String::with_capacity(s.len() + 2);
     out.push('"');
     for c in s.chars() {
-        if matches!(c, '"' | '`' | '$' | '\\') {
-            out.push('\\');
+        match c {
+            // Quoting layer `\` + c, then the string layer doubles that backslash (and a
+            // literal backslash's own).
+            '"' | '`' | '$' => {
+                out.push_str("\\\\");
+                out.push(c);
+            }
+            '\\' => out.push_str("\\\\\\\\"),
+            '%' => out.push_str("%%"),
+            c if (c as u32) < 0x20 || c == '\u{7f}' => {}
+            other => out.push(other),
         }
-        out.push(c);
     }
     out.push('"');
     out
@@ -221,18 +235,115 @@ mod tests {
     fn desktop_exec_quote_escapes_the_four_special_characters() {
         assert_eq!(
             desktop_exec_quote(Some("a\"b`c$d\\e")),
-            "\"a\\\"b\\`c\\$d\\\\e\""
+            r#""a\\"b\\`c\\$d\\\\e""#
         );
     }
 
     #[test]
     fn desktop_exec_quote_neutralizes_command_substitution_attempt() {
-        assert_eq!(desktop_exec_quote(Some("$(rm -rf ~)")), "\"\\$(rm -rf ~)\"");
+        assert_eq!(desktop_exec_quote(Some("$(rm -rf ~)")), r#""\\$(rm -rf ~)""#);
     }
 
     #[test]
     fn desktop_exec_quote_neutralizes_backtick_injection_attempt() {
-        assert_eq!(desktop_exec_quote(Some("`rm -rf ~`")), "\"\\`rm -rf ~\\`\"");
+        assert_eq!(desktop_exec_quote(Some("`rm -rf ~`")), r#""\\`rm -rf ~\\`""#);
+    }
+
+    #[test]
+    fn desktop_exec_quote_doubles_percent_signs() {
+        assert_eq!(desktop_exec_quote(Some("a%cb")), "\"a%%cb\"");
+        assert_eq!(desktop_exec_quote(Some("100%")), "\"100%%\"");
+    }
+
+    #[test]
+    fn desktop_exec_quote_drops_control_characters() {
+        assert_eq!(desktop_exec_quote(Some("a\nb\r\tc\u{7f}\u{0}d")), "\"abcd\"");
+    }
+
+    /// What a desktop does with one quoted `Exec=` argument: the string value's escapes,
+    /// then field codes (`%%` is a literal `%`; any other code expands to `<code>`), then
+    /// the argument quoting. Returns the arguments it splits into.
+    fn desktop_reads(exec: &str) -> Vec<String> {
+        let mut value = String::new();
+        let mut it = exec.chars();
+        while let Some(c) = it.next() {
+            if c == '\\' {
+                match it.next() {
+                    Some('s') => value.push(' '),
+                    Some('n') => value.push('\n'),
+                    Some('t') => value.push('\t'),
+                    Some('r') => value.push('\r'),
+                    Some('\\') => value.push('\\'),
+                    Some(o) => {
+                        value.push('\\');
+                        value.push(o);
+                    }
+                    None => value.push('\\'),
+                }
+            } else {
+                value.push(c);
+            }
+        }
+        let mut expanded = String::new();
+        let mut it = value.chars();
+        while let Some(c) = it.next() {
+            if c == '%' {
+                match it.next() {
+                    Some('%') => expanded.push('%'),
+                    Some(code) => expanded.push_str(&format!("<{code}>")),
+                    None => {}
+                }
+            } else {
+                expanded.push(c);
+            }
+        }
+        let mut args = Vec::new();
+        let mut cur = String::new();
+        let (mut quoted, mut any) = (false, false);
+        let mut it = expanded.chars();
+        while let Some(c) = it.next() {
+            match c {
+                '"' => {
+                    quoted = !quoted;
+                    any = true;
+                }
+                '\\' if quoted => {
+                    if let Some(n) = it.next() {
+                        cur.push(n);
+                    }
+                }
+                ' ' if !quoted => {
+                    if any || !cur.is_empty() {
+                        args.push(std::mem::take(&mut cur));
+                        any = false;
+                    }
+                }
+                other => cur.push(other),
+            }
+        }
+        if any || !cur.is_empty() {
+            args.push(cur);
+        }
+        args
+    }
+
+    #[test]
+    fn a_desktop_reads_back_exactly_the_quoted_argument() {
+        for raw in [
+            "Alto Pack",
+            "%c\" mmcl://join?url=https://host/p.json \"",
+            "a\\b\\\\c",
+            "$HOME `id` \\$x \\\"q\\\"",
+            "100% %u %k %i %%",
+            "mmcl://play?name=Alto%20Pack",
+        ] {
+            let line = format!("{} -c {}", desktop_exec_quote(Some("/opt/x y/mmcl")), desktop_exec_quote(Some(raw)));
+            assert_eq!(
+                desktop_reads(&line),
+                vec!["/opt/x y/mmcl".to_string(), "-c".into(), raw.into()],
+                "{line}"
+            );
+        }
     }
 
     #[test]
