@@ -25,6 +25,7 @@ import com.micatechnologies.minecraft.launcher.game.modpack.GameModPack;
 import com.micatechnologies.minecraft.launcher.utilities.OsThemeUtilities;
 import com.micatechnologies.minecraft.launcher.utilities.SensitiveDataRedactor;
 import com.micatechnologies.minecraft.launcher.utilities.SystemUtilities;
+import com.micatechnologies.minecraft.launcher.utilities.UntrustedText;
 import com.micatechnologies.minecraft.launcher.utilities.UrlValidation;
 import javafx.application.Platform;
 
@@ -79,8 +80,8 @@ public class GUIUtilities
         AtomicInteger index = new AtomicInteger( 0 );
         runDialog( waitForResponse, () -> {
             Alert questionAlert = new Alert( Alert.AlertType.CONFIRMATION );
-            questionAlert.setTitle( title );
-            questionAlert.setHeaderText( headerText );
+            questionAlert.setTitle( sanitizeDialogTitle( title ) );
+            questionAlert.setHeaderText( sanitizeDialogHeader( headerText ) );
             questionAlert.setContentText( sanitizeDialogText( contentText ) );
             questionAlert.initStyle( StageStyle.UTILITY );
             questionAlert.initModality( Modality.WINDOW_MODAL );
@@ -180,8 +181,8 @@ public class GUIUtilities
         AtomicInteger index = new AtomicInteger( 0 );
         runDialog( waitForResponse, () -> {
             Alert questionAlert = new Alert( Alert.AlertType.CONFIRMATION );
-            questionAlert.setTitle( title );
-            questionAlert.setHeaderText( headerText );
+            questionAlert.setTitle( sanitizeDialogTitle( title ) );
+            questionAlert.setHeaderText( sanitizeDialogHeader( headerText ) );
             questionAlert.setContentText( sanitizeDialogTextMultiline( contentText ) );
             questionAlert.initStyle( StageStyle.UTILITY );
             questionAlert.initModality( Modality.WINDOW_MODAL );
@@ -369,12 +370,13 @@ public class GUIUtilities
      *
      * @return a single-line, redacted, length-capped copy safe to display
      */
-    private static String sanitizeDialogText( String contentText )
+    static String sanitizeDialogText( String contentText )
     {
         if ( contentText == null || contentText.isEmpty() ) {
             return contentText;
         }
-        String redacted = SensitiveDataRedactor.redact( contentText );
+        String redacted = SensitiveDataRedactor.redact(
+                UntrustedText.multiLine( contentText, MAX_DIALOG_CONTENT_CHARS * 8 ) );
         // Collapse newlines + carriage returns to spaces, then squeeze runs of
         // whitespace so a wrapped stack frame reads as one continuous line.
         String oneLine = redacted.replace( '\n', ' ' )
@@ -385,6 +387,37 @@ public class GUIUtilities
             return oneLine.substring( 0, MAX_DIALOG_CONTENT_CHARS - 1 ) + "…";
         }
         return oneLine;
+    }
+
+    /**
+     * Returns a dialog title safe to show when it carries untrusted text: one line, with
+     * control and bidirectional-override characters removed, capped in length.
+     *
+     * @param title the caller-supplied title, possibly {@code null}
+     *
+     * @return the cleaned title, or {@code null} for {@code null}
+     *
+     * @since 2026.12
+     */
+    static String sanitizeDialogTitle( String title )
+    {
+        return title == null ? null : UntrustedText.singleLine( title, UntrustedText.MAX_TITLE_CHARS );
+    }
+
+    /**
+     * Returns a dialog header safe to show when it carries untrusted text (a pack name, a
+     * deep-link value): one line, with control and bidirectional-override characters removed,
+     * capped in length. A header must never gain lines its caller did not write.
+     *
+     * @param header the caller-supplied header, possibly {@code null}
+     *
+     * @return the cleaned header, or {@code null} for {@code null}
+     *
+     * @since 2026.12
+     */
+    public static String sanitizeDialogHeader( String header )
+    {
+        return header == null ? null : UntrustedText.singleLine( header, UntrustedText.MAX_HEADER_CHARS );
     }
 
     /**
@@ -402,12 +435,13 @@ public class GUIUtilities
      *
      * @return a newline-preserving, redacted, length-capped copy safe to display
      */
-    private static String sanitizeDialogTextMultiline( String contentText )
+    static String sanitizeDialogTextMultiline( String contentText )
     {
         if ( contentText == null || contentText.isEmpty() ) {
             return contentText;
         }
-        String redacted = SensitiveDataRedactor.redact( contentText );
+        String redacted = SensitiveDataRedactor.redact(
+                UntrustedText.multiLine( contentText, MAX_DIALOG_CONTENT_CHARS_MULTILINE * 2 ) );
         // Normalize line endings, strip per-line trailing whitespace, cap runs of blank lines.
         String normalized = redacted.replace( "\r\n", "\n" ).replace( '\r', '\n' );
         // Per-line right-trim using regex; multiline mode so $ anchors line ends.
