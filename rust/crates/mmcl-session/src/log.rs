@@ -18,7 +18,7 @@ use std::collections::VecDeque;
 use std::fs::File;
 use std::io::{BufWriter, Read, Write};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Weak};
 use std::time::{Duration, Instant};
 
@@ -39,7 +39,9 @@ pub const RETAIN_BYTES: usize = 4_000_000;
 pub const CLOSED_TAIL_BYTES: usize = 256 * 1024;
 /// A line longer than this is split, so a game that never prints a newline cannot grow memory
 /// without bound.
-pub const MAX_LINE_BYTES: usize = 1024 * 1024;
+pub const MAX_LINE_BYTES: usize = 16 * 1024;
+/// Most bytes written to a session's log file (256 MiB); later output stays in memory only.
+pub const MAX_FILE_BYTES: u64 = 256 * 1024 * 1024;
 
 const READ_CHUNK: usize = 16 * 1024;
 
@@ -152,6 +154,10 @@ pub struct GameLog {
     buffer: Mutex<Buffer>,
     listeners: Mutex<Arc<Vec<(ListenerId, Entry)>>>,
     writer: Mutex<Option<BufWriter<File>>>,
+    /// Bytes written to the file so far (changed only under `writer`'s lock).
+    file_bytes: AtomicU64,
+    /// The file's size cap: [`MAX_FILE_BYTES`] except in tests.
+    max_file_bytes: AtomicU64,
     file_complete: AtomicBool,
     attached: AtomicBool,
     open_readers: AtomicUsize,
@@ -163,6 +169,11 @@ impl GameLog {
     /// A log writing to `file` (none: memory only) with the default limits.
     pub fn new(file: Option<PathBuf>) -> Arc<Self> {
         Self::with_limits(file, TRIGGER_BYTES, RETAIN_BYTES, CLOSED_TAIL_BYTES)
+    }
+
+    /// Sets the file's size cap (tests; the default is [`MAX_FILE_BYTES`]).
+    pub fn set_max_file_bytes(&self, max: u64) {
+        self.max_file_bytes.store(max, Ordering::SeqCst);
     }
 
     /// A log with explicit buffer limits (tests).
@@ -185,6 +196,8 @@ impl GameLog {
             }),
             listeners: Mutex::new(Arc::new(Vec::new())),
             writer: Mutex::new(None),
+            file_bytes: AtomicU64::new(0),
+            max_file_bytes: AtomicU64::new(MAX_FILE_BYTES),
             file_complete: AtomicBool::new(false),
             attached: AtomicBool::new(false),
             open_readers: AtomicUsize::new(0),
@@ -302,7 +315,7 @@ impl GameLog {
         if let Some(file) = &self.file
             && self.is_closed()
             && self.is_file_complete()
-            && let Ok(bytes) = std::fs::read(file)
+            && let Ok(bytes) = read_tail(file, self.trigger as u64)
         {
             let all = String::from_utf8_lossy(&bytes);
             let drop = full_log_drop_offset(&all, self.trigger, self.retain);
@@ -549,6 +562,26 @@ impl GameLog {
 
     fn write(&self, line: &str) {
         let mut w = self.writer.lock();
+        if w.is_none() {
+            return;
+        }
+        let written =
+            self.file_bytes.load(Ordering::SeqCst) + (line.len() + mmcl_log::LINE_SEP.len()) as u64;
+        self.file_bytes.store(written, Ordering::SeqCst);
+        if written > self.max_file_bytes.load(Ordering::SeqCst) {
+            // The file is full: say so once, keep the rest in memory only, and stop trusting
+            // the file for the full log.
+            let max_mb = self.max_file_bytes.load(Ordering::SeqCst) / (1024 * 1024);
+            let note = mmcl_i18n::tf!("gameLog.fileFull", max_mb.to_string());
+            if let Some(writer) = w.as_mut() {
+                let _ = writer.write_all(note.as_bytes());
+                let _ = writer.write_all(mmcl_log::LINE_SEP.as_bytes());
+                let _ = writer.flush();
+            }
+            self.file_complete.store(false, Ordering::SeqCst);
+            *w = None;
+            return;
+        }
         if let Some(writer) = w.as_mut()
             && (writer.write_all(line.as_bytes()).is_err()
                 || writer.write_all(mmcl_log::LINE_SEP.as_bytes()).is_err())
@@ -677,6 +710,23 @@ impl<R: AsyncRead + Unpin> AsyncRead for OptionalReader<R> {
             None => std::task::Poll::Ready(Ok(())),
         }
     }
+}
+
+/// Reads the last `max_bytes` of `file`, starting after the first line break when the
+/// beginning was skipped, so opening the full log never reads a huge file whole.
+pub fn read_tail(file: &Path, max_bytes: u64) -> std::io::Result<Vec<u8>> {
+    use std::io::{Seek, SeekFrom};
+    let mut f = File::open(file)?;
+    let size = f.metadata()?.len();
+    let start = size.saturating_sub(max_bytes);
+    f.seek(SeekFrom::Start(start))?;
+    let mut bytes = Vec::with_capacity((size - start) as usize);
+    f.take(max_bytes).read_to_end(&mut bytes)?;
+    if start > 0 {
+        let skip = bytes.iter().position(|b| *b == b'\n').map_or(0, |p| p + 1);
+        bytes.drain(..skip);
+    }
+    Ok(bytes)
 }
 
 /// Splits a byte stream into lines like Java's `BufferedReader.readLine`: on `\n`, `\r\n` or a

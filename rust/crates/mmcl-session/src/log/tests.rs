@@ -458,3 +458,37 @@ async fn a_child_process_is_drained_through_the_runtime() {
         0
     );
 }
+
+#[test]
+fn a_full_log_file_says_so_once_and_the_rest_stays_in_memory() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("game.log");
+    let log = GameLog::with_limits(Some(file.clone()), 1_000_000, 900_000, 1_000_000);
+    log.set_max_file_bytes(2 * 1024 * 1024);
+    // About 4 MB of output: the file stops near 2 MiB with one note.
+    let line = "y".repeat(1000);
+    let text: String = (0..4000).map(|_| format!("{line}\n")).collect();
+    log.attach(std::io::Cursor::new(text.into_bytes()), lines(&[]));
+    assert!(log.await_closed(WAIT));
+    let written = std::fs::read_to_string(&file).unwrap();
+    assert!(written.len() as u64 <= 2 * 1024 * 1024 + 1024);
+    let note = mmcl_i18n::tf!("gameLog.fileFull", "2");
+    assert_eq!(written.matches(note.as_str()).count(), 1);
+    assert!(written.trim_end().ends_with(note.as_str()));
+    assert!(!log.is_file_complete());
+    assert!(log.full_text().ends_with(&format!("{line}\n")));
+}
+
+#[test]
+fn only_the_end_of_a_log_file_is_read_back() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("big.log");
+    let text: String = (0..1000).map(|i| format!("line {i}\n")).collect();
+    std::fs::write(&file, &text).unwrap();
+    let tail = super::read_tail(&file, 100).unwrap();
+    assert!(tail.len() <= 100);
+    let tail = String::from_utf8(tail).unwrap();
+    assert!(tail.starts_with("line "));
+    assert!(tail.ends_with("line 999\n"));
+    assert_eq!(super::read_tail(&file, 1 << 20).unwrap(), text.as_bytes());
+}
