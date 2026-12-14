@@ -29,6 +29,12 @@ pub trait Resource: Send + Sync {
     /// Reads the text for the matched placeholder values.
     fn read(&self, params: &IndexMap<String, String>) -> Result<String, BoxError>;
 
+    /// What third party the text comes from, when it is pack or game content: the read is
+    /// then returned inside the untrusted-content envelope as JSON.
+    fn untrusted_source(&self) -> Option<&str> {
+        None
+    }
+
     /// The tool whose approval governs reading this resource.
     fn governing_tool_name(&self) -> &str {
         DEFAULT_GOVERNING_TOOL

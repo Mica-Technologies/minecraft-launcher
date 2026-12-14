@@ -41,6 +41,9 @@ struct Packs {
 }
 
 impl Resource for Packs {
+    fn untrusted_source(&self) -> Option<&str> {
+        Some("modpack manifests")
+    }
     fn uri_template(&self) -> &str {
         PACKS_URI
     }
@@ -67,6 +70,9 @@ struct Manifest {
 }
 
 impl Resource for Manifest {
+    fn untrusted_source(&self) -> Option<&str> {
+        Some("modpack manifest")
+    }
     fn uri_template(&self) -> &str {
         MANIFEST_TEMPLATE
     }
@@ -103,6 +109,9 @@ struct Crash {
 }
 
 impl Resource for Crash {
+    fn untrusted_source(&self) -> Option<&str> {
+        Some("game crash report")
+    }
     fn uri_template(&self) -> &str {
         CRASH_TEMPLATE
     }
@@ -122,7 +131,7 @@ impl Resource for Crash {
         let n = friendly_name(params)?;
         self.view
             .latest_crash_of(n)
-            .map(|c| c.report_text)
+            .map(|c| crate::tools::read_only::tail_of(&c.report_text))
             .filter(|t| !t.trim().is_empty())
             .ok_or_else(|| seam_error(format!("No crash report for modpack: {n}")))
     }

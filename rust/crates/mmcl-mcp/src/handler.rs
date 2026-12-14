@@ -362,12 +362,20 @@ impl RequestHandler {
             Decision::Allowed,
             &detail,
         );
+        let (text, mime) = match m.resource.untrusted_source() {
+            Some(source) => (
+                serde_json::to_string_pretty(&crate::tools::untrusted_envelope(
+                    source,
+                    Value::String(text),
+                ))
+                .unwrap_or_default(),
+                "application/json".to_string(),
+            ),
+            None => (text, m.resource.mime_type().to_string()),
+        };
         let mut content = Map::new();
         content.insert("uri".into(), Value::String(uri));
-        content.insert(
-            "mimeType".into(),
-            Value::String(m.resource.mime_type().to_string()),
-        );
+        content.insert("mimeType".into(), Value::String(mime));
         content.insert(
             "text".into(),
             Value::String(mmcl_log::redact_strict(&text).into_owned()),
@@ -795,8 +803,12 @@ mod tests {
         let r = read(&f, "mica://modpack/Alto/crash-report");
         let c = &r["result"]["contents"][0];
         assert_eq!(c["uri"], json!("mica://modpack/Alto/crash-report"));
-        assert_eq!(c["mimeType"], json!("text/plain"));
-        assert!(!c["text"].as_str().unwrap().contains("eyJ.secret"));
+        assert_eq!(c["mimeType"], json!("application/json"));
+        let text = c["text"].as_str().unwrap();
+        assert!(!text.contains("eyJ.secret"));
+        let env: Value = serde_json::from_str(text).unwrap();
+        assert_eq!(env["untrustedContent"], json!(true));
+        assert_eq!(env["source"], json!("game crash report"));
         let e = &f.activity.recent()[0];
         assert_eq!(e.tool_name, "get_crash_report");
         assert_eq!(e.decision, Decision::Allowed);

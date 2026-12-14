@@ -406,7 +406,12 @@ fn a_pending_consent_does_not_block_unrelated_requests() {
     assert!(other.session.is_some());
     r.release.send(()).unwrap();
     let slow = slow.join().unwrap();
-    assert_eq!(json(&slow)["result"]["content"][0]["text"], json!("{}"));
+    let text = json(&slow)["result"]["content"][0]["text"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let envelope: serde_json::Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(envelope["content"], json!("{}"));
 }
 
 #[test]
