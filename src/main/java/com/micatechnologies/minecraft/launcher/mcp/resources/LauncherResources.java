@@ -80,6 +80,9 @@ public final class LauncherResources
         public String governingToolName() { return "list_modpacks"; }
 
         @Override
+        public String untrustedSource() { return "modpack manifests"; }
+
+        @Override
         public String uriTemplate() { return PACKS_URI; }
 
         @Override
@@ -122,6 +125,9 @@ public final class LauncherResources
         public String governingToolName() { return "get_modpack_manifest"; }
 
         @Override
+        public String untrustedSource() { return "modpack manifest"; }
+
+        @Override
         public String uriTemplate() { return MANIFEST_TEMPLATE; }
 
         @Override
@@ -156,6 +162,9 @@ public final class LauncherResources
     {
         @Override
         public String governingToolName() { return "get_crash_report"; }
+
+        @Override
+        public String untrustedSource() { return "game crash report"; }
 
         @Override
         public String uriTemplate() { return CRASH_TEMPLATE; }

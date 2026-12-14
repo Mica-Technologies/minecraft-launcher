@@ -19,6 +19,8 @@ package com.micatechnologies.minecraft.launcher.mcp;
 
 import com.google.gson.JsonArray;
 import com.google.gson.JsonObject;
+import com.google.gson.JsonPrimitive;
+import com.micatechnologies.minecraft.launcher.utilities.JSONUtilities;
 import com.micatechnologies.minecraft.launcher.consts.LauncherConstants;
 import com.micatechnologies.minecraft.launcher.consts.localization.LocalizationManager;
 import com.micatechnologies.minecraft.launcher.files.Logger;
@@ -377,9 +379,17 @@ public final class McpRequestHandler
 
         // Resource text goes out through the same redaction path as tool output, so a log or
         // crash report exposed as a resource is subject to the same credential invariant.
+        // Third-party text goes out inside the untrusted-content envelope, as tool results do.
+        String source = match.resource().untrustedSource();
+        String mimeType = match.resource().mimeType();
+        if ( source != null ) {
+            text = JSONUtilities.getPrettyGson().toJson(
+                    McpToolResult.untrustedEnvelope( source, new JsonPrimitive( text == null ? "" : text ) ) );
+            mimeType = "application/json";
+        }
         JsonObject contents = new JsonObject();
         contents.addProperty( "uri", uri );
-        contents.addProperty( "mimeType", match.resource().mimeType() );
+        contents.addProperty( "mimeType", mimeType );
         contents.addProperty( "text", redactedTextOf( text ) );
 
         JsonArray array = new JsonArray();

@@ -42,6 +42,40 @@ import java.util.List;
  */
 public final class ReadOnlyTools
 {
+    /** Envelope source for data taken from modpack manifests. */
+    static final String SOURCE_PACKS = "modpack manifests";
+
+    /** Envelope source for one pack's raw manifest. */
+    static final String SOURCE_MANIFEST = "modpack manifest";
+
+    /** Envelope source for crash report text. */
+    static final String SOURCE_CRASH = "game crash report";
+
+    /** Envelope source for the diagnosis, which mixes both. */
+    static final String SOURCE_CRASH_AND_PACK = "game crash report and modpack manifest";
+
+    /** Most crash-report characters returned; a longer report keeps its end, where the cause is. */
+    static final int MAX_CRASH_REPORT_CHARS = 256 * 1024;
+
+    /**
+     * Returns at most {@link #MAX_CRASH_REPORT_CHARS} of a crash report, from its end.
+     *
+     * @param text the report text, possibly {@code null}
+     *
+     * @return the text, or its end preceded by a note that the start was cut
+     */
+    static String tailOf( String text )
+    {
+        if ( text == null || text.length() <= MAX_CRASH_REPORT_CHARS ) {
+            return text;
+        }
+        int start = text.length() - MAX_CRASH_REPORT_CHARS;
+        if ( Character.isLowSurrogate( text.charAt( start ) ) ) {
+            start++;
+        }
+        return "[start of report cut]\n" + text.substring( start );
+    }
+
     /**
      * Registers every read-only tool against a view.
      *
@@ -164,7 +198,7 @@ public final class ReadOnlyTools
                     + "to install. Returns each pack's friendly name, installed version, latest "
                     + "published version, whether an update is available, mod loader, install "
                     + "state, and whether its author flagged it unstable. Use the friendly name "
-                    + "to address a pack in other tools.";
+                    + "to address a pack in other tools." + McpToolResult.UNTRUSTED_DESCRIPTION_NOTE;
         }
 
         @Override
@@ -188,7 +222,7 @@ public final class ReadOnlyTools
             JsonObject result = new JsonObject();
             result.add( "modpacks", packs );
             result.addProperty( "count", packs.size() );
-            return McpToolResult.json( result );
+            return McpToolResult.untrusted( SOURCE_PACKS, result );
         }
     }
 
@@ -208,7 +242,8 @@ public final class ReadOnlyTools
         {
             return "Reports the installed version, the latest published version, whether an "
                     + "update is available, the mod loader, install state and stability flag of "
-                    + "one modpack, addressed by its friendly name.";
+                    + "one modpack, addressed by its friendly name."
+                    + McpToolResult.UNTRUSTED_DESCRIPTION_NOTE;
         }
 
         @Override
@@ -233,7 +268,7 @@ public final class ReadOnlyTools
             result.addProperty( "modLoader", pack.modLoader() );
             result.addProperty( "installed", pack.installed() );
             result.addProperty( "unstable", pack.unstable() );
-            return McpToolResult.json( result );
+            return McpToolResult.untrusted( SOURCE_PACKS, result );
         }
     }
 
@@ -252,7 +287,8 @@ public final class ReadOnlyTools
         public String description()
         {
             return "Returns the raw modpack manifest JSON for one pack: its mod, config, "
-                    + "resource pack and shader lists, mod loader URLs, and metadata.";
+                    + "resource pack and shader lists, mod loader URLs, and metadata."
+                    + McpToolResult.UNTRUSTED_DESCRIPTION_NOTE;
         }
 
         @Override
@@ -271,7 +307,7 @@ public final class ReadOnlyTools
                                                     + "\". It may not exist, or its manifest may be "
                                                     + "unreachable." );
             }
-            return McpToolResult.text( manifest );
+            return McpToolResult.untrustedText( SOURCE_MANIFEST, manifest );
         }
     }
 
@@ -290,7 +326,8 @@ public final class ReadOnlyTools
         public String description()
         {
             return "Returns the most recent crash report for one modpack, as raw text. "
-                    + "Credentials are stripped from the output.";
+                    + "Credentials are stripped from the output. Very long reports are cut to "
+                    + "their end." + McpToolResult.UNTRUSTED_DESCRIPTION_NOTE;
         }
 
         @Override
@@ -308,7 +345,7 @@ public final class ReadOnlyTools
                 return McpToolResult.error( "No crash report is available for modpack \""
                                                     + friendlyName + "\"." );
             }
-            return McpToolResult.text( crash.reportText() );
+            return McpToolResult.untrustedText( SOURCE_CRASH, tailOf( crash.reportText() ) );
         }
     }
 
@@ -336,7 +373,7 @@ public final class ReadOnlyTools
                     + "own diagnosis (category, summary, suggested fixes) together with the raw "
                     + "crash report and the pack's version and mod loader, so the report can be "
                     + "read in context. Credentials are stripped from the output. Start here for "
-                    + "any 'why did my game crash' question.";
+                    + "any 'why did my game crash' question." + McpToolResult.UNTRUSTED_DESCRIPTION_NOTE;
         }
 
         @Override
@@ -366,7 +403,7 @@ public final class ReadOnlyTools
                 // Not an error result: "this pack has not crashed" is a useful answer, and
                 // reporting it as a failure would push the model to retry pointlessly.
                 result.addProperty( "note", "No crash report is on record for this modpack." );
-                return McpToolResult.json( result );
+                return McpToolResult.untrusted( SOURCE_PACKS, result );
             }
 
             result.addProperty( "crashReportAvailable", true );
@@ -381,8 +418,8 @@ public final class ReadOnlyTools
                 }
             }
             result.add( "suggestions", suggestions );
-            result.addProperty( "crashReport", crash.reportText() );
-            return McpToolResult.json( result );
+            result.addProperty( "crashReport", tailOf( crash.reportText() ) );
+            return McpToolResult.untrusted( SOURCE_CRASH_AND_PACK, result );
         }
     }
 
@@ -438,7 +475,7 @@ public final class ReadOnlyTools
         {
             return "Lists the games that are launching or running: the modpack, the account "
                     + "playing it (username), whether it is still preparing or running, and how "
-                    + "long it has run in seconds.";
+                    + "long it has run in seconds." + McpToolResult.UNTRUSTED_DESCRIPTION_NOTE;
         }
 
         @Override
@@ -459,7 +496,7 @@ public final class ReadOnlyTools
             }
             JsonObject result = new JsonObject();
             result.add( "games", games );
-            return McpToolResult.json( result );
+            return McpToolResult.untrusted( SOURCE_PACKS, result );
         }
     }
 
@@ -482,7 +519,8 @@ public final class ReadOnlyTools
                     + "takes), display name, description, whether it is on now (enabled), whether this "
                     + "launcher installs it (installs: on and client-side), whether it is on by "
                     + "default, the player's own choice (on, off, or default when following the default), its sides, "
-                    + "and the file names it requires and conflicts with.";
+                    + "and the file names it requires and conflicts with."
+                    + McpToolResult.UNTRUSTED_DESCRIPTION_NOTE;
         }
 
         @Override
@@ -524,7 +562,7 @@ public final class ReadOnlyTools
             result.addProperty( "count", list.size() );
             result.addProperty( "note", "Changes made with set_optional_mod take effect the next time "
                     + "the pack launches or syncs." );
-            return McpToolResult.json( result );
+            return McpToolResult.untrusted( SOURCE_MANIFEST, result );
         }
 
         /**
