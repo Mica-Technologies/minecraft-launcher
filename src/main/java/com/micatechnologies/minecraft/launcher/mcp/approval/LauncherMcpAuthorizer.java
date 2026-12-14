@@ -192,6 +192,30 @@ public final class LauncherMcpAuthorizer implements McpAuthorizer
     }
 
     @Override
+    public boolean allowsWithoutPrompt( McpTool tool, McpCallContext context, JsonObject arguments )
+    {
+        if ( tool == null || context == null ) {
+            return false;
+        }
+        try {
+            String scope = McpToolArguments.grantScope( tool, arguments == null ? new JsonObject() : arguments );
+            boolean grantable = tool.offersSessionGrant() && !context.sessionId().isBlank();
+            McpApprovalEngine.Request request = new McpApprovalEngine.Request(
+                    tool.riskClass(),
+                    settings.policyFor( tool.name() ),
+                    settings.serverEnabled(),
+                    settings.autoApproveReadOnly(),
+                    prompt.isAvailable(),
+                    grantable ? grants.expiryFor( context.sessionId(), tool.name(), scope ) : 0L,
+                    clock.getAsLong() );
+            return McpApprovalEngine.resolve( request ) == McpApprovalDecision.ALLOW;
+        }
+        catch ( Exception e ) {
+            return false;
+        }
+    }
+
+    @Override
     public boolean authorize( McpTool tool, McpCallContext context, JsonObject arguments )
     {
         if ( tool == null || context == null ) {

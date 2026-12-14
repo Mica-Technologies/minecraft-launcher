@@ -167,7 +167,9 @@ public final class McpRequestHandler
             case McpMethods.PING -> JsonRpcCodec.result( message.id(), null );
             case McpMethods.TOOLS_LIST -> JsonRpcCodec.result( message.id(), tools.listResult() );
             case McpMethods.TOOLS_CALL -> handleToolsCall( message, session );
-            case McpMethods.RESOURCES_LIST -> JsonRpcCodec.result( message.id(), resources.listResult() );
+            case McpMethods.RESOURCES_LIST -> JsonRpcCodec.result( message.id(), resources.listResult(
+                    resource -> authorizer.allowsWithoutPrompt( gateFor( resource ), session.toCallContext(),
+                                                                new JsonObject() ) ) );
             case McpMethods.RESOURCES_TEMPLATES_LIST ->
                     JsonRpcCodec.result( message.id(), resources.templatesListResult() );
             case McpMethods.RESOURCES_READ -> handleResourcesRead( message, session );
@@ -260,6 +262,11 @@ public final class McpRequestHandler
             Logger.logError( LocalizationManager.format( "log.mcpRequestHandler.preApprovalFailed", name ) );
             Logger.logThrowable( e );
             rejection = "The request could not be validated.";
+        }
+        if ( rejection != null && !mayLearnLauncherState( context ) ) {
+            // The detailed reasons name packs, optional mods, running games and sign-in state.
+            // A client that may not read those without asking gets one answer for everything.
+            rejection = "The launcher refused this request.";
         }
         if ( rejection != null ) {
             Logger.logStd( LocalizationManager.format( "log.mcpRequestHandler.refusedBeforeApproval", name, rejection ) );
@@ -407,6 +414,29 @@ public final class McpRequestHandler
      *
      * @return the gating tool; never {@code null}
      */
+    /** The read-only tools whose answers a refusal reason could otherwise reveal. */
+    private static final java.util.List< String > STATE_READ_TOOLS =
+            java.util.List.of( "list_modpacks", "list_optional_mods", "get_launcher_status" );
+
+    /**
+     * Whether a client may see launcher state in a refusal: only if it could call every
+     * read-only tool that reports that state without the user being asked.
+     *
+     * @param context the calling session
+     *
+     * @return {@code true} if detailed refusals are allowed
+     */
+    private boolean mayLearnLauncherState( McpCallContext context )
+    {
+        for ( String name : STATE_READ_TOOLS ) {
+            McpTool tool = tools.find( name );
+            if ( tool != null && !authorizer.allowsWithoutPrompt( tool, context, new JsonObject() ) ) {
+                return false;
+            }
+        }
+        return true;
+    }
+
     private McpTool gateFor( McpResource resource )
     {
         String name = resource.governingToolName();

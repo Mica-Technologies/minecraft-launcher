@@ -421,6 +421,20 @@ class LauncherMcpAuthorizerTest
 
     // endregion
 
+    @Test
+    void allowsWithoutPromptNeverAsksAndMatchesTheDecision()
+    {
+        prompt.answer = LauncherMcpAuthorizer.Answer.ALLOW_ONCE;
+        assertTrue( authorizer().allowsWithoutPrompt( readOnlyTool(), CALLER, new JsonObject() ) );
+        assertFalse( authorizer().allowsWithoutPrompt( mutatingTool(), CALLER, new JsonObject() ) );
+        settings.policy = McpApprovalPolicy.DISABLED;
+        assertFalse( authorizer().allowsWithoutPrompt( readOnlyTool(), CALLER, new JsonObject() ) );
+        settings.policy = null;
+        settings.autoApprove = false;
+        assertFalse( authorizer().allowsWithoutPrompt( readOnlyTool(), CALLER, new JsonObject() ) );
+        assertEquals( 0, prompt.askCount, "the check must never prompt" );
+    }
+
     private LauncherMcpAuthorizer authorizer()
     {
         return new LauncherMcpAuthorizer( settings, grants, prompt, () -> now );

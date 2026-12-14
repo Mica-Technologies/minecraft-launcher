@@ -143,8 +143,25 @@ public final class McpResourceRegistry
      */
     public JsonObject listResult()
     {
+        return listResult( resource -> true );
+    }
+
+    /**
+     * Builds the {@code resources/list} result with only the resources a filter keeps. Concrete
+     * URIs can carry pack names, so a client that may not read a resource without asking does
+     * not see its URIs listed either.
+     *
+     * @param visible keeps the resources whose concrete URIs are listed
+     *
+     * @return the result object, carrying a {@code resources} array
+     */
+    public JsonObject listResult( java.util.function.Predicate< McpResource > visible )
+    {
         JsonArray array = new JsonArray();
         for ( McpResource resource : resources.values() ) {
+            if ( !visible.test( resource ) ) {
+                continue;
+            }
             for ( String uri : resource.concreteUris() ) {
                 array.add( resource.describeConcrete( uri ) );
             }

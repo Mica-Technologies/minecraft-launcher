@@ -830,6 +830,42 @@ class McpRequestHandlerTest
     }
 
     @Test
+    void aClientThatMustBeAskedSeesNoConcreteResourceUris()
+    {
+        initialized();
+        resources.register( new StubResource( "mica://packs", "x", null ) );
+        resources.register( new StubResource( "mica://modpack/{friendlyName}/manifest", "y", null ) );
+        McpRequestHandler handler = handler( ( t, c, a ) -> true );
+
+        assertEquals( 0, resultOf( handler.handle( request( 1, "resources/list", null ), session, NOW ) )
+                .getAsJsonArray( "resources" ).size() );
+        assertEquals( 1, resultOf( handler.handle( request( 2, "resources/templates/list", null ), session, NOW ) )
+                .getAsJsonArray( "resourceTemplates" ).size() );
+    }
+
+    @Test
+    void aRefusalNamesLauncherStateOnlyToAClientAllowedToReadIt()
+    {
+        initialized();
+        tools.register( new StubTool( "list_modpacks", null, false ) {
+            @Override
+            public String validateBeforeApproval( JsonObject arguments )
+            {
+                return "\"Secret Pack\" is running.";
+            }
+        } );
+
+        JsonObject restricted = handler( ( t, c, a ) -> true )
+                .handle( request( 1, "tools/call", toolCallParams( "list_modpacks" ) ), session, NOW );
+        assertEquals( McpErrors.INVALID_PARAMS, errorCodeOf( restricted ) );
+        assertFalse( restricted.toString().contains( "Secret Pack" ) );
+
+        JsonObject trusted = handler( allow() )
+                .handle( request( 2, "tools/call", toolCallParams( "list_modpacks" ) ), session, NOW );
+        assertTrue( trusted.toString().contains( "Secret Pack" ) );
+    }
+
+    @Test
     void resourceListingsAreServed()
     {
         initialized();
@@ -854,7 +890,20 @@ class McpRequestHandlerTest
 
     private static McpAuthorizer allow()
     {
-        return ( tool, context, arguments ) -> true;
+        return new McpAuthorizer()
+        {
+            @Override
+            public boolean authorize( McpTool tool, McpCallContext context, JsonObject arguments )
+            {
+                return true;
+            }
+
+            @Override
+            public boolean allowsWithoutPrompt( McpTool tool, McpCallContext context, JsonObject arguments )
+            {
+                return true;
+            }
+        };
     }
 
     private void initialized()
