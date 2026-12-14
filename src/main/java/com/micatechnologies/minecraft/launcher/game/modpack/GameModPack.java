@@ -574,15 +574,21 @@ public class GameModPack extends GameModPackMetadata
      */
     private boolean askToApproveAcknowledgements( List< ScanAckDecision.Matched > pending )
     {
-        if ( !com.micatechnologies.minecraft.launcher.config.GameModeManager.isClient() ) {
+        // No window to ask in (server or terminal mode): the answer is no.
+        if ( !com.micatechnologies.minecraft.launcher.config.GameModeManager.isClient()
+                || com.micatechnologies.minecraft.launcher.tui.TuiMode.isEnabled() ) {
             return false;
         }
         StringBuilder body = new StringBuilder();
         for ( ScanAckDecision.Matched m : pending ) {
             String file = m.finding().file() == null ? "" : String.valueOf( m.finding().file().getFileName() );
+            String where = m.finding().locator();
+            if ( where != null && !where.isBlank() ) {
+                file = file + " \u2192 " + where;
+            }
             String reason = m.ack().reason == null ? "" : m.ack().reason;
             body.append( LocalizationManager.format( "scan.ack.prompt.item",
-                                                     cleanPackText( file, 120 ),
+                                                     cleanPackText( file, 200 ),
                                                      String.valueOf( m.finding().kind() ),
                                                      cleanPackText( reason, 300 ) ) )
                 .append( "\n" );
