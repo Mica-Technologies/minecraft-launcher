@@ -2710,7 +2710,7 @@ public class MCLauncherGameLibraryGui extends MCLauncherAbstractGui
             if ( entry.kind == LibraryEntry.Kind.MODPACK_AVAILABLE && entry.pack != null ) {
                 String url = entry.pack.getPackLogoURL();
                 if ( url != null && !url.isBlank() ) {
-                    return ModpackImageResolver.loadLogo( url );
+                    return ModpackImageResolver.loadPackLogo( url );
                 }
             }
             if ( entry.kind == LibraryEntry.Kind.VANILLA_INSTALLED

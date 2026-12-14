@@ -2374,6 +2374,9 @@ public class MCLauncherMainGui extends MCLauncherAbstractGui
                             source = cachedLogo.toURI().toString();
                         }
                     }
+                    if ( source.equals( url ) && !ModpackImageResolver.isAllowedPackImageUrl( url ) ) {
+                        continue;
+                    }
                     Image img = new Image( source, PALETTE_DECODE_SIZE, PALETTE_DECODE_SIZE, true, false, false );
                     if ( img.isError() ) continue;
                     // Compute the n-color palette directly; the 2-color
