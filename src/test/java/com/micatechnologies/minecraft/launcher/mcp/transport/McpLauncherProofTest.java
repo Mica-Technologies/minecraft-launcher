@@ -55,8 +55,8 @@ class McpLauncherProofTest
     void theAnswerMatchesTheFixedVector()
     {
         String challenge = "00112233445566778899aabbccddeeff";
-        assertEquals( 64, McpLauncherProof.answer( TOKEN, challenge ).length() );
-        assertEquals( McpLauncherProof.answer( TOKEN, challenge ), McpLauncherProof.answer( TOKEN, challenge ) );
+        assertEquals( "98df78c39f3361ae2df0566da885247044806855b6d9eec537730f901d40ef10",
+                      McpLauncherProof.answer( TOKEN, challenge ) );
     }
 
     @Test

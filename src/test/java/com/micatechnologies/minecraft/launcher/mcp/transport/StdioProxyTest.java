@@ -150,16 +150,16 @@ class StdioProxyTest
      * token: the relay must stop before sending the token to it.
      */
     @Test
-    void aProgramThatCannotProveItIsTheLauncherNeverReceivesTheToken() throws IOException
+    void aProgramThatCannotProveItIsTheLauncherIsNeverSentTheToken() throws IOException
     {
         int port = server.getPort();
         String token = McpEndpointFile.read( endpointPath ).token();
         server.stop();
 
         List< String > seenAuthorization = new java.util.concurrent.CopyOnWriteArrayList<>();
-        com.sun.net.httpserver.HttpServer impostor = com.sun.net.httpserver.HttpServer.create(
+        com.sun.net.httpserver.HttpServer otherProgram = com.sun.net.httpserver.HttpServer.create(
                 new java.net.InetSocketAddress( java.net.InetAddress.getLoopbackAddress(), port ), 0 );
-        impostor.createContext( LoopbackHttpTransport.PATH, exchange -> {
+        otherProgram.createContext( LoopbackHttpTransport.PATH, exchange -> {
             String auth = exchange.getRequestHeaders().getFirst( "Authorization" );
             if ( auth != null ) {
                 seenAuthorization.add( auth );
@@ -168,7 +168,7 @@ class StdioProxyTest
             exchange.sendResponseHeaders( 401, -1 );
             exchange.close();
         } );
-        impostor.start();
+        otherProgram.start();
         try {
             Files.writeString( endpointPath, "{\"port\":" + port + ",\"token\":\"" + token + "\",\"pid\":"
                     + ProcessHandle.current().pid() + "}", StandardCharsets.UTF_8 );
@@ -178,7 +178,51 @@ class StdioProxyTest
             assertTrue( seenAuthorization.isEmpty(), "the token must not be sent: " + seenAuthorization );
         }
         finally {
-            impostor.stop( 0 );
+            otherProgram.stop( 0 );
+        }
+    }
+
+    /**
+     * The launcher closes mid-conversation and another program takes its port before the next
+     * message: that program must not be sent the token either.
+     */
+    @Test
+    void aProgramThatTakesThePortMidConversationIsNeverSentTheToken()
+    {
+        int port = server.getPort();
+        List< String > seenAuthorization = new java.util.concurrent.CopyOnWriteArrayList<>();
+        com.sun.net.httpserver.HttpServer[] other = new com.sun.net.httpserver.HttpServer[ 1 ];
+        Runnable takeOver = () -> {
+            killServerLeavingItsEndpointFile();
+            try {
+                other[ 0 ] = com.sun.net.httpserver.HttpServer.create(
+                        new java.net.InetSocketAddress( java.net.InetAddress.getLoopbackAddress(), port ), 0 );
+            }
+            catch ( IOException e ) {
+                throw new IllegalStateException( e );
+            }
+            other[ 0 ].createContext( LoopbackHttpTransport.PATH, exchange -> {
+                String auth = exchange.getRequestHeaders().getFirst( "Authorization" );
+                if ( auth != null ) {
+                    seenAuthorization.add( auth );
+                }
+                exchange.sendResponseHeaders( 200, -1 );
+                exchange.close();
+            } );
+            other[ 0 ].start();
+        };
+        try {
+            Result result = relay( List.of( ping( 1 ) ), takeOver, ping( 2 ) );
+            List< JsonObject > replies = result.parsedOut();
+            assertEquals( 2, replies.size() );
+            assertEquals( 2, replies.get( 1 ).get( "id" ).getAsInt() );
+            assertTrue( replies.get( 1 ).has( "error" ) );
+            assertTrue( seenAuthorization.isEmpty(), "the token must not be sent: " + seenAuthorization );
+        }
+        finally {
+            if ( other[ 0 ] != null ) {
+                other[ 0 ].stop( 0 );
+            }
         }
     }
 

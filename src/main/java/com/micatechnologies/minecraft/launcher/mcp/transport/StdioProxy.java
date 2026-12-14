@@ -114,6 +114,7 @@ public final class StdioProxy
         }
         String sessionId = null;
         String initializeLine = null;
+        boolean confirmed = true;
 
         try ( BufferedReader reader = new BufferedReader(
                 new InputStreamReader( in, StandardCharsets.UTF_8 ) ) ) {
@@ -125,6 +126,16 @@ public final class StdioProxy
                 boolean isInitialize = isInitialize( line );
                 if ( isInitialize ) {
                     initializeLine = line;
+                }
+                // The launcher may have closed since the last message and another program
+                // taken its port, so each message is preceded by the proof check: the token is
+                // sent only to a program that shows it already holds it.
+                confirmed = confirmLauncher( client, target, endpoint.token() );
+                if ( !confirmed ) {
+                    out.println( JsonRpcCodec.encode( transportError(
+                            line, "Could not reach the launcher. It may have been closed." ) ) );
+                    out.flush();
+                    continue;
                 }
 
                 // A handshake always starts a new session, so it is sent without the old id.
@@ -140,6 +151,9 @@ public final class StdioProxy
                         relayed = relay( client, target, endpoint.token(), sessionId, line, err );
                     }
                 }
+                if ( relayed.unreachable() ) {
+                    confirmed = false;
+                }
                 if ( relayed.sessionId() != null ) {
                     sessionId = relayed.sessionId();
                 }
@@ -153,10 +167,14 @@ public final class StdioProxy
         }
         catch ( IOException e ) {
             err.println( "MCP relay stopped: " + e.getClass().getSimpleName() );
-            endSession( client, target, endpoint.token(), sessionId );
+            if ( confirmed ) {
+                endSession( client, target, endpoint.token(), sessionId );
+            }
             return 1;
         }
-        endSession( client, target, endpoint.token(), sessionId );
+        if ( confirmed ) {
+            endSession( client, target, endpoint.token(), sessionId );
+        }
         return 0;
     }
 
@@ -277,7 +295,7 @@ public final class StdioProxy
      *
      * @since 3.0
      */
-    record Relayed( String body, String sessionId, boolean sessionUnknown )
+    record Relayed( String body, String sessionId, boolean sessionUnknown, boolean unreachable )
     {
         /**
          * Constructs an outcome for a session the launcher recognised.
@@ -287,7 +305,19 @@ public final class StdioProxy
          */
         Relayed( String body, String sessionId )
         {
-            this( body, sessionId, false );
+            this( body, sessionId, false, false );
+        }
+
+        /**
+         * Constructs an outcome that may concern an unknown session.
+         *
+         * @param body           the response line, or {@code null}
+         * @param sessionId      the assigned session id, or {@code null}
+         * @param sessionUnknown whether the launcher no longer holds the session
+         */
+        Relayed( String body, String sessionId, boolean sessionUnknown )
+        {
+            this( body, sessionId, sessionUnknown, false );
         }
     }
 
@@ -353,7 +383,7 @@ public final class StdioProxy
         catch ( Exception e ) {
             err.println( "MCP relay: " + e.getClass().getSimpleName() );
             return new Relayed( JsonRpcCodec.encode( transportError(
-                    line, "Could not reach the launcher. It may have been closed." ) ), null );
+                    line, "Could not reach the launcher. It may have been closed." ) ), null, false, true );
         }
     }
 
