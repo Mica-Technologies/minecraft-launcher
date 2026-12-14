@@ -1106,8 +1106,12 @@ class GameModPackLauncher
         // The state captured before the content sync, not a fresh read (see scanStateAtStart).
         final com.micatechnologies.minecraft.launcher.game.modpack.VerifyState lastState = scanStateAtStart;
         final String currentManifestSha256 = pack.getVerifyFingerprint();
+        // What is in mods/ now, after the content sync: a jar added without a manifest change
+        // (by hand, or by a mod at run time) makes the scan run even when the frequency would skip.
+        final String modsDigest = com.micatechnologies.minecraft.launcher.game.modpack.VerifyState
+                .modsListingDigest( java.nio.file.Path.of( pack.getPackRootFolder() ) );
         if ( !com.micatechnologies.minecraft.launcher.game.modpack.ScanFrequency.shouldScan(
-                effective, lastState, currentManifestSha256 ) ) {
+                effective, lastState, currentManifestSha256, modsDigest, true ) ) {
             Logger.logDebug( LocalizationManager.format( "log.gameModPackLauncher.skippingScan",
                                      pack.getPackName(), effective.name() ) );
             if ( handle != null ) {
@@ -1154,7 +1158,7 @@ class GameModPackLauncher
                         com.micatechnologies.minecraft.launcher.game.modpack.VerifyState.loadForPack( pack );
                 com.micatechnologies.minecraft.launcher.game.modpack.VerifyState fresh =
                         com.micatechnologies.minecraft.launcher.game.modpack.VerifyState.successfulScan(
-                                existing, currentManifestSha256 );
+                                existing, currentManifestSha256, modsDigest );
                 com.micatechnologies.minecraft.launcher.game.modpack.VerifyState.saveForPack( pack, fresh );
             }
             catch ( Throwable t ) {
