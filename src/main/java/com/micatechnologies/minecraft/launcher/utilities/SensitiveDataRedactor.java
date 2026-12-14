@@ -136,12 +136,71 @@ public final class SensitiveDataRedactor
      */
     public static String redactStrict( String input )
     {
+        return redactStrict( input, System.getProperty( "user.home", "" ) );
+    }
+
+    /**
+     * {@link #redactStrict(String)} with the home directory to mask passed in, so the masking
+     * can be tested without depending on the machine running the test.
+     * <p>
+     * Every occurrence of the home directory is replaced with {@code ~}: as written, with
+     * forward slashes, and with each backslash doubled (as it appears inside JSON text), in any
+     * letter case. An occurrence counts only when it ends the path segment, so a home of
+     * {@code /home/al} leaves {@code /home/alice} alone. A home that is a drive or file-system
+     * root, or shorter than four characters, is not masked.
+     *
+     * @param input the string to be redacted
+     * @param home  the home directory to mask; blank for none
+     *
+     * @return the redacted string, or the original input if it is null or empty
+     *
+     * @since 2026.12
+     */
+    static String redactStrict( String input, String home )
+    {
         if ( input == null || input.isEmpty() ) {
             return input;
         }
         String out = redact( input );
         out = UUID_DASHED_PATTERN.matcher( out ).replaceAll( REDACTED );
         out = UUID_UNDASHED_PATTERN.matcher( out ).replaceAll( REDACTED );
+        return maskHome( out, home );
+    }
+
+    /**
+     * Replaces the home directory with {@code ~}, in its plain, forward-slash and
+     * JSON-escaped spellings.
+     *
+     * @param text the text
+     * @param home the home directory; blank for none
+     *
+     * @return the text with the home directory masked
+     */
+    private static String maskHome( String text, String home )
+    {
+        if ( home == null ) {
+            return text;
+        }
+        String trimmed = home.strip();
+        while ( trimmed.length() > 1 && ( trimmed.endsWith( "/" ) || trimmed.endsWith( "\\" ) ) ) {
+            trimmed = trimmed.substring( 0, trimmed.length() - 1 );
+        }
+        if ( trimmed.length() < 4 || trimmed.matches( "(?i)[a-z]:" ) ) {
+            return text;
+        }
+        java.util.Set< String > spellings = new java.util.LinkedHashSet<>();
+        String forward = trimmed.replace( '\\', '/' );
+        String back = trimmed.replace( '/', '\\' );
+        spellings.add( back.replace( "\\", "\\\\" ) );
+        spellings.add( trimmed );
+        spellings.add( forward );
+        spellings.add( back );
+        String out = text;
+        for ( String spelling : spellings ) {
+            Pattern pattern = Pattern.compile( Pattern.quote( spelling ) + "(?![^\\\\/\\s\"'`:;,)\\]}>])",
+                                               Pattern.CASE_INSENSITIVE | Pattern.UNICODE_CASE );
+            out = pattern.matcher( out ).replaceAll( "~" );
+        }
         return out;
     }
 }

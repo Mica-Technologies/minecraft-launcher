@@ -254,4 +254,29 @@ class SensitiveDataRedactorTest
         assertTrue( out.contains( "-Xmx8G" ), "JVM args should be preserved" );
         assertTrue( out.contains( "--userType msa" ), "non-secret args should be preserved" );
     }
+
+    @Test
+    void strictRedactionMasksTheHomeDirectoryInEverySpelling()
+    {
+        String home = "C:\\Users\\alice";
+        assertEquals( "~\\saves\\x.dat", SensitiveDataRedactor.redactStrict( "C:\\Users\\alice\\saves\\x.dat", home ) );
+        assertEquals( "~/saves", SensitiveDataRedactor.redactStrict( "c:/users/ALICE/saves", home ) );
+        assertEquals( "\"~\\\\mods\"", SensitiveDataRedactor.redactStrict( "\"C:\\\\Users\\\\alice\\\\mods\"", home ) );
+        assertEquals( "at ~", SensitiveDataRedactor.redactStrict( "at C:\\Users\\alice", home ) );
+    }
+
+    @Test
+    void strictRedactionLeavesALongerNameAlone()
+    {
+        assertEquals( "/home/alice/x", SensitiveDataRedactor.redactStrict( "/home/alice/x", "/home/al" ) );
+        assertEquals( "~/x", SensitiveDataRedactor.redactStrict( "/home/al/x", "/home/al/" ) );
+    }
+
+    @Test
+    void strictRedactionIgnoresARootOrTinyHome()
+    {
+        assertEquals( "C:\\x", SensitiveDataRedactor.redactStrict( "C:\\x", "C:\\" ) );
+        assertEquals( "/x", SensitiveDataRedactor.redactStrict( "/x", "/" ) );
+        assertEquals( "/x", SensitiveDataRedactor.redactStrict( "/x", "" ) );
+    }
 }
