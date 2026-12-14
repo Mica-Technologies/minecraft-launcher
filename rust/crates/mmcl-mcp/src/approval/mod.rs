@@ -19,7 +19,7 @@ mod policies;
 pub use authorizer::{Authorizer, LauncherAuthorizer, Settings};
 pub use consent::{
     CONSENT_TIMEOUT, ConsentPresenter, ConsentPrompt, ConsentRequest, ConsentTicket,
-    DeadlineConsentPrompt, MAX_BODY_CHARS, MAX_SUMMARIZED_ARGUMENTS, MAX_SUMMARIZED_VALUE_LEN,
+    DeadlineConsentPrompt, MAX_BODY_CHARS, MAX_CLIENT_NAME_CHARS, MAX_SHOWN_VALUE_CHARS,
     sanitize_single_line, summarize_arguments,
 };
 pub use grants::{Grant, GrantStore};

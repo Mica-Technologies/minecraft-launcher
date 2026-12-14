@@ -114,7 +114,7 @@ impl Authorizer for LauncherAuthorizer {
                     tool.name(),
                     &tool.display_title(),
                     &tool.display_description(),
-                    args,
+                    &crate::tools::arguments::present(&tool.input_schema(), args),
                     consent_detail_of(tool, args),
                     offer_session_grant,
                 );
@@ -176,7 +176,7 @@ mod tests {
             "A stub."
         }
         fn input_schema(&self) -> Value {
-            json!({"type":"object","properties":{}})
+            json!({"type":"object","properties":{"friendlyName":{"type":"string"}}})
         }
         fn risk_class(&self) -> RiskClass {
             self.risk
@@ -528,7 +528,7 @@ mod tests {
             .authorize(&tool(RiskClass::Mutating), &ctx("c"), &args);
         let r = p.last.lock().clone().unwrap();
         assert_eq!(r.consent_detail.as_deref(), Some("detail"));
-        assert_eq!(r.arguments_summary, "friendlyName=Alto");
+        assert_eq!(r.arguments_summary, "  friendlyName: Alto");
         assert!(r.offer_session_grant);
     }
 }

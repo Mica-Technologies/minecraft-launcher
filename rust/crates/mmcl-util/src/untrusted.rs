@@ -36,7 +36,7 @@ fn is_line_break(c: char) -> bool {
 /// One line: every line break, tab and other white space becomes one space, runs collapse,
 /// the ends are trimmed, and the result is cut to `cap` characters (an ellipsis marks a cut).
 pub fn single_line(s: &str, cap: usize) -> String {
-    let mut out = String::with_capacity(s.len().min(cap * 4));
+    let mut out = String::with_capacity(s.len().min(cap.saturating_mul(4)));
     let mut space = false;
     for c in s.chars() {
         if is_removed(c) {
@@ -58,7 +58,7 @@ pub fn single_line(s: &str, cap: usize) -> String {
 /// Several lines: CRLF, CR, NEL and the Unicode line and paragraph separators become LF, a
 /// tab becomes a space, and the result is cut to `cap` characters.
 pub fn multi_line(s: &str, cap: usize) -> String {
-    let mut out = String::with_capacity(s.len().min(cap * 4));
+    let mut out = String::with_capacity(s.len().min(cap.saturating_mul(4)));
     let mut chars = s.chars().peekable();
     while let Some(c) = chars.next() {
         match c {

@@ -238,6 +238,11 @@ pub fn classify_install_url(url: Option<&str>) -> InstallUrlVerdict {
     {
         return InstallUrlVerdict::Reject;
     }
+    // A user name before the host (`https://trusted.example@other.example/`) can make a URL
+    // read as a host it does not go to.
+    if parsed.user_info.is_some() || parsed.authority.is_some_and(|a| a.contains('@')) {
+        return InstallUrlVerdict::Reject;
+    }
     let Some(host) = parsed.non_blank_host() else {
         return InstallUrlVerdict::Reject;
     };
@@ -310,6 +315,13 @@ mod tests {
     #[test]
     fn empty_url_is_rejected() {
         assert_eq!(classify_install_url(Some("")), Reject);
+        for with_user in [
+            "https://user@example.com/p.json",
+            "https://user:pass@example.com/p.json",
+            "https://raw.githubusercontent.com@evil.example/p.json",
+        ] {
+            assert_eq!(classify_install_url(Some(with_user)), Reject, "{with_user}");
+        }
     }
 
     #[test]

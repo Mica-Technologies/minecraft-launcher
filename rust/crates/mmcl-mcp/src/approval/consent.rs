@@ -16,17 +16,15 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc;
 use std::time::Duration;
 
-use serde_json::Value;
-
 use super::Answer;
-use crate::tools::Args;
 
 /// How long the dispatch thread waits for the user.
 pub const CONSENT_TIMEOUT: Duration = Duration::from_secs(120);
-/// At most this many arguments are shown.
-pub const MAX_SUMMARIZED_ARGUMENTS: usize = 6;
-/// A longer argument value is cut to this many characters plus `…`.
-pub const MAX_SUMMARIZED_VALUE_LEN: usize = 120;
+/// A longer argument value is shortened in the middle to this many characters, so the end of
+/// a URL stays visible.
+pub const MAX_SHOWN_VALUE_CHARS: usize = 160;
+/// The client's name is cut to this many characters.
+pub const MAX_CLIENT_NAME_CHARS: usize = 64;
 /// The single-line body is cut to this many characters (599 plus `…`).
 pub const MAX_BODY_CHARS: usize = 600;
 
@@ -41,7 +39,7 @@ pub struct ConsentRequest {
     pub tool_title: String,
     /// The localized tool description.
     pub tool_description: String,
-    /// [`summarize_arguments`] of the call's arguments (redacted).
+    /// [`summarize_arguments`] of the call's declared arguments: one line each (redacted).
     pub arguments_summary: String,
     /// The tool's extra line (for example what an uninstall deletes), redacted.
     pub consent_detail: Option<String>,
@@ -50,26 +48,33 @@ pub struct ConsentRequest {
 }
 
 impl ConsentRequest {
-    /// Builds a request, redacting and bounding every displayed string.
+    /// Builds a request, redacting, cleaning and bounding every displayed string.
+    /// `arguments` are the call's declared arguments in schema order
+    /// ([`crate::tools::arguments::present`]).
     pub fn new(
         client_name: &str,
         tool_name: &str,
         tool_title: &str,
         tool_description: &str,
-        args: &Args,
+        arguments: &[(String, String)],
         consent_detail: Option<String>,
         offer_session_grant: bool,
     ) -> ConsentRequest {
         let clean = |s: &str| mmcl_log::redact(s).into_owned();
+        let client = single_line(&clean(client_name), MAX_CLIENT_NAME_CHARS);
         ConsentRequest {
-            client_name: bound(&clean(client_name), MAX_SUMMARIZED_VALUE_LEN),
+            client_name: if client.is_empty() {
+                "?".into()
+            } else {
+                client
+            },
             tool_name: tool_name.to_string(),
             tool_title: clean(tool_title),
             tool_description: clean(tool_description),
-            arguments_summary: clean(&summarize_arguments(Some(args))),
+            arguments_summary: clean(&summarize_arguments(arguments)),
             consent_detail: consent_detail
-                .filter(|d| !d.trim().is_empty())
-                .map(|d| bound(&clean(&d), MAX_BODY_CHARS)),
+                .map(|d| single_line(&clean(&d), MAX_BODY_CHARS))
+                .filter(|d| !d.is_empty()),
             offer_session_grant,
         }
     }
@@ -259,44 +264,53 @@ impl ConsentPrompt for DeadlineConsentPrompt {
     }
 }
 
-fn bound(s: &str, max: usize) -> String {
-    if s.chars().count() > max {
-        let mut out: String = s.chars().take(max).collect();
-        out.push('\u{2026}');
-        out
-    } else {
-        s.to_string()
+use mmcl_util::untrusted::single_line;
+
+/// `s` shortened in the middle to `max` characters (start, `…`, end).
+fn middle_cut(s: &str, max: usize) -> String {
+    let n = s.chars().count();
+    if n <= max || max < 3 {
+        return s.to_string();
     }
+    let head = (max - 1) / 2;
+    let tail = max - 1 - head;
+    let mut out: String = s.chars().take(head).collect();
+    out.push('\u{2026}');
+    out.extend(s.chars().skip(n - tail));
+    out
 }
 
-/// `key=value` pairs in insertion order, at most [`MAX_SUMMARIZED_ARGUMENTS`] (then `, …`);
-/// values: `null`, `[N items]`, `{object}`, or the primitive's text cut to
-/// [`MAX_SUMMARIZED_VALUE_LEN`] characters plus `…`. No arguments → `(none)`.
-pub fn summarize_arguments(args: Option<&Args>) -> String {
-    let Some(args) = args.filter(|a| !a.is_empty()) else {
+fn host_of(value: &str) -> String {
+    url::Url::parse(value.trim())
+        .ok()
+        .and_then(|u| u.host_str().map(str::to_ascii_lowercase))
+        .filter(|h| !h.is_empty())
+        .unwrap_or_else(|| "?".into())
+}
+
+/// One line per declared argument, `  name: value` (the value cleaned to one line and
+/// shortened in the middle to [`MAX_SHOWN_VALUE_CHARS`]); an argument whose name ends in
+/// `url` is preceded by a line with its host. No arguments → `(none)`.
+pub fn summarize_arguments(arguments: &[(String, String)]) -> String {
+    if arguments.is_empty() {
         return mmcl_i18n::t!("dialog.mcp.consent.noArguments").into_owned();
-    };
-    let mut out = String::new();
-    for (i, (k, v)) in args.iter().enumerate() {
-        if i == MAX_SUMMARIZED_ARGUMENTS {
-            out.push_str(", \u{2026}");
-            break;
-        }
-        if i > 0 {
-            out.push_str(", ");
-        }
-        let rendered = match v {
-            Value::Null => "null".to_string(),
-            Value::Array(a) => format!("[{} items]", a.len()),
-            Value::Object(_) => "{object}".to_string(),
-            Value::String(s) => bound(s, MAX_SUMMARIZED_VALUE_LEN),
-            other => bound(&other.to_string(), MAX_SUMMARIZED_VALUE_LEN),
-        };
-        out.push_str(k);
-        out.push('=');
-        out.push_str(&rendered);
     }
-    out
+    let mut lines = Vec::new();
+    for (name, value) in arguments {
+        if name.to_ascii_lowercase().ends_with("url") {
+            lines.push(format!(
+                "  {}: {}",
+                mmcl_i18n::tf!("dialog.mcp.consent.argumentHost", name.as_str()),
+                host_of(value)
+            ));
+        }
+        let shown = single_line(value, usize::MAX);
+        lines.push(format!(
+            "  {name}: {}",
+            middle_cut(&shown, MAX_SHOWN_VALUE_CHARS)
+        ));
+    }
+    lines.join("\n")
 }
 
 /// The Java dialog sanitizer: base redaction, line breaks to spaces, whitespace runs squeezed,
@@ -318,46 +332,48 @@ mod tests {
     //! Port of `FxConsentPromptTest` (argument summaries) plus the deadline bridge.
     use super::*;
     use parking_lot::Mutex;
-    use serde_json::json;
 
-    fn args(v: Value) -> Args {
-        v.as_object().unwrap().clone()
+    fn pairs(v: &[(&str, &str)]) -> Vec<(String, String)> {
+        v.iter()
+            .map(|(a, b)| (a.to_string(), b.to_string()))
+            .collect()
     }
 
     #[test]
     fn no_arguments_is_none() {
-        assert_eq!(summarize_arguments(None), "(none)");
-        assert_eq!(summarize_arguments(Some(&Args::new())), "(none)");
+        assert_eq!(summarize_arguments(&[]), "(none)");
     }
 
     #[test]
-    fn values_render_by_kind() {
-        let a = args(json!({"s":"x","n":3,"b":true,"z":null,"arr":[1,2,3],"o":{"k":1}}));
+    fn one_line_per_argument_with_the_host_of_a_url() {
+        let s = summarize_arguments(&pairs(&[
+            ("friendlyName", "Alto\u{202e}\nPack"),
+            ("modLoaderUrl", "https://Maven.Example/x.jar"),
+            ("url", "not a url"),
+        ]));
+        let lines: Vec<&str> = s.lines().collect();
+        assert_eq!(lines[0], "  friendlyName: Alto Pack");
         assert_eq!(
-            summarize_arguments(Some(&a)),
-            "s=x, n=3, b=true, z=null, arr=[3 items], o={object}"
+            lines[1],
+            format!(
+                "  {}: maven.example",
+                mmcl_i18n::tf!("dialog.mcp.consent.argumentHost", "modLoaderUrl")
+            )
         );
+        assert_eq!(lines[2], "  modLoaderUrl: https://Maven.Example/x.jar");
+        assert!(lines[3].ends_with(": ?"));
+        assert_eq!(lines[4], "  url: not a url");
     }
 
     #[test]
-    fn at_most_six_arguments_are_shown() {
-        let a = args(json!({"a":1,"b":2,"c":3,"d":4,"e":5,"f":6,"g":7,"h":8}));
-        let s = summarize_arguments(Some(&a));
-        assert_eq!(s, "a=1, b=2, c=3, d=4, e=5, f=6, \u{2026}");
-    }
-
-    #[test]
-    fn long_values_are_truncated() {
-        let long = "x".repeat(500);
-        let s = summarize_arguments(Some(&args(json!({ "url": long }))));
-        assert_eq!(
-            s.chars().count(),
-            "url=".len() + MAX_SUMMARIZED_VALUE_LEN + 1
-        );
-        assert!(s.ends_with('\u{2026}'));
-        let exact = "y".repeat(MAX_SUMMARIZED_VALUE_LEN);
-        let s = summarize_arguments(Some(&args(json!({ "u": exact.clone() }))));
-        assert_eq!(s, format!("u={exact}"));
+    fn a_long_value_keeps_its_start_and_end() {
+        let long = format!("https://a.example/{}/payload.jar", "x".repeat(500));
+        let s = summarize_arguments(&pairs(&[("v", &long)]));
+        let shown = s.strip_prefix("  v: ").unwrap();
+        assert_eq!(shown.chars().count(), MAX_SHOWN_VALUE_CHARS);
+        assert!(shown.starts_with("https://a.example/"));
+        assert!(shown.ends_with("/payload.jar"));
+        assert!(shown.contains('\u{2026}'));
     }
 
     #[test]
@@ -376,14 +392,14 @@ mod tests {
             "uninstall_modpack",
             "Uninstall modpack",
             "Removes it.",
-            &args(json!({"friendlyName":"Alto"})),
+            &pairs(&[("friendlyName", "Alto")]),
             Some("This permanently deletes 1.0 GB.".into()),
             true,
         );
         assert_eq!(r.header(), "Claude wants to use \"Uninstall modpack\"");
         let body = r.body();
         assert!(body.contains("uninstall_modpack"));
-        assert!(body.contains("friendlyName=Alto This permanently deletes 1.0 GB."));
+        assert!(body.contains("friendlyName: Alto This permanently deletes 1.0 GB."));
         assert!(!body.contains('\n'));
         assert_eq!(r.second_button_answer(), Answer::AllowForSession);
         let r2 = ConsentRequest {
@@ -433,7 +449,7 @@ mod tests {
     }
 
     fn req() -> ConsentRequest {
-        ConsentRequest::new("c", "t", "T", "d", &Args::new(), None, true)
+        ConsentRequest::new("c", "t", "T", "d", &[], None, true)
     }
 
     #[test]
