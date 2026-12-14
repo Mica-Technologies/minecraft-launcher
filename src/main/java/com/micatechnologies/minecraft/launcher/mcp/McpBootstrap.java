@@ -134,6 +134,8 @@ public final class McpBootstrap
                     new ConfigSettings(), GRANTS, new FxConsentPrompt(), System::currentTimeMillis );
 
             McpServer started = new McpServer( tools, resources, authorizer, ACTIVITY );
+            // "Allow for this session" lasts as long as the session it was given in.
+            started.setSessionEndListener( GRANTS::revokeSession );
             // A fixed, configured port and a persisted token, so a client's configuration stays
             // valid across launches. An OS-assigned port and a per-launch token would mean
             // re-editing every client's config every time the launcher started.

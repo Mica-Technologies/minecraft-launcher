@@ -840,4 +840,16 @@ class MutatingToolsTest
     }
 
     // endregion
+
+    @Test
+    void installLaunchStopAndUninstallAreAskedAboutOnEveryCall()
+    {
+        for ( String name : List.of( "install_modpack", "launch_modpack", "stop_game", "uninstall_modpack" ) ) {
+            assertFalse( registry.find( name ).offersSessionGrant(), name );
+        }
+        for ( String name : List.of( "create_modpack", "fork_modpack", "add_mod_to_modpack",
+                                     "remove_mod_from_modpack", "set_optional_mod" ) ) {
+            assertTrue( registry.find( name ).offersSessionGrant(), name );
+        }
+    }
 }

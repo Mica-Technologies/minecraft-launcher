@@ -190,4 +190,23 @@ class McpSessionRegistryTest
     }
 
     // endregion
+
+    @Test
+    void everyWayASessionEndsIsReported()
+    {
+        List< String > ended = new ArrayList<>();
+        registry.setOnEnded( ended::add );
+
+        McpSession removed = registry.create( NOW );
+        registry.remove( removed.getId() );
+        assertEquals( List.of( removed.getId() ), ended );
+
+        McpSession idle = registry.create( NOW );
+        registry.evictIdle( NOW + McpSessionRegistry.IDLE_TIMEOUT_MS );
+        assertTrue( ended.contains( idle.getId() ) );
+
+        McpSession cleared = registry.create( NOW );
+        registry.clear();
+        assertTrue( ended.contains( cleared.getId() ) );
+    }
 }

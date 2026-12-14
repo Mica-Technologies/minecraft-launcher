@@ -156,6 +156,38 @@ public final class McpToolArguments
     }
 
     /**
+     * Returns the scope a session grant for this call is limited to: the declared arguments
+     * present in the call, in schema order, as {@code name=value} pairs joined by NUL. A later
+     * call is covered by the grant only when its scope is identical, so "Allow for this
+     * session" approves repeating this exact call, not the tool with any arguments.
+     *
+     * @param tool      the tool being called
+     * @param arguments the call's arguments; {@code null} reads as none
+     *
+     * @return the scope; {@code ""} when the call carries no declared argument
+     *
+     * @since 2026.12
+     */
+    public static String grantScope( McpTool tool, JsonObject arguments )
+    {
+        if ( arguments == null || arguments.isEmpty() ) {
+            return "";
+        }
+        StringBuilder scope = new StringBuilder();
+        for ( String key : propertiesOf( tool ).keySet() ) {
+            JsonElement value = arguments.get( key );
+            if ( value == null || value.isJsonNull() || !value.isJsonPrimitive() ) {
+                continue;
+            }
+            if ( scope.length() > 0 ) {
+                scope.append( '\0' );
+            }
+            scope.append( key ).append( '=' ).append( value.getAsString().trim() );
+        }
+        return scope.toString();
+    }
+
+    /**
      * Shortens text by cutting its middle, keeping the start and the end.
      *
      * @param text     the text

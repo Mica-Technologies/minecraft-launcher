@@ -24,6 +24,7 @@ import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.function.Consumer;
 
 /**
  * The live MCP sessions, as shown on the Settings page.
@@ -63,6 +64,37 @@ public final class McpSessionRegistry
     /** Live sessions, keyed by session id. */
     private final Map< String, McpSession > sessions = new ConcurrentHashMap<>();
 
+    /** Told the id of every session that ends, however it ends. Never {@code null}. */
+    private volatile Consumer< String > onEnded = id -> { };
+
+    /**
+     * Sets what to tell when a session ends: removed by its client, evicted as idle or as the
+     * oldest, or cleared. Session grants listen here so they end with their session.
+     *
+     * @param listener receives the ended session's id; {@code null} for none
+     *
+     * @since 2026.12
+     */
+    public void setOnEnded( Consumer< String > listener )
+    {
+        onEnded = listener == null ? id -> { } : listener;
+    }
+
+    /**
+     * Tells the listener a session ended, never letting its failure escape.
+     *
+     * @param id the ended session's id
+     */
+    private void ended( String id )
+    {
+        try {
+            onEnded.accept( id );
+        }
+        catch ( RuntimeException ignored ) {
+            // A listener failure must not break session bookkeeping.
+        }
+    }
+
     /** Source of unguessable session ids. */
     private final SecureRandom random = new SecureRandom();
 
@@ -90,6 +122,7 @@ public final class McpSessionRegistry
                 break;
             }
             sessions.remove( oldest.getId() );
+            ended( oldest.getId() );
         }
 
         byte[] bytes = new byte[ 16 ];
@@ -128,7 +161,9 @@ public final class McpSessionRegistry
     {
         McpSession session = find( id );
         if ( session != null && isIdle( session, nowMs ) ) {
-            sessions.remove( id, session );
+            if ( sessions.remove( id, session ) ) {
+                ended( id );
+            }
             return null;
         }
         return session;
@@ -145,7 +180,11 @@ public final class McpSessionRegistry
      */
     public boolean remove( String id )
     {
-        return id != null && sessions.remove( id ) != null;
+        boolean removed = id != null && sessions.remove( id ) != null;
+        if ( removed ) {
+            ended( id );
+        }
+        return removed;
     }
 
     /**
@@ -162,6 +201,7 @@ public final class McpSessionRegistry
         int evicted = 0;
         for ( McpSession session : sessions.values() ) {
             if ( isIdle( session, nowMs ) && sessions.remove( session.getId(), session ) ) {
+                ended( session.getId() );
                 evicted++;
             }
         }
@@ -175,7 +215,9 @@ public final class McpSessionRegistry
      */
     public void clear()
     {
+        List< String > ids = new ArrayList<>( sessions.keySet() );
         sessions.clear();
+        ids.forEach( this::ended );
     }
 
     /**

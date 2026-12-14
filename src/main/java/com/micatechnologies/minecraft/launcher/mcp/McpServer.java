@@ -117,6 +117,19 @@ public final class McpServer
     }
 
     /**
+     * Sets what to tell when an MCP session ends, so state tied to a session (its consent
+     * grants) ends with it.
+     *
+     * @param listener receives the ended session's id; {@code null} for none
+     *
+     * @since 2026.12
+     */
+    public void setSessionEndListener( java.util.function.Consumer< String > listener )
+    {
+        sessions.setOnEnded( listener );
+    }
+
+    /**
      * Returns the activity log this server records into.
      *
      * @return the activity log
