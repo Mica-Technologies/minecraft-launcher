@@ -205,6 +205,10 @@ impl RenderOnce for IconButton {
             .items_center()
             .justify_center()
             .child(self.icon.svg(self.size - 2.0 * padding).text_color(glyph))
+            // Screen readers announce it as a button named by its tooltip; a click from them
+            // runs the same handler (GPUI maps `on_click` to the accessible Click).
+            .role(gpui::Role::Button)
+            .aria_label(self.label.clone())
             .launcher_tooltip(self.label)
             .when(disabled, |el| el.opacity(DISABLED_OPACITY))
             .when(!disabled, |el| {

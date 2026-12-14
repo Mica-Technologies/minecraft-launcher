@@ -13,7 +13,8 @@ use std::time::Duration;
 
 use gpui::{
     Animation, AnimationExt as _, AnyElement, App, ElementId, InteractiveElement, IntoElement,
-    ParentElement, RenderOnce, SharedString, Styled, Window, div, prelude::FluentBuilder as _,
+    ParentElement, RenderOnce, SharedString, StatefulInteractiveElement as _, Styled, Window, div,
+    prelude::FluentBuilder as _,
 };
 use mmcl_theme::{Rgba, TokenSheet};
 
@@ -244,6 +245,14 @@ impl RenderOnce for Switch {
         div()
             .id(self.id)
             .track_focus(&focus)
+            // A screen reader announces an on/off switch, named by its label when it has one.
+            .role(gpui::Role::Switch)
+            .aria_toggled(if checked {
+                gpui::Toggled::True
+            } else {
+                gpui::Toggled::False
+            })
+            .when_some(self.label.clone(), |el, label| el.aria_label(label))
             .relative()
             .child(nav_marker(&focus))
             .py(u(4.0))
