@@ -57,8 +57,31 @@ public class Detector {
 
         // Check Jar file for infection signatures
         try {
+            // Scan archives nested in this jar (jar-in-jar libraries and the like) first-class:
+            // the same signatures, the same incomplete-scan reporting.
+            long[] budget = { NestedArchives.MAX_TOTAL_BYTES };
+            for (java.util.jar.JarEntry entry : java.util.Collections.list(file.entries())) {
+                if (entry.isDirectory() || !NestedArchives.isNestedArchive(entry.getName())) {
+                    continue;
+                }
+                String label = path + "!" + entry.getName();
+                byte[] nested;
+                try (InputStream in = file.getInputStream(entry)) {
+                    nested = NestedArchives.readCapped(in, budget);
+                } catch (IOException | RuntimeException e) {
+                    nested = null;
+                }
+                if (nested == null) {
+                    output.apply("Could not read nested archive: " + label);
+                    unreadable.accept(label);
+                } else if (scanNested(nested, label, 1, budget, output, unreadable)) {
+                    signatureMatchFound = true;
+                    break;
+                }
+            }
+
             // Scan .class files for signatures
-            signatureMatchFound = file.stream()
+            signatureMatchFound = signatureMatchFound || file.stream()
                     .filter(entry -> entry.getName().endsWith(Constants.CLASS_FILE_EXTENSION))
                     .anyMatch(entry -> {
                         try {
@@ -100,6 +123,62 @@ public class Detector {
         return signatureMatchFound;
     }
 
+    /**
+     * Scans an archive held in memory (an entry of another archive) for signatures, opening
+     * archives inside it up to {@link NestedArchives#MAX_DEPTH} levels deep.
+     *
+     * @param data       the archive's bytes
+     * @param label      where it is, as {@code outer.jar!inner.jar}, for reporting
+     * @param depth      its nesting level (1 for an entry of a top-level file)
+     * @param budget     nested bytes still allowed for the top-level file
+     * @param output     log output
+     * @param unreadable called with each class or archive that could not be read
+     * @return {@code true} if a signature match was found
+     */
+    static boolean scanNested(byte[] data, String label, int depth, long[] budget,
+                              Function<String, String> output, java.util.function.Consumer<String> unreadable) {
+        try (java.util.zip.ZipInputStream zin =
+                     new java.util.zip.ZipInputStream(new java.io.ByteArrayInputStream(data))) {
+            java.util.zip.ZipEntry entry;
+            while ((entry = zin.getNextEntry()) != null) {
+                if (entry.isDirectory()) {
+                    continue;
+                }
+                String name = entry.getName();
+                boolean isClass = name.endsWith(Constants.CLASS_FILE_EXTENSION);
+                boolean isArchive = NestedArchives.isNestedArchive(name);
+                if (!isClass && !isArchive) {
+                    continue;
+                }
+                String entryLabel = label + "!" + name;
+                byte[] bytes = NestedArchives.readCapped(zin, budget);
+                if (bytes == null) {
+                    unreadable.accept(entryLabel);
+                    continue;
+                }
+                if (isClass) {
+                    try {
+                        if (scanClassOrThrow(bytes)) {
+                            return true;
+                        }
+                    } catch (IllegalArgumentException e) {
+                        // Same as a top-level class the matcher cannot handle.
+                    } catch (RuntimeException e) {
+                        unreadable.accept(entryLabel);
+                    }
+                } else if (depth >= NestedArchives.MAX_DEPTH) {
+                    unreadable.accept(entryLabel);
+                } else if (scanNested(bytes, entryLabel, depth + 1, budget, output, unreadable)) {
+                    return true;
+                }
+            }
+        } catch (IOException | RuntimeException e) {
+            output.apply("Failed to scan nested archive: " + label);
+            unreadable.accept(label);
+        }
+        return false;
+    }
+
     private static byte[] getByteArray(InputStream inputStream) throws IOException {
         ByteArrayOutputStream buffer = new ByteArrayOutputStream();
 
@@ -113,7 +192,7 @@ public class Detector {
         return buffer.toByteArray();
     }
 
-    private static final AbstractInsnNode[] SIG1 = new AbstractInsnNode[] {
+    static final AbstractInsnNode[] SIG1 = new AbstractInsnNode[] {
             new TypeInsnNode(NEW, "java/lang/String"),
             new MethodInsnNode(INVOKESPECIAL, "java/lang/String", "<init>", "([B)V"),
             new TypeInsnNode(NEW, "java/lang/String"),

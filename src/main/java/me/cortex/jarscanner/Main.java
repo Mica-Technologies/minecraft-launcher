@@ -175,7 +175,7 @@ public class Main
                 }
 
                 // Check if file is a scannable Jar file
-                boolean isScannable = file.toString().toLowerCase( java.util.Locale.ROOT ).endsWith( Constants.JAR_FILE_EXTENSION );
+                boolean isScannable = NestedArchives.isScannedFile( dirToCheck, file );
 
                 // If file is scannable, submit it to the executor service for scanning
                 progress[ 0 ]++;

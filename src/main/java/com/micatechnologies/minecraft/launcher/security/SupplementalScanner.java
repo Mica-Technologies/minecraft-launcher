@@ -326,7 +326,10 @@ public final class SupplementalScanner
         IPV4_LITERAL,
         /** Class contained both AWT Robot and clipboard-access call sites,
          *  the canonical clipboard-stealer fingerprint. */
-        CLIPBOARD_STEALER_PATTERN
+        CLIPBOARD_STEALER_PATTERN,
+        /** An archive inside a scanned file was too large, nested too deeply, or could not be
+         *  read, so its content was not scanned. */
+        NESTED_ARCHIVE_NOT_SCANNED
     }
 
     /** A single finding produced by the scanner.
@@ -446,7 +449,7 @@ public final class SupplementalScanner
                 if ( isExcluded( rootAbs, file, normalizedExclusions ) ) {
                     return FileVisitResult.CONTINUE;
                 }
-                if ( file.getFileName().toString().toLowerCase( Locale.ROOT ).endsWith( ".jar" ) ) {
+                if ( me.cortex.jarscanner.NestedArchives.isScannedFile( rootAbs, file ) ) {
                     toScan.add( file );
                 }
                 return FileVisitResult.CONTINUE;
@@ -530,69 +533,190 @@ public final class SupplementalScanner
         // Walk every entry once. Two passes' worth of checks fit naturally
         // into one walk: filename-based (entry name) and content-based
         // (class bytecode / constant pool).
+        long[] nestedBudget = { me.cortex.jarscanner.NestedArchives.MAX_TOTAL_BYTES };
         for ( JarEntry entry : Collections.list( jar.entries() ) ) {
             if ( entry.isDirectory() ) {
                 continue;
             }
             String name = entry.getName();
-            String lowerName = name.toLowerCase( Locale.ROOT );
-            String normalized = lowerName.replace( '\\', '/' );
-
-            // (1) Forbidden embedded executable / script.
-            for ( String suffix : FORBIDDEN_EMBEDDED_SUFFIXES ) {
-                if ( lowerName.endsWith( suffix ) ) {
-                    // Hash the entry's raw bytes so an ack written against
-                    // this finding survives an outer-JAR repackage. Read +
-                    // hash is paid only on a match (rare), not per-entry.
-                    String innerSha = readEntrySha256( jar, entry );
-                    findings.add( new Finding( Severity.HIGH, Kind.EMBEDDED_EXECUTABLE,
-                            jarPath, fileSha256.get(), innerSha, name,
-                            "embedded executable / script entry: " + name ) );
-                    break;
-                }
-            }
-
-            // (2) Native binary outside a recognized natives path. Skipped
-            //     when the entry isn't a native binary at all (most entries),
-            //     and skipped entirely when the containing JAR is a Mojang
-            //     natives-distribution JAR. Also skipped when the filename
-            //     itself matches a hard Unix/Windows native-library naming
-            //     convention — bare-root entries like libasyncProfiler.so
-            //     (spark), liblwjgl.dylib (mc-mouser), sdl2gdx64.dll
-            //     (controllable) are universally legitimate native bundles
-            //     by filename alone, regardless of where in the JAR they sit.
-            if ( !isNativesJar ) {
-                for ( String suffix : NATIVE_BINARY_SUFFIXES ) {
-                    if ( lowerName.endsWith( suffix ) ) {
-                        if ( !isInLegitNativePath( normalized )
-                                && !hasLegitNativeFilename( normalized ) ) {
-                            String innerSha = readEntrySha256( jar, entry );
-                            findings.add( new Finding( Severity.MEDIUM, Kind.NATIVE_OUTSIDE_KNOWN_PATH,
-                                    jarPath, fileSha256.get(), innerSha, name,
-                                    "native binary outside a known natives path: " + name ) );
-                        }
-                        break;
-                    }
-                }
-            }
-
-            // (3) Class-content checks: scan the constant pool of every class
-            //     for IoC string literals.
-            if ( lowerName.endsWith( ".class" ) ) {
+            checkEntry( name, name, () -> {
                 try ( InputStream is = jar.getInputStream( entry ) ) {
-                    byte[] bytes = readAll( is );
-                    // Hash the class bytes on its first finding and hand the digest
-                    // to every later one; almost every class produces none.
-                    Lazy innerSha = new Lazy( () -> sha256Hex( bytes ) );
-                    scanClassConstants( bytes, jarPath, fileSha256, innerSha, findings );
+                    return readAll( is );
                 }
-                catch ( Exception e ) {
-                    // Parse failure on a single class is not actionable;
-                    // continue with the next.
+            }, isNativesJar, jarPath, fileSha256, findings );
+
+            // (4) An archive inside the jar (jar-in-jar libraries, zips): open it and run the
+            //     same checks on its entries.
+            if ( me.cortex.jarscanner.NestedArchives.isNestedArchive( name ) ) {
+                byte[] nested;
+                try ( InputStream is = jar.getInputStream( entry ) ) {
+                    nested = me.cortex.jarscanner.NestedArchives.readCapped( is, nestedBudget );
                 }
+                catch ( IOException | RuntimeException e ) {
+                    nested = null;
+                }
+                scanNestedArchive( nested, name, 1, nestedBudget, jarPath, fileSha256, findings );
             }
         }
         return findings;
+    }
+
+    /** An entry's bytes, read when a check needs them. */
+    private interface EntryBytes
+    {
+        byte[] read() throws IOException;
+    }
+
+    /**
+     * Runs the per-entry checks (forbidden executable, native outside a known path, class
+     * constants) on one archive entry.
+     *
+     * @param name         the entry's name inside its own archive (path checks use it)
+     * @param shownName    the name findings carry: {@code name} for a top-level entry,
+     *                     {@code outer.jar!inner} for one in a nested archive
+     * @param bytes        reads the entry
+     * @param isNativesJar whether the entry's archive is a natives-distribution jar
+     * @param jarPath      the top-level file
+     * @param fileSha256   the top-level file's hash
+     * @param findings     where findings go
+     */
+    private static void checkEntry( String name, String shownName, EntryBytes bytes, boolean isNativesJar,
+                                    Path jarPath, Lazy fileSha256, List< Finding > findings )
+    {
+        String lowerName = name.toLowerCase( Locale.ROOT );
+        String normalized = lowerName.replace( '\\', '/' );
+
+        // (1) Forbidden embedded executable / script.
+        for ( String suffix : FORBIDDEN_EMBEDDED_SUFFIXES ) {
+            if ( lowerName.endsWith( suffix ) ) {
+                // Hash the entry's raw bytes so an ack written against this finding survives an
+                // outer-JAR repackage. Read + hash is paid only on a match (rare).
+                findings.add( new Finding( Severity.HIGH, Kind.EMBEDDED_EXECUTABLE,
+                        jarPath, fileSha256.get(), hashOf( bytes ), shownName,
+                        "embedded executable / script entry: " + shownName ) );
+                break;
+            }
+        }
+
+        // (2) Native binary outside a recognized natives path. Skipped when the containing
+        //     JAR is a Mojang natives-distribution JAR, or the filename itself follows a
+        //     hard native-library naming convention (libfoo.so, foo64.dll, ...).
+        if ( !isNativesJar ) {
+            for ( String suffix : NATIVE_BINARY_SUFFIXES ) {
+                if ( lowerName.endsWith( suffix ) ) {
+                    if ( !isInLegitNativePath( normalized ) && !hasLegitNativeFilename( normalized ) ) {
+                        findings.add( new Finding( Severity.MEDIUM, Kind.NATIVE_OUTSIDE_KNOWN_PATH,
+                                jarPath, fileSha256.get(), hashOf( bytes ), shownName,
+                                "native binary outside a known natives path: " + shownName ) );
+                    }
+                    break;
+                }
+            }
+        }
+
+        // (3) Class-content checks: scan the constant pool of every class for IoC literals.
+        if ( lowerName.endsWith( ".class" ) ) {
+            try {
+                byte[] classBytes = bytes.read();
+                // Hash the class bytes on its first finding only; almost every class has none.
+                Lazy innerSha = new Lazy( () -> sha256Hex( classBytes ) );
+                scanClassConstants( classBytes, jarPath, fileSha256, innerSha, findings );
+            }
+            catch ( Exception e ) {
+                // Parse failure on a single class is not actionable; continue with the next.
+            }
+        }
+    }
+
+    private static String hashOf( EntryBytes bytes )
+    {
+        try {
+            return sha256Hex( bytes.read() );
+        }
+        catch ( Exception e ) {
+            return null;
+        }
+    }
+
+    /**
+     * Scans an archive found inside another archive with the same per-entry checks, and the
+     * archives inside it in turn, up to {@link me.cortex.jarscanner.NestedArchives#MAX_DEPTH}
+     * levels. An archive that is too large, too deep, or cannot be read is itself a HIGH
+     * finding, since its content would otherwise go unscanned.
+     *
+     * @param data       the archive's bytes, or {@code null} when it was over a size limit or
+     *                   could not be read
+     * @param label      where it is, as {@code inner.jar} or {@code inner.jar!deeper.jar}
+     * @param depth      its nesting level, 1 for an entry of the top-level file
+     * @param budget     nested bytes still allowed for the top-level file
+     * @param jarPath    the top-level file
+     * @param fileSha256 the top-level file's hash
+     * @param findings   where findings go
+     */
+    static void scanNestedArchive( byte[] data, String label, int depth, long[] budget, Path jarPath,
+                                   Lazy fileSha256, List< Finding > findings )
+    {
+        if ( data == null || depth > me.cortex.jarscanner.NestedArchives.MAX_DEPTH ) {
+            findings.add( new Finding( Severity.HIGH, Kind.NESTED_ARCHIVE_NOT_SCANNED,
+                    jarPath, fileSha256.get(), null, label,
+                    "nested archive too large, too deeply nested or unreadable, so not scanned: " + label ) );
+            return;
+        }
+        String leaf = label.substring( label.lastIndexOf( '!' ) + 1 );
+        leaf = leaf.substring( leaf.lastIndexOf( '/' ) + 1 );
+        boolean isNativesJar = NATIVES_JAR_FILENAME.matcher( leaf ).matches();
+        try ( java.util.zip.ZipInputStream zin =
+                      new java.util.zip.ZipInputStream( new java.io.ByteArrayInputStream( data ) ) ) {
+            java.util.zip.ZipEntry entry;
+            while ( ( entry = zin.getNextEntry() ) != null ) {
+                if ( entry.isDirectory() ) {
+                    continue;
+                }
+                String name = entry.getName();
+                String shown = label + "!" + name;
+                if ( !needsBytes( name ) ) {
+                    checkEntry( name, shown, () -> new byte[ 0 ], isNativesJar, jarPath, fileSha256, findings );
+                    continue;
+                }
+                byte[] bytes = me.cortex.jarscanner.NestedArchives.readCapped( zin, budget );
+                if ( me.cortex.jarscanner.NestedArchives.isNestedArchive( name ) ) {
+                    scanNestedArchive( bytes, shown, depth + 1, budget, jarPath, fileSha256, findings );
+                }
+                else if ( bytes == null ) {
+                    findings.add( new Finding( Severity.HIGH, Kind.NESTED_ARCHIVE_NOT_SCANNED,
+                            jarPath, fileSha256.get(), null, shown,
+                            "entry of a nested archive too large to scan: " + shown ) );
+                }
+                else {
+                    checkEntry( name, shown, () -> bytes, isNativesJar, jarPath, fileSha256, findings );
+                }
+            }
+        }
+        catch ( IOException | RuntimeException e ) {
+            findings.add( new Finding( Severity.HIGH, Kind.NESTED_ARCHIVE_NOT_SCANNED,
+                    jarPath, fileSha256.get(), null, label,
+                    "nested archive could not be read, so not scanned: " + label ) );
+        }
+    }
+
+    /** Whether a check reads this entry's bytes (classes, archives, flagged file types). */
+    private static boolean needsBytes( String name )
+    {
+        String n = name.toLowerCase( Locale.ROOT );
+        if ( n.endsWith( ".class" ) || me.cortex.jarscanner.NestedArchives.isNestedArchive( n ) ) {
+            return true;
+        }
+        for ( String suffix : FORBIDDEN_EMBEDDED_SUFFIXES ) {
+            if ( n.endsWith( suffix ) ) {
+                return true;
+            }
+        }
+        for ( String suffix : NATIVE_BINARY_SUFFIXES ) {
+            if ( n.endsWith( suffix ) ) {
+                return true;
+            }
+        }
+        return false;
     }
 
     /** Reads the entry's full bytes and returns the lowercased hex SHA-256.
