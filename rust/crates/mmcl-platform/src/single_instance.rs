@@ -9,9 +9,19 @@
 //! like Java's `ServerSocket`, so no other process can co-bind with `SO_REUSEADDR`.
 //!
 //! A second launch forwards its request (`mmcl://open` for a plain launch, or a deep link) to
-//! the holder: it sends `token\npayload\n`, where the token is 32 random bytes in lowercase hex
-//! that the holder wrote to `<client config>/single-instance.token` (owner-only). The holder
-//! answers `OK WINDOW`, `OK NOWINDOW` or `REJECTED`. Older launchers hang up without replying.
+//! the holder. The shared secret is a token of 32 random bytes in lowercase hex that the holder
+//! wrote to `<client config>/single-instance.token` (owner-only). Before sending anything else,
+//! the second launch makes whatever listens on the port prove it holds that token:
+//!
+//! 1. second launch: `HELLO <nonce>` (32 random bytes, lowercase hex);
+//! 2. holder: `PROOF <hex(HMAC-SHA256(key = token, msg = nonce + "mmcl-single-instance-proof-v1"))>`;
+//! 3. only when the proof checks out: `token\npayload\n`.
+//!
+//! A listener that cannot prove it ([`ForwardResult::NotVerified`]) gets neither the token nor
+//! the payload, and nothing it says is believed: a program that took the port while no
+//! launcher ran cannot read deep links or have a process of its choosing offered for ending.
+//! The holder still takes the old `token\npayload\n` form from a launcher from before the
+//! proof. It answers `OK WINDOW`, `OK NOWINDOW` or `REJECTED`.
 //! While its UI thread has stopped answering (the app's watchdog, through
 //! [`set_unresponsive_probe`]) it answers `OK HUNG <pid>` instead and acts on nothing, so the
 //! second launch can offer to end it (utilities-platform §6.17).
@@ -58,6 +68,12 @@ const REPLY_OK: &str = "OK";
 const REPLY_WINDOW: &str = "WINDOW";
 const REPLY_NO_WINDOW: &str = "NOWINDOW";
 const REPLY_REJECTED: &str = "REJECTED";
+/// First word of a second launch's opening line, followed by its nonce.
+const HELLO: &str = "HELLO";
+/// First word of the holder's answer to `HELLO`, followed by its proof.
+const PROOF: &str = "PROOF";
+/// The fixed label after the nonce in the proven message.
+const PROOF_LABEL: &str = "mmcl-single-instance-proof-v1";
 /// Second word of the reply: the holder's windows have stopped responding. A third word gives
 /// its process id. Launchers from before this word read the three-word reply as unconfirmed.
 const REPLY_HUNG: &str = "HUNG";
@@ -96,11 +112,15 @@ pub enum ForwardResult {
     NoToken,
     /// Nothing answered on the port, or it stayed silent past the timeout.
     Unreachable,
-    /// The holder refused the token (a stale token file).
+    /// The holder refused the token (a stale token file), or a launcher from before the proof
+    /// refused the opening line.
     Rejected,
     /// The holder took the connection, but its windows have stopped responding, so it cannot
     /// act on the request. Carries its process id when the reply named a valid one.
     HolderNotResponding(Option<u32>),
+    /// What listens on the port did not prove it holds the token: it is not this launcher, so
+    /// nothing was sent to it and nothing it said is acted on.
+    NotVerified,
 }
 
 impl ForwardResult {
@@ -116,9 +136,10 @@ impl ForwardResult {
         match self {
             ForwardResult::Delivered | ForwardResult::Unconfirmed => None,
             ForwardResult::DeliveredNoWindow => Some("startup.alreadyRunning.noWindow"),
-            ForwardResult::NoToken | ForwardResult::Unreachable | ForwardResult::Rejected => {
-                Some("startup.alreadyRunning.unreachable")
-            }
+            ForwardResult::NoToken
+            | ForwardResult::Unreachable
+            | ForwardResult::Rejected
+            | ForwardResult::NotVerified => Some("startup.alreadyRunning.unreachable"),
             ForwardResult::HolderNotResponding(_) => Some("startup.alreadyRunning.couldNotEnd"),
         }
     }
@@ -172,6 +193,30 @@ pub fn slow_equals(a: Option<&str>, b: Option<&str>) -> bool {
         diff |= x ^ y;
     }
     diff == 0
+}
+
+/// The proof that a holder knows `token`, for a second launch's `nonce` (lowercase hex).
+pub fn hand_off_proof(token: &str, nonce: &str) -> String {
+    let msg = format!("{nonce}{PROOF_LABEL}");
+    mmcl_util::hash::hmac_sha256_hex(token.as_bytes(), msg.as_bytes())
+}
+
+/// Whether `s` is a well-formed nonce: 32 to 128 lowercase hex characters.
+pub fn is_nonce(s: &str) -> bool {
+    (32..=128).contains(&s.len()) && s.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+}
+
+/// Whether `reply` is `PROOF <p>` with the right proof for `nonce` under `token` (constant
+/// time). Anything else, an empty token included, is not.
+pub fn proof_is_valid(token: &str, nonce: &str, reply: Option<&str>) -> bool {
+    let Some(p) = reply
+        .and_then(|r| r.trim().strip_prefix(PROOF))
+        .and_then(|r| r.strip_prefix(' '))
+    else {
+        return false;
+    };
+    !token.is_empty()
+        && mmcl_util::hash::constant_time_hex_eq(p.trim(), &hand_off_proof(token, nonce))
 }
 
 /// A fresh IPC token: 32 random bytes as lowercase hex.
@@ -448,7 +493,24 @@ fn handle_incoming(
     let mut writer = stream;
     let deadline = Instant::now() + CONNECTION_DEADLINE;
 
-    let token_line = read_capped_line(&mut reader, MAX_LINE_BYTES, deadline);
+    let first = read_capped_line(&mut reader, MAX_LINE_BYTES, deadline);
+    // A second launch first asks for the proof that this process holds the token; one from
+    // before the proof sends the token straight away.
+    let token_line = match first.as_deref().and_then(|l| l.trim().strip_prefix(HELLO)) {
+        Some(rest) => {
+            let nonce = rest.trim();
+            if expected.is_empty() || !rest.starts_with(' ') || !is_nonce(nonce) {
+                reply(&mut writer, REPLY_REJECTED);
+                return;
+            }
+            reply(
+                &mut writer,
+                &format!("{PROOF} {}", hand_off_proof(expected, nonce)),
+            );
+            read_capped_line(&mut reader, MAX_LINE_BYTES, deadline)
+        }
+        None => first,
+    };
     let token_ok = token_line
         .as_deref()
         .is_some_and(|t| !expected.is_empty() && slow_equals(Some(expected), Some(t.trim())));
@@ -581,6 +643,33 @@ fn forward_to(port: u16, token_file: &Path, payload: Option<&str>) -> ForwardRes
         return ForwardResult::Unreachable;
     };
     let _ = stream.set_read_timeout(Some(IPC_TIMEOUT));
+    let Ok(read_half) = stream.try_clone() else {
+        return ForwardResult::Unreachable;
+    };
+    let mut reader = BufReader::new(read_half.take(2 * MAX_LINE_BYTES as u64));
+
+    // The listener proves it holds the token before it is sent anything else.
+    let nonce = new_token();
+    if stream
+        .write_all(format!("{HELLO} {nonce}\n").as_bytes())
+        .and_then(|_| stream.flush())
+        .is_err()
+    {
+        return ForwardResult::Unreachable;
+    }
+    let answer = match read_reply_line(&mut reader) {
+        Ok(a) => a,
+        Err(r) => return r,
+    };
+    if answer.as_deref().map(str::trim) == Some(REPLY_REJECTED) {
+        // A launcher from before the proof read the nonce as a wrong token.
+        return ForwardResult::Rejected;
+    }
+    if !proof_is_valid(&token, &nonce, answer.as_deref()) {
+        tracing::warn!("{}", mmcl_i18n::t!("log.singleInstance.proofFailed"));
+        return ForwardResult::NotVerified;
+    }
+
     if stream
         .write_all(format!("{token}\n{safe_payload}\n").as_bytes())
         .and_then(|_| stream.flush())
@@ -588,23 +677,29 @@ fn forward_to(port: u16, token_file: &Path, payload: Option<&str>) -> ForwardRes
     {
         return ForwardResult::Unreachable;
     }
-    let mut reader = BufReader::new(stream.take(MAX_LINE_BYTES as u64));
+    match read_reply_line(&mut reader) {
+        Ok(reply) => parse_reply(reply.as_deref()),
+        Err(r) => r,
+    }
+}
+
+/// One reply line: `Ok(None)` when the peer hung up without one, `Err(Unreachable)` when it
+/// stayed silent past the timeout (something that stays silent is not a launcher).
+fn read_reply_line(reader: &mut impl BufRead) -> Result<Option<String>, ForwardResult> {
     let mut line = String::new();
-    let reply = match reader.read_line(&mut line) {
-        Ok(0) => None,
-        Ok(_) => Some(line),
+    match reader.read_line(&mut line) {
+        Ok(0) => Ok(None),
+        Ok(_) => Ok(Some(line)),
         Err(e)
             if matches!(
                 e.kind(),
                 io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut
             ) =>
         {
-            // Something that stays silent is not a launcher.
-            return ForwardResult::Unreachable;
+            Err(ForwardResult::Unreachable)
         }
-        Err(_) => None,
-    };
-    parse_reply(reply.as_deref())
+        Err(_) => Ok(None),
+    }
 }
 
 #[cfg(test)]
@@ -684,6 +779,170 @@ mod tests {
         assert!(!HolderNotResponding(None).delivered());
         let key = HolderNotResponding(Some(1)).user_message_key().unwrap();
         assert!(mmcl_i18n::contains(key), "{key}");
+        assert!(!NotVerified.delivered());
+        assert!(mmcl_i18n::contains(NotVerified.user_message_key().unwrap()));
+        assert!(mmcl_i18n::contains("log.singleInstance.proofFailed"));
+    }
+
+    // ---- the holder's proof ----
+
+    const TOKEN: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+
+    #[test]
+    fn the_proof_is_an_hmac_of_the_nonce_and_label_under_the_token() {
+        let nonce = "00112233445566778899aabbccddeeff";
+        let p = hand_off_proof(TOKEN, nonce);
+        assert_eq!(
+            p,
+            mmcl_util::hash::hmac_sha256_hex(
+                TOKEN.as_bytes(),
+                b"00112233445566778899aabbccddeeffmmcl-single-instance-proof-v1"
+            )
+        );
+        assert!(proof_is_valid(
+            TOKEN,
+            nonce,
+            Some(&format!("PROOF {p}\r\n"))
+        ));
+        assert!(proof_is_valid(
+            TOKEN,
+            nonce,
+            Some(&format!("PROOF {}", p.to_uppercase()))
+        ));
+        assert!(!proof_is_valid("other", nonce, Some(&format!("PROOF {p}"))));
+        assert!(!proof_is_valid(
+            TOKEN,
+            "ff112233445566778899aabbccddeeff",
+            Some(&format!("PROOF {p}"))
+        ));
+        assert!(!proof_is_valid(
+            "",
+            nonce,
+            Some(&format!("PROOF {}", hand_off_proof("", nonce)))
+        ));
+        for bad in [
+            None,
+            Some(""),
+            Some("OK WINDOW"),
+            Some("PROOF"),
+            Some(p.as_str()),
+            Some("PROOFx"),
+        ] {
+            assert!(!proof_is_valid(TOKEN, nonce, bad), "{bad:?}");
+        }
+        assert!(is_nonce(&new_token()));
+        assert!(!is_nonce("0011"));
+        assert!(!is_nonce(&"A".repeat(32)));
+    }
+
+    /// A program on the port that does not hold the token: it records every byte it is sent
+    /// and answers each line with `answer(line)`.
+    fn impostor(answer: fn(&str) -> String) -> (u16, std::thread::JoinHandle<Vec<u8>>) {
+        let l = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = l.local_addr().unwrap().port();
+        let h = std::thread::spawn(move || {
+            let (s, _) = l.accept().unwrap();
+            s.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+            let mut w = s.try_clone().unwrap();
+            let mut r = BufReader::new(s);
+            let mut got = Vec::new();
+            let mut line = String::new();
+            while r.read_line(&mut line).is_ok_and(|n| n > 0) {
+                got.extend_from_slice(line.as_bytes());
+                let _ = w.write_all(answer(line.trim()).as_bytes());
+                line.clear();
+            }
+            got
+        });
+        (port, h)
+    }
+
+    #[test]
+    fn a_listener_without_the_secret_gets_neither_token_nor_payload() {
+        let dir = tempfile::tempdir().unwrap();
+        let tok = dir.path().join("t.token");
+        std::fs::write(&tok, TOKEN).unwrap();
+        let answers: [fn(&str) -> String; 4] = [
+            // A made-up proof.
+            |_| format!("PROOF {}\n", "ab".repeat(32)),
+            // Straight to a frozen-launcher reply, naming a process of its choosing.
+            |_| "OK HUNG 4242\n".into(),
+            // "Delivered".
+            |_| "OK WINDOW\n".into(),
+            // A proof for another token.
+            |l| {
+                format!(
+                    "PROOF {}\n",
+                    hand_off_proof("not-the-token", l.trim_start_matches("HELLO "))
+                )
+            },
+        ];
+        for answer in answers {
+            let (port, h) = impostor(answer);
+            let r = SingleInstance::new(port, tok.clone()).forward(Some("mmcl://play?name=Secret"));
+            assert_eq!(r, NotVerified);
+            let got = String::from_utf8(h.join().unwrap()).unwrap();
+            assert!(got.starts_with("HELLO "), "{got}");
+            assert!(!got.contains(TOKEN), "{got}");
+            assert!(!got.contains("Secret"), "{got}");
+            assert_eq!(got.lines().count(), 1, "{got}");
+        }
+        // Silent impostor: unreachable, nothing sent past the HELLO.
+        let (port, h) = impostor(|_| String::new());
+        assert_eq!(
+            SingleInstance::new(port, tok.clone()).forward(Some("mmcl://open")),
+            Unreachable
+        );
+        assert!(
+            !String::from_utf8(h.join().unwrap())
+                .unwrap()
+                .contains(TOKEN)
+        );
+    }
+
+    #[test]
+    fn a_launcher_from_before_the_proof_is_reported_not_trusted() {
+        let dir = tempfile::tempdir().unwrap();
+        let tok = dir.path().join("t.token");
+        std::fs::write(&tok, TOKEN).unwrap();
+        // An older holder reads the HELLO line as a wrong token.
+        let (port, h) = impostor(|_| "REJECTED\n".into());
+        assert_eq!(
+            SingleInstance::new(port, tok).forward(Some("mmcl://open")),
+            Rejected
+        );
+        assert!(
+            !String::from_utf8(h.join().unwrap())
+                .unwrap()
+                .contains(TOKEN)
+        );
+    }
+
+    #[test]
+    fn the_holder_still_takes_a_hand_off_from_a_launcher_from_before_the_proof() {
+        let dir = tempfile::tempdir().unwrap();
+        let rec = Arc::new(Recorder {
+            window: true,
+            ..Default::default()
+        });
+        let lock = SingleInstance::new(0, dir.path().join("t.token")).with_host(rec.clone());
+        assert!(lock.try_acquire());
+        let token = std::fs::read_to_string(lock.token_file()).unwrap();
+        let mut s = TcpStream::connect(("127.0.0.1", lock.port())).unwrap();
+        s.set_read_timeout(Some(IPC_TIMEOUT)).unwrap();
+        s.write_all(format!("{token}\nmmcl://open\n").as_bytes())
+            .unwrap();
+        let mut line = String::new();
+        BufReader::new(s).read_line(&mut line).unwrap();
+        assert_eq!(line.trim(), "OK WINDOW");
+        // A malformed HELLO is refused.
+        let mut s = TcpStream::connect(("127.0.0.1", lock.port())).unwrap();
+        s.set_read_timeout(Some(IPC_TIMEOUT)).unwrap();
+        s.write_all(b"HELLO nope\n").unwrap();
+        let mut line = String::new();
+        BufReader::new(s).read_line(&mut line).unwrap();
+        assert_eq!(line.trim(), "REJECTED");
+        lock.release();
     }
 
     #[test]
@@ -866,7 +1125,7 @@ mod tests {
     }
 
     #[test]
-    fn a_wrong_token_is_rejected_and_nothing_runs() {
+    fn a_stale_token_cannot_verify_the_holder_and_nothing_runs() {
         let dir = tempfile::tempdir().unwrap();
         let rec = Arc::new(Recorder::default());
         let lock = SingleInstance::new(0, dir.path().join("t.token")).with_host(rec.clone());
@@ -874,7 +1133,7 @@ mod tests {
         let stale = dir.path().join("stale.token");
         std::fs::write(&stale, "0000").unwrap();
         let fwd = SingleInstance::new(lock.port(), stale);
-        assert_eq!(fwd.forward(Some("mmcl://open")), Rejected);
+        assert_eq!(fwd.forward(Some("mmcl://open")), NotVerified);
         std::thread::sleep(Duration::from_millis(100));
         assert!(rec.links.lock().is_empty());
         lock.release();

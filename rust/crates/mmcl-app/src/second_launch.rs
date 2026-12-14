@@ -295,4 +295,18 @@ mod tests {
         assert!(!port.contains("47,831"), "{port}");
         assert!(port.contains("in use"), "{port}");
     }
+
+    #[test]
+    fn a_listener_that_could_not_prove_itself_is_never_offered_for_ending() {
+        let r = vet_reply(ForwardResult::NotVerified, |_| true);
+        assert_eq!(r, ForwardResult::NotVerified);
+        assert!(!r.delivered());
+        assert_eq!(offer_to_end(r, false), None);
+        // The port-unavailable explanation, as when nothing answered.
+        let msg = failure_message(r, 47831, "in use");
+        assert_eq!(
+            msg,
+            failure_message(ForwardResult::Unreachable, 47831, "in use")
+        );
+    }
 }
