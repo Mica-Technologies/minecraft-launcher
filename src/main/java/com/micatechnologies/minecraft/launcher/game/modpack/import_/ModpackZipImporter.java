@@ -125,7 +125,7 @@ public final class ModpackZipImporter
             }
             String markerJson;
             try ( InputStream in = zip.getInputStream( markerEntry ) ) {
-                markerJson = new String( in.readAllBytes(), StandardCharsets.UTF_8 );
+                markerJson = new String( BoundedZipExtraction.readCapped( in, BoundedZipExtraction.MAX_TEXT_BYTES ), StandardCharsets.UTF_8 );
             }
             String format;
             try {
@@ -151,7 +151,7 @@ public final class ModpackZipImporter
             }
             String manifestBody;
             try ( InputStream in = zip.getInputStream( manifestEntry ) ) {
-                manifestBody = new String( in.readAllBytes(), StandardCharsets.UTF_8 );
+                manifestBody = new String( BoundedZipExtraction.readCapped( in, BoundedZipExtraction.MAX_TEXT_BYTES ), StandardCharsets.UTF_8 );
             }
             JsonObject manifestObj;
             String packName;

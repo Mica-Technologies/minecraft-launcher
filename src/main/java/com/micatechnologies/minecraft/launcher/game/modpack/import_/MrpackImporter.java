@@ -282,7 +282,7 @@ public final class MrpackImporter
             ZipEntry entry = zip.getEntry( "modrinth.index.json" );
             if ( entry == null ) return null;
             try ( InputStream is = zip.getInputStream( entry ) ) {
-                String body = new String( is.readAllBytes(), StandardCharsets.UTF_8 );
+                String body = new String( BoundedZipExtraction.readCapped( is, BoundedZipExtraction.MAX_TEXT_BYTES ), StandardCharsets.UTF_8 );
                 ModrinthIndex parsed = JSONUtilities.getGson().fromJson( body, ModrinthIndex.class );
                 if ( parsed != null && parsed.files == null ) parsed.files = new ArrayList<>();
                 return parsed;

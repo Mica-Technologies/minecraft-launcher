@@ -184,7 +184,7 @@ public final class TechnicServerZipImporter
             ZipEntry entry = zip.getEntry( scriptName );
             if ( entry == null ) continue;
             try ( InputStream in = zip.getInputStream( entry ) ) {
-                String body = new String( in.readAllBytes(), StandardCharsets.UTF_8 );
+                String body = new String( BoundedZipExtraction.readCapped( in, BoundedZipExtraction.MAX_TEXT_BYTES ), StandardCharsets.UTF_8 );
                 Matcher m = jarArg.matcher( body );
                 if ( m.find() ) {
                     String jarName = m.group( 1 );
@@ -554,7 +554,7 @@ public final class TechnicServerZipImporter
 
         byte[] jarBytes;
         try ( InputStream in = outerZip.getInputStream( entry ) ) {
-            jarBytes = in.readAllBytes();
+            jarBytes = BoundedZipExtraction.readCapped( in, 256 * 1024 * 1024 );
         }
         catch ( IOException ioe ) {
             Logger.logWarningSilent( LocalizationManager.format( "log.technicImporter.readJarFailed",
