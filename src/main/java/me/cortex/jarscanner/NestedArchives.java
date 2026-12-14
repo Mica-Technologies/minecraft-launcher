@@ -86,6 +86,61 @@ public final class NestedArchives
     }
 
     /**
+     * Copies a nested archive to a temporary file, charging it to {@code budget[0]}, so it can be
+     * opened with {@link java.util.zip.ZipFile}. That reads the archive by its central directory,
+     * the way loaders read nested jars, so data in front of the archive cannot hide its entries.
+     * The caller deletes the file.
+     *
+     * @param in     the entry's stream
+     * @param budget one-element array holding the bytes still allowed
+     *
+     * @return the temporary file, or {@code null} when the entry is over {@link #MAX_ENTRY_BYTES}
+     *         or the budget, in which case nothing is left behind
+     *
+     * @throws IOException if reading or writing fails
+     */
+    public static Path spill( InputStream in, long[] budget ) throws IOException
+    {
+        long limit = Math.min( MAX_ENTRY_BYTES, budget[ 0 ] );
+        Path tmp = java.nio.file.Files.createTempFile( "mmcl-nested-", ".zip" );
+        boolean keep = false;
+        try ( java.io.OutputStream out = java.nio.file.Files.newOutputStream( tmp ) ) {
+            byte[] buf = new byte[ 65536 ];
+            long total = 0;
+            int n;
+            while ( ( n = in.read( buf ) ) != -1 ) {
+                total += n;
+                if ( total > limit ) {
+                    budget[ 0 ] -= Math.min( budget[ 0 ], total );
+                    return null;
+                }
+                out.write( buf, 0, n );
+            }
+            budget[ 0 ] -= total;
+            keep = true;
+            return tmp;
+        }
+        finally {
+            if ( !keep ) {
+                java.nio.file.Files.deleteIfExists( tmp );
+            }
+        }
+    }
+
+    /** Deletes a file from {@link #spill}, ignoring failures. */
+    public static void delete( Path tmp )
+    {
+        if ( tmp != null ) {
+            try {
+                java.nio.file.Files.deleteIfExists( tmp );
+            }
+            catch ( IOException ignored ) {
+                tmp.toFile().deleteOnExit();
+            }
+        }
+    }
+
+    /**
      * Reads a nested entry, charging it to {@code budget[0]} (bytes left for this top-level file).
      *
      * @param in     the entry's stream

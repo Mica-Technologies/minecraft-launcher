@@ -191,7 +191,8 @@ public class Main
                                 }
                             }
                         }
-                        catch ( Exception e ) {
+                        catch ( Throwable e ) {
+                            // Including errors such as running out of memory: the file was not scanned.
                             unreadableList.add( file.toString() );
                             if ( emitWalkErrors ) {
                                 logOutput.apply( "Failed to scan Jar file: " + file );

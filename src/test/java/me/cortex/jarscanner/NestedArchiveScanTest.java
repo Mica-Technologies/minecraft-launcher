@@ -117,4 +117,21 @@ public class NestedArchiveScanTest
         assertFalse( NestedArchives.isScannedFile( root, root.resolve( "resourcepacks/pack.zip" ) ) );
         assertFalse( NestedArchives.isScannedFile( root, root.resolve( "mods.zip" ) ) );
     }
+
+    @Test
+    void aNestedJarWithJunkInFrontIsStillScanned( @TempDir Path dir ) throws IOException
+    {
+        byte[] zipped = zip( "test/Sig.class", signatureClass() );
+        byte[] inner = new byte[ zipped.length + 1 ];
+        System.arraycopy( zipped, 0, inner, 1, zipped.length );
+        Path innerFile = dir.resolve( "inner.jar" );
+        Files.write( innerFile, inner );
+        try ( JarFile jf = new JarFile( innerFile.toFile() ) ) {
+            assertTrue( jf.getEntry( "test/Sig.class" ) != null, "a central-directory reader sees the class" );
+        }
+        Path jar = dir.resolve( "outer.jar" );
+        Files.write( jar, zip( "META-INF/jarjar/inner.jar", inner ) );
+        List< String > unreadable = new ArrayList<>();
+        assertTrue( scan( jar, unreadable ) || !unreadable.isEmpty(), "missed: neither detected nor incomplete" );
+    }
 }

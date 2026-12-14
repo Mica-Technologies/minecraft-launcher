@@ -548,14 +548,7 @@ public final class SupplementalScanner
             // (4) An archive inside the jar (jar-in-jar libraries, zips): open it and run the
             //     same checks on its entries.
             if ( me.cortex.jarscanner.NestedArchives.isNestedArchive( name ) ) {
-                byte[] nested;
-                try ( InputStream is = jar.getInputStream( entry ) ) {
-                    nested = me.cortex.jarscanner.NestedArchives.readCapped( is, nestedBudget );
-                }
-                catch ( IOException | RuntimeException e ) {
-                    nested = null;
-                }
-                scanNestedArchive( nested, name, 1, nestedBudget, jarPath, fileSha256, findings );
+                scanNestedArchive( jar, entry, name, 1, nestedBudget, jarPath, fileSha256, findings );
             }
         }
         return findings;
@@ -641,11 +634,12 @@ public final class SupplementalScanner
     /**
      * Scans an archive found inside another archive with the same per-entry checks, and the
      * archives inside it in turn, up to {@link me.cortex.jarscanner.NestedArchives#MAX_DEPTH}
-     * levels. An archive that is too large, too deep, or cannot be read is itself a HIGH
-     * finding, since its content would otherwise go unscanned.
+     * levels. The archive is copied to a temporary file and opened by its central directory, as
+     * loaders open it. An archive that is too large, too deep, or cannot be opened is itself a
+     * HIGH finding, since its content would otherwise go unscanned.
      *
-     * @param data       the archive's bytes, or {@code null} when it was over a size limit or
-     *                   could not be read
+     * @param container  the archive holding it
+     * @param entry      its entry there
      * @param label      where it is, as {@code inner.jar} or {@code inner.jar!deeper.jar}
      * @param depth      its nesting level, 1 for an entry of the top-level file
      * @param budget     nested bytes still allowed for the top-level file
@@ -653,50 +647,68 @@ public final class SupplementalScanner
      * @param fileSha256 the top-level file's hash
      * @param findings   where findings go
      */
-    static void scanNestedArchive( byte[] data, String label, int depth, long[] budget, Path jarPath,
-                                   Lazy fileSha256, List< Finding > findings )
+    static void scanNestedArchive( java.util.zip.ZipFile container, java.util.zip.ZipEntry entry, String label,
+                                   int depth, long[] budget, Path jarPath, Lazy fileSha256,
+                                   List< Finding > findings )
     {
-        if ( data == null || depth > me.cortex.jarscanner.NestedArchives.MAX_DEPTH ) {
-            findings.add( new Finding( Severity.HIGH, Kind.NESTED_ARCHIVE_NOT_SCANNED,
-                    jarPath, fileSha256.get(), null, label,
-                    "nested archive too large, too deeply nested or unreadable, so not scanned: " + label ) );
+        if ( depth > me.cortex.jarscanner.NestedArchives.MAX_DEPTH ) {
+            notScanned( label, "nested too deeply", jarPath, fileSha256, findings );
             return;
         }
         String leaf = label.substring( label.lastIndexOf( '!' ) + 1 );
         leaf = leaf.substring( leaf.lastIndexOf( '/' ) + 1 );
         boolean isNativesJar = NATIVES_JAR_FILENAME.matcher( leaf ).matches();
-        try ( java.util.zip.ZipInputStream zin =
-                      new java.util.zip.ZipInputStream( new java.io.ByteArrayInputStream( data ) ) ) {
-            java.util.zip.ZipEntry entry;
-            while ( ( entry = zin.getNextEntry() ) != null ) {
-                if ( entry.isDirectory() ) {
-                    continue;
-                }
-                String name = entry.getName();
-                String shown = label + "!" + name;
-                if ( !needsBytes( name ) ) {
-                    checkEntry( name, shown, () -> new byte[ 0 ], isNativesJar, jarPath, fileSha256, findings );
-                    continue;
-                }
-                byte[] bytes = me.cortex.jarscanner.NestedArchives.readCapped( zin, budget );
-                if ( me.cortex.jarscanner.NestedArchives.isNestedArchive( name ) ) {
-                    scanNestedArchive( bytes, shown, depth + 1, budget, jarPath, fileSha256, findings );
-                }
-                else if ( bytes == null ) {
-                    findings.add( new Finding( Severity.HIGH, Kind.NESTED_ARCHIVE_NOT_SCANNED,
-                            jarPath, fileSha256.get(), null, shown,
-                            "entry of a nested archive too large to scan: " + shown ) );
-                }
-                else {
-                    checkEntry( name, shown, () -> bytes, isNativesJar, jarPath, fileSha256, findings );
+        Path tmp = null;
+        try {
+            try ( InputStream in = container.getInputStream( entry ) ) {
+                tmp = me.cortex.jarscanner.NestedArchives.spill( in, budget );
+            }
+            if ( tmp == null ) {
+                notScanned( label, "too large", jarPath, fileSha256, findings );
+                return;
+            }
+            try ( java.util.zip.ZipFile zip = new java.util.zip.ZipFile( tmp.toFile() ) ) {
+                for ( java.util.zip.ZipEntry inner : Collections.list( zip.entries() ) ) {
+                    if ( inner.isDirectory() ) {
+                        continue;
+                    }
+                    String name = inner.getName();
+                    String shown = label + "!" + name;
+                    if ( me.cortex.jarscanner.NestedArchives.isNestedArchive( name ) ) {
+                        scanNestedArchive( zip, inner, shown, depth + 1, budget, jarPath, fileSha256, findings );
+                        continue;
+                    }
+                    if ( !needsBytes( name ) ) {
+                        continue;
+                    }
+                    byte[] bytes;
+                    try ( InputStream in = zip.getInputStream( inner ) ) {
+                        bytes = me.cortex.jarscanner.NestedArchives.readCapped( in, budget );
+                    }
+                    if ( bytes == null ) {
+                        notScanned( shown, "too large", jarPath, fileSha256, findings );
+                    }
+                    else {
+                        checkEntry( name, shown, () -> bytes, isNativesJar, jarPath, fileSha256, findings );
+                    }
                 }
             }
         }
-        catch ( IOException | RuntimeException e ) {
-            findings.add( new Finding( Severity.HIGH, Kind.NESTED_ARCHIVE_NOT_SCANNED,
-                    jarPath, fileSha256.get(), null, label,
-                    "nested archive could not be read, so not scanned: " + label ) );
+        catch ( Throwable e ) {
+            // Including errors such as running out of memory: the archive was not scanned.
+            notScanned( label, "could not be read", jarPath, fileSha256, findings );
         }
+        finally {
+            me.cortex.jarscanner.NestedArchives.delete( tmp );
+        }
+    }
+
+    private static void notScanned( String label, String why, Path jarPath, Lazy fileSha256,
+                                    List< Finding > findings )
+    {
+        findings.add( new Finding( Severity.HIGH, Kind.NESTED_ARCHIVE_NOT_SCANNED,
+                jarPath, fileSha256.get(), null, label,
+                "nested archive " + why + ", so not scanned: " + label ) );
     }
 
     /** Whether a check reads this entry's bytes (classes, archives, flagged file types). */

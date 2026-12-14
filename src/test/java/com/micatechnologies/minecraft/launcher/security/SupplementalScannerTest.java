@@ -685,6 +685,30 @@ class SupplementalScannerTest
     }
 
     @Test
+    void scanJar_findsAWebhookInANestedJarWithJunkInFront( @TempDir Path tmp ) throws IOException
+    {
+        String webhook = "https://discord.com/api/webhooks/111111111111111111/AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
+        byte[] zipped = me.cortex.jarscanner.NestedArchiveScanTest.zip( "com/evil/Stealer.class",
+                classWithLdcString( "com/evil/Stealer", webhook ) );
+        byte[] inner = new byte[ zipped.length + 1 ];
+        System.arraycopy( zipped, 0, inner, 1, zipped.length );
+        Path jarPath = buildJar( tmp, "mod.jar", Map.of( "META-INF/jarjar/lib.jar", inner ) );
+
+        List< SupplementalScanner.Finding > findings = scan( jarPath );
+        assertEquals( 1, findings.size(), findings.toString() );
+        assertEquals( SupplementalScanner.Kind.DISCORD_WEBHOOK_URL, findings.get( 0 ).kind() );
+    }
+
+    @Test
+    void scanJar_flagsANestedArchiveThatIsNotAnArchive( @TempDir Path tmp ) throws IOException
+    {
+        Path jarPath = buildJar( tmp, "mod.jar", Map.of( "META-INF/jars/lib.jar", new byte[] { 1, 2, 3 } ) );
+        List< SupplementalScanner.Finding > findings = scan( jarPath );
+        assertEquals( 1, findings.size(), findings.toString() );
+        assertEquals( SupplementalScanner.Kind.NESTED_ARCHIVE_NOT_SCANNED, findings.get( 0 ).kind() );
+    }
+
+    @Test
     void scanJar_leavesACleanNestedJarAlone( @TempDir Path tmp ) throws IOException
     {
         byte[] inner = me.cortex.jarscanner.NestedArchiveScanTest.zip( "com/ok/Fine.class",
