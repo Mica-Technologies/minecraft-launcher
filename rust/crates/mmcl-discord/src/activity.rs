@@ -97,15 +97,27 @@ pub fn form_encode(s: &str) -> String {
     url::form_urlencoded::byte_serialize(s.as_bytes()).collect()
 }
 
-/// `mmcl://join?url=<form-encoded manifest URL>`, or `None` for a missing or blank URL.
+/// `mmcl://join?url=<form-encoded manifest URL>`, or `None` unless the URL is an https
+/// address with a host and no user name or password: a local file path is no use to anyone
+/// else and can name the user's account folder, so it is never shared.
 pub fn build_invite_link(manifest_url: &str) -> Option<String> {
-    if is_blank(manifest_url) {
+    if !is_shareable_manifest_url(manifest_url) {
         return None;
     }
     Some(format!(
         "{URL_SCHEME_PREFIX}join?url={}",
         form_encode(manifest_url)
     ))
+}
+
+/// Whether a manifest URL may go into an invite: https, with a host, without user info.
+pub fn is_shareable_manifest_url(manifest_url: &str) -> bool {
+    url::Url::parse(manifest_url.trim()).is_ok_and(|u| {
+        u.scheme() == "https"
+            && u.host_str().is_some_and(|h| !h.is_empty())
+            && u.username().is_empty()
+            && u.password().is_none()
+    })
 }
 
 /// The invite link for a pack. `vanilla_version` is the pack's Minecraft version when it is a
@@ -207,6 +219,18 @@ mod tests {
         );
         assert_eq!(build_invite_link(""), None);
         assert_eq!(build_invite_link("   "), None);
+        // Only https addresses with a host and no user info are shared.
+        for not_shared in [
+            r"C:Usersalice.micaimported-manifestsp.mmcjson",
+            "file:///home/alice/p.mmcjson",
+            "http://example.com/p.json",
+            "https://alice:pw@example.com/p.json",
+            "https://alice@example.com/p.json",
+        ] {
+            assert_eq!(build_invite_link(not_shared), None, "{not_shared}");
+            assert_eq!(build_join_secret(not_shared), None, "{not_shared}");
+            assert_eq!(build_invite_link_from_pack(None, Some(not_shared)), None);
+        }
     }
 
     #[test]
@@ -228,16 +252,26 @@ mod tests {
 
     #[test]
     fn join_secret_respects_the_128_byte_limit() {
-        let prefix_len = "mmcl://join?url=".len();
-        let fits = "a".repeat(DISCORD_SECRET_MAX_BYTES - prefix_len);
+        // "https://" encodes to "https%3A%2F%2F" (14 bytes).
+        let prefix_len = "mmcl://join?url=https%3A%2F%2F".len();
+        let fits = format!(
+            "https://{}",
+            "a".repeat(DISCORD_SECRET_MAX_BYTES - prefix_len)
+        );
         assert_eq!(
             build_join_secret(&fits).map(|s| s.len()),
             Some(DISCORD_SECRET_MAX_BYTES)
         );
-        let too_long = "a".repeat(DISCORD_SECRET_MAX_BYTES - prefix_len + 1);
+        let too_long = format!(
+            "https://{}",
+            "a".repeat(DISCORD_SECRET_MAX_BYTES - prefix_len + 1)
+        );
         assert_eq!(build_join_secret(&too_long), None);
         // Encoding expansion counts: 40 slashes become 120 bytes.
-        assert_eq!(build_join_secret(&"/".repeat(40)), None);
+        assert_eq!(
+            build_join_secret(&format!("https://h{}", "/".repeat(40))),
+            None
+        );
         assert_eq!(build_join_secret(""), None);
     }
 }
