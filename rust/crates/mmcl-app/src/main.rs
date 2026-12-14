@@ -19,6 +19,7 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
 mod bundled;
+mod core_dumps;
 mod deeplink;
 mod detail_hooks;
 mod dialogs;
@@ -54,6 +55,9 @@ fn run() -> i32 {
     // vendor SDK DLLs by name, and every helper below runs in its own process.
     #[cfg(windows)]
     mmcl_platform::win::harden_dll_search();
+    // No core dumps of this process on Linux and macOS (it will hold sign-in tokens); before
+    // any helper or the session loads one. Best effort: startup never stops for it.
+    let _ = core_dumps::disable();
 
     let cl = CommandLine::from_env();
 
