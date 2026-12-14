@@ -340,8 +340,11 @@ fn scan_archive<R: Read + Seek>(
     nest: &mut Nesting,
 ) -> bool {
     for i in 0..zip.len() {
-        let name = match zip.by_index_raw(i) {
-            Ok(e) => e.name().to_owned(),
+        let name = match zip
+            .by_index_raw(i)
+            .and_then(|e| e.name().map(|n| n.into_owned()))
+        {
+            Ok(n) => n,
             Err(e) => {
                 missed.push(label.to_string());
                 log(&tf!("scan.neko.jarFailed", label, e.to_string()));

@@ -38,7 +38,10 @@ static JAR_ARG: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r#"(?i)-jar\s+([^\s"]+\.jar)"#).expect("valid regex"));
 
 fn names<R: Read + Seek>(zip: &::zip::ZipArchive<R>) -> Vec<String> {
-    zip.file_names().map(|n| n.replace('\\', "/")).collect()
+    zip.file_names()
+        .filter_map(Result::ok)
+        .map(|n| n.replace('\\', "/"))
+        .collect()
 }
 
 fn is_top_level_jar(n: &str) -> bool {
@@ -110,7 +113,9 @@ pub fn detect_loader(jar_bytes: &[u8]) -> Option<LoaderInfo> {
         let Ok(mut e) = z.by_index(i) else {
             continue;
         };
-        let name = e.name().to_string();
+        let Ok(name) = e.name().map(|n| n.into_owned()) else {
+            continue;
+        };
         if name == "fmlversion.properties" {
             let mut buf = Vec::new();
             let _ = (&mut e).take(MAX_SMALL_ENTRY_BYTES).read_to_end(&mut buf);

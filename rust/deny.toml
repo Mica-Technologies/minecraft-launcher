@@ -18,16 +18,6 @@ targets = [
 # version fails the check until it is fixed or listed here with a reason.
 yanked = "deny"
 ignore = [
-    # zip 2.x: these concern ZipArchive::extract, ZipStreamReader and AES-encrypted entries.
-    # The launcher extracts entry by entry through its own path checks, never calls extract or
-    # the stream reader, and builds zip without the aes-crypto feature. No 2.x release fixes
-    # them; moving to zip 3+ clears them.
-    { id = "RUSTSEC-2026-0367", reason = "zip extract() is not used" },
-    { id = "RUSTSEC-2026-0368", reason = "zip extract() is not used" },
-    { id = "RUSTSEC-2026-0369", reason = "zip extract() and ZipStreamReader are not used" },
-    { id = "RUSTSEC-2026-0429", reason = "zip extract() is not used" },
-    { id = "RUSTSEC-2026-0545", reason = "zip is built without aes-crypto" },
-    { id = "RUSTSEC-2026-0548", reason = "zip ZipStreamReader is not used" },
     # chrono is marked unmaintained and there is no maintained release to move to yet.
     { id = "RUSTSEC-2026-0543", reason = "chrono unmaintained; no replacement release yet" },
 ]

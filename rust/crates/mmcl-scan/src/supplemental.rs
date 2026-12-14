@@ -506,8 +506,11 @@ fn scan_archive<R: Read + Seek>(
 ) {
     for i in 0..zip.len() {
         // The name comes from the raw entry, which needs no decryption or decompression.
-        let name = match zip.by_index_raw(i) {
-            Ok(e) => e.name().to_owned(),
+        let name = match zip
+            .by_index_raw(i)
+            .and_then(|e| e.name().map(|n| n.into_owned()))
+        {
+            Ok(n) => n,
             Err(_) => continue,
         };
         if name.ends_with('/') {

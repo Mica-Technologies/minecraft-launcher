@@ -27,7 +27,10 @@ fn open(jar: &Path) -> io::Result<ZipArchive<BufReader<File>>> {
 
 /// Every entry name in `jar` (built once per installer; Java reopened the jar per probe).
 pub fn entry_names(jar: &Path) -> io::Result<HashSet<String>> {
-    Ok(open(jar)?.file_names().map(str::to_string).collect())
+    open(jar)?
+        .file_names()
+        .map(|n| n.map(|n| n.into_owned()).map_err(zip_err))
+        .collect()
 }
 
 /// The largest single entry [`read_entry`] inflates (the declared size is never trusted).

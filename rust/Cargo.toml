@@ -42,7 +42,7 @@ uuid = { version = "1", features = ["v4", "serde"] }
 url = "2"
 regex = "1"
 chrono = { version = "0.4", features = ["serde"] }
-zip = { version = "2", default-features = false, features = ["deflate"] }
+zip = { version = "9", default-features = false, features = ["deflate"] }
 flate2 = "1"
 tar = "0.4"
 tempfile = "3"

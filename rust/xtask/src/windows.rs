@@ -498,7 +498,7 @@ mod tests {
         let mut archive = zip::ZipArchive::new(std::fs::File::open(&zip_path).unwrap()).unwrap();
         assert_eq!(archive.len(), 1);
         assert_eq!(
-            archive.by_index(0).unwrap().name(),
+            archive.by_index(0).unwrap().name().unwrap(),
             "App (Rust)/App (Rust).exe"
         );
     }

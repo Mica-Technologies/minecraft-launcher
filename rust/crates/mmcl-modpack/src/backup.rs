@@ -224,7 +224,7 @@ mod tests {
         assert_eq!(z.file_name().unwrap(), "2026-11-07--10-20-30.zip");
         let mut a = zip::ZipArchive::new(File::open(&z).unwrap()).unwrap();
         let names: Vec<String> = (0..a.len())
-            .map(|i| a.by_index(i).unwrap().name().to_string())
+            .map(|i| a.by_index(i).unwrap().name().unwrap().to_string())
             .collect();
         assert_eq!(names, ["config/a.cfg", "config/sub/", "config/sub/b.cfg"]);
         let p2 = BackupPolicy {

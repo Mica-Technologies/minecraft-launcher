@@ -49,7 +49,10 @@ fn backup_top_dirs(zip_path: &Path) -> std::io::Result<Vec<String>> {
     let mut tops: Vec<String> = Vec::new();
     for i in 0..zip.len() {
         let entry = zip.by_index(i).map_err(std::io::Error::other)?;
-        let name = entry.name().replace('\\', "/");
+        let name = entry
+            .name()
+            .map_err(std::io::Error::other)?
+            .replace('\\', "/");
         // Only entries inside a folder count: a loose `config` file is not the folder.
         if let Some((top, _)) = name.split_once('/')
             && RESTORABLE_DIRS.contains(&top)

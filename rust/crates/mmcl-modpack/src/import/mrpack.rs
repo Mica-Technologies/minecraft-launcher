@@ -310,7 +310,10 @@ pub fn override_contents<R: Read + Seek>(zip: &mut ::zip::ZipArchive<R>) -> Vec<
             continue;
         };
         // Matched as [`extract_overrides`] matches it: by the raw entry name.
-        let name = e.name();
+        let Ok(name) = e.name() else {
+            continue;
+        };
+        let name: &str = &name;
         if name.ends_with('/') || crate::ziputil::is_launcher_state_file(name) {
             continue;
         }

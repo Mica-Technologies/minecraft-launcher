@@ -150,7 +150,10 @@ pub fn of_zip(path: &Path, extracted: impl Fn(&str) -> Option<String>) -> io::Re
         let Ok(e) = zip.by_index_raw(i) else {
             continue;
         };
-        let name = e.name().replace('\\', "/");
+        let Ok(name) = e.name() else {
+            continue;
+        };
+        let name = name.replace('\\', "/");
         if name.ends_with('/') || crate::ziputil::is_launcher_state_file(&name) {
             continue;
         }

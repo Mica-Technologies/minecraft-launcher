@@ -118,7 +118,7 @@ pub fn extract_zip_reader<R: Read + Seek>(
     for (_, index) in order {
         let (name, is_dir, mode) = {
             let raw = zip.by_index_raw(index)?;
-            (raw.name().to_owned(), raw.is_dir(), raw.unix_mode())
+            (raw.name()?.into_owned(), raw.is_dir(), raw.unix_mode())
         };
         let special = mode
             .filter(|m| m & S_IFMT == S_IFLNK)

@@ -56,7 +56,9 @@ pub fn strip_signing(jar: &Path) -> io::Result<bool> {
         return Ok(false);
     }
     let mut archive = ZipArchive::new(BufReader::new(File::open(jar)?)).map_err(zip_err)?;
-    let signed = archive.file_names().any(is_signature_file);
+    let signed = archive
+        .file_names()
+        .any(|n| n.is_ok_and(|n| is_signature_file(&n)));
     if !signed {
         return Ok(false);
     }
@@ -93,7 +95,7 @@ fn write_stripped<R: Read + Seek>(archive: &mut ZipArchive<R>, temp: &Path) -> i
     let mut manifest_written = false;
     for index in 0..archive.len() {
         let mut entry = archive.by_index(index).map_err(zip_err)?;
-        let name = entry.name().to_owned();
+        let name = entry.name().map_err(zip_err)?.into_owned();
         if is_signature_file(&name) {
             continue;
         }

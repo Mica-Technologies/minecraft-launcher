@@ -43,7 +43,7 @@ pub fn extract_jar_reader<R: Read + Seek>(
     for index in 0..zip.len() {
         let (name, is_dir) = {
             let raw = zip.by_index_raw(index)?;
-            (raw.name().to_owned(), raw.is_dir())
+            (raw.name()?.into_owned(), raw.is_dir())
         };
         if name.contains("META-INF") {
             continue;

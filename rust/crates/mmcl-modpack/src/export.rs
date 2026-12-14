@@ -317,7 +317,7 @@ mod tests {
         assert_eq!(last, 3);
         let mut z = zip::ZipArchive::new(File::open(&out).unwrap()).unwrap();
         let names: Vec<String> = (0..z.len())
-            .map(|i| z.by_index(i).unwrap().name().to_string())
+            .map(|i| z.by_index(i).unwrap().name().unwrap().to_string())
             .collect();
         assert_eq!(
             names,

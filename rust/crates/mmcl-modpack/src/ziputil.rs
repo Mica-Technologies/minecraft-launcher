@@ -150,7 +150,7 @@ pub fn extract_bounded<R: Read + Seek>(
     let mut total = 0u64;
     for i in 0..zip.len() {
         let mut entry = zip.by_index(i).map_err(io::Error::other)?;
-        let raw = entry.name().to_string();
+        let raw = entry.name().map_err(io::Error::other)?.into_owned();
         let name = raw.replace('\\', "/");
         let target = resolve_entry(&base, &name)
             .ok_or_else(|| io::Error::other(tf!("importer.error.entryEscapes", &raw)))?;
