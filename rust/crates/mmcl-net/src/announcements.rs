@@ -3,10 +3,11 @@
 //! Remote announcements and kill switches (`AnnouncementManager`).
 //!
 //! `announce.json` carries `login`, `home`, `config`, `modpacksedit` (strings) and
-//! `disableGameplay`, `disableModpacksEdit` (booleans). Each key present overwrites its field;
-//! missing keys keep the previous value. A `rust` block may override any of the six for this
-//! launcher and carries an `endOfLife` notice (parsed, not shown); the `java` block is never
-//! read. A wrong-typed key is skipped on its own. [`Announcements::start_check_async`] is idempotent
+//! `disableGameplay`, `disableModpacksEdit` (booleans). Each fetched file replaces the whole
+//! state (a key it lacks, or has with the wrong type, is ""/false); a failed fetch keeps the
+//! previous one. A `rust` block may override any of the six for this launcher and carries an
+//! `endOfLife` notice (parsed, not shown); the `java` block is never read.
+//! [`Announcements::start_check_async`] is idempotent
 //! while a fetch is in flight; [`Announcements::check_future`] returns the last one so a screen
 //! can re-render when it settles. Dismissals last for the session and are keyed by the exact
 //! text, so a changed announcement shows again.
@@ -47,20 +48,17 @@ pub struct AnnouncementState {
 pub struct AnnouncementParseError(pub String);
 
 fn as_string(v: &Value, key: &str) -> Result<String, AnnouncementParseError> {
-    // Gson's `getAsString` accepts any primitive.
+    // Strict, as both launchers read the file: only a JSON string is text.
     match v {
         Value::String(s) => Ok(s.clone()),
-        Value::Number(n) => Ok(n.to_string()),
-        Value::Bool(b) => Ok(b.to_string()),
         _ => Err(AnnouncementParseError(format!("{key} is not a string"))),
     }
 }
 
 fn as_bool(v: &Value, key: &str) -> Result<bool, AnnouncementParseError> {
-    // Gson's `getAsBoolean`: a boolean, or a string that is "true" in any case.
+    // Strict: only a JSON boolean (a string "true" is ignored).
     match v {
         Value::Bool(b) => Ok(*b),
-        Value::String(s) => Ok(s.eq_ignore_ascii_case("true")),
         _ => Err(AnnouncementParseError(format!("{key} is not a boolean"))),
     }
 }
@@ -137,32 +135,37 @@ impl EndOfLife {
 }
 
 impl AnnouncementState {
-    /// Applies `body`: the top-level keys present, in Java's order, then the same keys from
-    /// this launcher's own block ([`LAUNCHER_BLOCK`]), each of which replaces the top-level
-    /// value (an empty string clears the text). The end-of-life notice comes from the block
-    /// only. A key of the wrong type is skipped on its own; a block that is not an object is
-    /// ignored. Only a body that is not a JSON object fails.
+    /// Replaces the whole state with `body`'s: the six top-level keys (a missing, null or
+    /// wrong-typed one is ""/false), then the same keys from this launcher's own block
+    /// ([`LAUNCHER_BLOCK`]), each of which replaces the top-level value (an empty string clears
+    /// the text; a null or wrong-typed one keeps the top-level value). The end-of-life notice
+    /// comes from the block only. A block that is not an object is ignored. Types are strict:
+    /// text must be a JSON string and switches JSON booleans. A body that is not a JSON object
+    /// fails and changes nothing.
     pub fn apply_json(&mut self, body: &str) -> Result<(), AnnouncementParseError> {
         let v: Value =
             serde_json::from_str(body).map_err(|e| AnnouncementParseError(e.to_string()))?;
         let Value::Object(map) = v else {
             return Err(AnnouncementParseError("not a JSON object".into()));
         };
-        self.apply_keys(&map);
+        let mut next = AnnouncementState::default();
+        next.apply_keys(&map);
         let block = match map.get(LAUNCHER_BLOCK) {
             Some(Value::Object(b)) => Some(b),
             _ => None,
         };
         if let Some(b) = block {
-            self.apply_keys(b);
+            next.apply_keys(b);
         }
-        self.end_of_life = block
+        next.end_of_life = block
             .and_then(|b| b.get("endOfLife"))
             .and_then(EndOfLife::from_value);
+        *self = next;
         Ok(())
     }
 
-    /// The six announcement keys present in `map`; a wrong-typed one is logged and skipped.
+    /// The six announcement keys of the right type in `map`; a wrong-typed one is logged and
+    /// leaves its value as it was.
     fn apply_keys(&mut self, map: &serde_json::Map<String, Value>) {
         fn set<T>(slot: &mut T, r: Result<T, AnnouncementParseError>) {
             match r {
@@ -311,34 +314,38 @@ mod tests {
     use super::*;
 
     #[test]
-    fn present_keys_overwrite_and_missing_keys_keep_previous_values() {
+    fn each_file_replaces_the_whole_state() {
         let mut s = AnnouncementState::default();
         s.apply_json(r#"{"login":"Maintenance tonight","disableGameplay":true}"#)
             .unwrap();
         assert_eq!(s.login, "Maintenance tonight");
         assert!(s.disable_gameplay);
-        s.apply_json(r#"{"home":"Welcome","disableGameplay":false}"#)
-            .unwrap();
-        assert_eq!(s.login, "Maintenance tonight");
+        s.apply_json(r#"{"home":"Welcome"}"#).unwrap();
+        assert_eq!(s.login, "", "a key the new file lacks resets");
         assert_eq!(s.home, "Welcome");
         assert!(!s.disable_gameplay);
         assert!(!s.disable_modpacks_edit);
     }
 
     #[test]
-    fn bad_documents_fail_and_a_wrong_typed_key_is_skipped_alone() {
+    fn a_failed_file_keeps_the_state_and_wrong_types_fall_back_alone() {
         let mut s = AnnouncementState::default();
+        s.apply_json(r#"{"home":"kept","disableGameplay":true}"#)
+            .unwrap();
         assert!(s.apply_json("not json").is_err());
         assert!(s.apply_json("[1]").is_err());
-        s.apply_json(r#"{"home":"kept"}"#).unwrap();
+        assert_eq!(s.home, "kept");
+        assert!(s.disable_gameplay);
         s.apply_json(
-            r#"{"login":"a","home":{"x":1},"disableGameplay":[true],"config":"c","disableModpacksEdit":true}"#,
+            r#"{"login":"a","home":{"x":1},"config":5,"modpacksedit":null,
+                "disableGameplay":"true","disableModpacksEdit":true}"#,
         )
         .unwrap();
         assert_eq!(s.login, "a");
-        assert_eq!(s.home, "kept");
-        assert!(!s.disable_gameplay);
-        assert_eq!(s.config, "c");
+        assert_eq!(s.home, "", "an object is not text");
+        assert_eq!(s.config, "", "a number is not text");
+        assert_eq!(s.modpacks_edit, "");
+        assert!(!s.disable_gameplay, "a string \"true\" is not a boolean");
         assert!(s.disable_modpacks_edit);
     }
 
@@ -368,13 +375,17 @@ mod tests {
             assert_eq!(s.home, "h");
         }
         let mut s = AnnouncementState::default();
-        s.apply_json(r#"{"home":"h","rust":{"home":5,"config":{"x":1}}}"#)
-            .unwrap();
+        s.apply_json(
+            r#"{"home":"h","config":"c","disableGameplay":true,
+                "rust":{"home":5,"config":null,"disableGameplay":"false"}}"#,
+        )
+        .unwrap();
         assert_eq!(
-            s.home, "5",
-            "a primitive reads as text, as at the top level"
+            s.home, "h",
+            "a wrong-typed block key keeps the top-level value"
         );
-        assert_eq!(s.config, "");
+        assert_eq!(s.config, "c", "so does a null one");
+        assert!(s.disable_gameplay);
     }
 
     #[test]
