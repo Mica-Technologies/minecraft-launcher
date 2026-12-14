@@ -243,8 +243,13 @@ public final class TechnicServerZipImporter
         // Compute the install folder using the same sanitization rule
         // GameModPack.getPackSanitizedName applies, so the regular install
         // pipeline's getPackRootFolder() resolves to where we extracted to.
-        String sanitized = packName.replaceAll( "[^a-zA-Z0-9]", "" );
-        if ( sanitized.isEmpty() ) sanitized = "TechnicPack";
+        // The name comes from the file name. One with no ASCII letter or digit cannot name a
+        // pack folder, so the pack takes a plain name instead (in the manifest too, so the
+        // runtime resolves the same folder).
+        if ( !com.micatechnologies.minecraft.launcher.game.modpack.GameModPackMetadata.isUsablePackName( packName ) ) {
+            packName = "Technic Pack";
+        }
+        String sanitized = com.micatechnologies.minecraft.launcher.game.modpack.GameModPackMetadata.sanitizePackName( packName );
         Path installFolder = Path.of( LocalPathManager.getLauncherModpackFolderPath(), sanitized );
 
         try ( ZipFile zip = new ZipFile( zipFile ) ) {
@@ -360,6 +365,11 @@ public final class TechnicServerZipImporter
             Path target = destNormalized.resolve( name ).normalize();
             if ( !target.startsWith( destNormalized ) ) {
                 throw new IOException( LocalizationManager.format( "importer.error.entryEscapes", name ) );
+            }
+            // The pack root's dot-names and launcher-filled folders (bin, libraries, ...) are the
+            // launcher's own; an archive never gets to supply them.
+            if ( !com.micatechnologies.minecraft.launcher.game.modpack.PackPathPolicy.isPackWritable( name ) ) {
+                continue;
             }
             if ( entry.isDirectory() ) {
                 Files.createDirectories( target );

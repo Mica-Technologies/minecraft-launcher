@@ -167,14 +167,16 @@ public final class ModpackZipImporter
             if ( packName == null || packName.isBlank() ) {
                 throw new ImportException( LocalizationManager.get( "zipImporter.error.noPackName" ) );
             }
+            if ( !com.micatechnologies.minecraft.launcher.game.modpack.GameModPackMetadata.isUsablePackName( packName ) ) {
+                throw new ImportException( LocalizationManager.format( "modpack.error.nameNotUsable", packName ) );
+            }
 
             // Step 3: compute install folder. Mirrors GameModPack.getPackSanitizedName
             // and GameModPackMetadata.getPackRootFolder. Done here (rather than
             // delegating to GameModPack) so we can extract before the manager
             // sees the manifest — the regular install path verifies mod files
             // exist, and they need to be in place by then.
-            String sanitized = packName.replaceAll( "[^a-zA-Z0-9]", "" );
-            if ( sanitized.isEmpty() ) sanitized = "ImportedPack";
+            String sanitized = com.micatechnologies.minecraft.launcher.game.modpack.GameModPackMetadata.sanitizePackName( packName );
             Path installFolder = Path.of( LocalPathManager.getLauncherModpackFolderPath(), sanitized );
             Files.createDirectories( installFolder );
 
@@ -255,6 +257,11 @@ public final class ModpackZipImporter
                 // Path traversal attempt — bail loudly rather than silently
                 // skip so the user knows something is off with the ZIP.
                 throw new IOException( LocalizationManager.format( "importer.error.entryEscapes", name ) );
+            }
+            // The pack root's dot-names and launcher-filled folders (bin, libraries, ...) are the
+            // launcher's own; an archive never gets to supply them.
+            if ( !com.micatechnologies.minecraft.launcher.game.modpack.PackPathPolicy.isPackWritable( name ) ) {
+                continue;
             }
             if ( entry.isDirectory() ) {
                 Files.createDirectories( target );

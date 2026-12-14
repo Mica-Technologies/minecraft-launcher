@@ -136,6 +136,13 @@ class GameModPackLauncher
     private Process lastLaunchedProcess = null;
 
     /**
+     * The pack's verify/scan state as it was on disk before this prepare run downloaded
+     * anything. The scan decision uses this copy, never a re-read: files the content sync
+     * writes into the pack root must not be able to vouch for a scan that never ran.
+     */
+    private volatile VerifyState scanStateAtStart = null;
+
+    /**
      * Dedicated daemon pool for the parallel pre-launch I/O branches (modpack
      * content / Forge libs / MC libs + JRE). Those branches block for
      * seconds-to-minutes on HTTP and {@code awaitTermination}; running them on
@@ -325,6 +332,7 @@ class GameModPackLauncher
         // security scan treats the pack as changed. Captured once so the decision and the sidecar
         // written after a successful verify agree even if the player toggles mid-launch.
         final String fingerprint = pack.getVerifyFingerprint();
+        scanStateAtStart = VerifyState.loadForPack( pack );
         final LaunchVerifyMode chosenMode = decideLaunchVerifyMode( fingerprint );
         Logger.logDebug( LocalizationManager.format( "log.gameModPackLauncher.verifyMode", pack.getPackName(), chosenMode ) );
         LaunchPrepareContext prevContext = pack.getPrepareContext();
@@ -427,6 +435,7 @@ class GameModPackLauncher
         LaunchPrepareContext prevContext = pack.getPrepareContext();
         pack.setPrepareContext( LaunchPrepareContext.fullVerify() );
         try {
+            scanStateAtStart = VerifyState.loadForPack( pack );
             final String fingerprint = pack.getVerifyFingerprint();
             buildClasspathInner();
             if ( fingerprint != null ) {
@@ -1094,8 +1103,8 @@ class GameModPackLauncher
         final com.micatechnologies.minecraft.launcher.game.modpack.ScanFrequency effective =
                 com.micatechnologies.minecraft.launcher.config.ConfigManager
                         .effectiveScanFrequencyForPack( pack.getManifestUrl() );
-        final com.micatechnologies.minecraft.launcher.game.modpack.VerifyState lastState =
-                com.micatechnologies.minecraft.launcher.game.modpack.VerifyState.loadForPack( pack );
+        // The state captured before the content sync, not a fresh read (see scanStateAtStart).
+        final com.micatechnologies.minecraft.launcher.game.modpack.VerifyState lastState = scanStateAtStart;
         final String currentManifestSha256 = pack.getVerifyFingerprint();
         if ( !com.micatechnologies.minecraft.launcher.game.modpack.ScanFrequency.shouldScan(
                 effective, lastState, currentManifestSha256 ) ) {

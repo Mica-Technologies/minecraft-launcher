@@ -121,6 +121,9 @@ public final class MmcjsonImporter
         if ( packName == null || packName.isBlank() ) {
             throw new ImportException( LocalizationManager.get( "mmcjsonImporter.error.noPackName" ) );
         }
+        if ( !com.micatechnologies.minecraft.launcher.game.modpack.GameModPackMetadata.isUsablePackName( packName ) ) {
+            throw new ImportException( LocalizationManager.format( "modpack.error.nameNotUsable", packName ) );
+        }
 
         Path manifestPath;
         try {

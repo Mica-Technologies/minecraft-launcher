@@ -18,6 +18,7 @@
 package com.micatechnologies.minecraft.launcher.game.modpack;
 
 import com.micatechnologies.minecraft.launcher.consts.localization.LocalizationManager;
+import com.micatechnologies.minecraft.launcher.exceptions.ModpackException;
 import com.micatechnologies.minecraft.launcher.utilities.JSONUtilities;
 import com.micatechnologies.minecraft.launcher.files.LocalPathManager;
 import com.micatechnologies.minecraft.launcher.files.Logger;
@@ -226,6 +227,10 @@ public class GameModPackFetcher
                 }
             }
             gameModPack = JSONUtilities.getGson().fromJson( manifestBody, GameModPack.class );
+            if ( gameModPack == null || !GameModPackMetadata.isUsablePackName( gameModPack.getPackName() ) ) {
+                throw new ModpackException( LocalizationManager.format( "modpack.error.nameNotUsable",
+                        gameModPack == null ? "" : String.valueOf( gameModPack.getPackName() ) ) );
+            }
             // Capture manifest body hash for fast-path verify decisions (see VerifyState).
             gameModPack.setManifestContentSha256( VerifyState.computeManifestSha256( manifestBody ) );
             if ( createEnvironment ) {

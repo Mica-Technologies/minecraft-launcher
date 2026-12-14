@@ -551,7 +551,37 @@ public abstract class GameModPackMetadata
      */
     public String getPackSanitizedName()
     {
-        return getPackName().replaceAll( "[^a-zA-Z0-9]", "" );
+        return sanitizePackName( getPackName() );
+    }
+
+    /**
+     * The folder-safe form of a pack name: its ASCII letters and digits only.
+     *
+     * @param packName a pack name, or {@code null}
+     *
+     * @return the sanitized name, empty for {@code null}
+     *
+     * @since 2026.12
+     */
+    public static String sanitizePackName( String packName )
+    {
+        return packName == null ? "" : packName.replaceAll( "[^a-zA-Z0-9]", "" );
+    }
+
+    /**
+     * Whether a pack name can name a pack folder: at least one ASCII letter or digit.
+     * A name made only of other characters sanitizes to nothing, which would make the
+     * pack's root the shared installs folder itself.
+     *
+     * @param packName a pack name, or {@code null}
+     *
+     * @return {@code true} when the sanitized name is not empty
+     *
+     * @since 2026.12
+     */
+    public static boolean isUsablePackName( String packName )
+    {
+        return !sanitizePackName( packName ).isEmpty();
     }
 
     /**
@@ -621,7 +651,13 @@ public abstract class GameModPackMetadata
     @SuppressWarnings( "WeakerAccess" )
     public String getPackRootFolder()
     {
-        return LocalPathManager.getLauncherModpackFolderPath() + File.separator + getPackSanitizedName();
+        String folderName = getPackSanitizedName();
+        if ( folderName.isEmpty() ) {
+            // Never fall back to the installs folder itself: every other pack lives there.
+            throw new IllegalStateException( LocalizationManager.format( "modpack.error.nameNotUsable",
+                                                                         String.valueOf( getPackName() ) ) );
+        }
+        return LocalPathManager.getLauncherModpackFolderPath() + File.separator + folderName;
     }
 
     /**
