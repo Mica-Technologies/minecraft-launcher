@@ -43,6 +43,7 @@ pub mod images;
 pub mod loading;
 pub mod motion;
 pub mod notify;
+pub mod rtl;
 pub mod scale;
 pub mod screen;
 pub mod step_badge;
