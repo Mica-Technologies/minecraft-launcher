@@ -14,6 +14,7 @@
 //!
 //! The host listens for [`SignInPanelEvent`].
 
+use mmcl_ui_kit::rtl::Direction as _;
 use std::time::{Duration, SystemTime};
 
 use gpui::{
@@ -328,6 +329,7 @@ fn point_row(icon: Icon, title: &str, body: &str, cx: &App) -> impl IntoElement 
     let t = cx.tokens();
     div()
         .flex()
+        .dir_row()
         .items_start()
         .gap(u(12.0))
         .child(
@@ -336,6 +338,7 @@ fn point_row(icon: Icon, title: &str, body: &str, cx: &App) -> impl IntoElement 
                 .size(u(36.0))
                 .rounded_full()
                 .flex()
+                .dir_row()
                 .items_center()
                 .justify_center()
                 .bg(hsla(t.md_primary_container))
@@ -399,6 +402,7 @@ impl SignInPanel {
             .child(
                 div()
                     .flex()
+                    .dir_row()
                     .items_center()
                     .gap(u(10.0))
                     .child(img(mmcl_ui_kit::assets::APP_ICON).size(u(40.0)).flex_none())
@@ -463,7 +467,7 @@ impl SignInPanel {
                         .child(status),
                 )
             })
-            .child(div().flex().child(dismiss))
+            .child(div().flex().dir_row().child(dismiss))
             .into_any_element()
     }
 
@@ -579,6 +583,7 @@ impl SignInPanel {
         div()
             .size_full()
             .flex()
+            .dir_row()
             .items_center()
             .justify_center()
             .gap(u(32.0))
@@ -598,6 +603,7 @@ impl SignInPanel {
                     .child(
                         div()
                             .flex()
+                            .dir_row()
                             .items_center()
                             .gap(u(10.0))
                             .child(
@@ -608,6 +614,7 @@ impl SignInPanel {
                                     .rounded(px(mmcl_theme::shape::MEDIUM))
                                     .bg(hsla(t.md_surface_container_high))
                                     .font_family(mmcl_ui_kit::fonts::MONO_FAMILY)
+                                    .ltr()
                                     .text_size(u(30.0))
                                     .font_weight(gpui::FontWeight::BOLD)
                                     .text_color(hsla(t.color_text))
@@ -652,6 +659,7 @@ impl SignInPanel {
                     .child(
                         div()
                             .flex()
+                            .dir_row()
                             .items_center()
                             .gap(u(8.0))
                             .child(LoadingIndicator::new("signin-device-wait").size(20.0))
@@ -662,7 +670,7 @@ impl SignInPanel {
                                     .child(t!("signIn.deviceCode.waiting").into_owned()),
                             ),
                     )
-                    .child(div().flex().child(cancel_button(cx))),
+                    .child(div().flex().dir_row().child(cancel_button(cx))),
             )
             .child(
                 div()
@@ -723,6 +731,7 @@ fn load_failed_view(cx: &mut Context<SignInPanel>) -> AnyElement {
         .child(
             div()
                 .flex()
+                .dir_row()
                 .gap(u(8.0))
                 .child(
                     Button::new("signin-page-retry")
@@ -778,6 +787,7 @@ impl Render for SignInPanel {
             .max_w(u(1040.0))
             .min_h(u(520.0))
             .flex()
+            .dir_row()
             .rounded(px(mmcl_theme::shape::LARGE))
             .bg(hsla(t.color_surface_elevated))
             .border_1()

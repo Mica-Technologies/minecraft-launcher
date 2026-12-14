@@ -8,6 +8,7 @@
 //! handle swells while pressed. The label sits on the left, the switch at the right edge. Click,
 //! Space, Enter and gamepad A toggle it.
 
+use crate::rtl::Direction as _;
 use std::rc::Rc;
 use std::time::Duration;
 
@@ -148,6 +149,7 @@ impl RenderOnce for HandleAt {
             .rounded_full()
             .bg(hsla(if on { t.md_on_primary } else { t.md_outline }))
             .flex()
+            .dir_row()
             .items_center()
             .justify_center()
             .when(icon_drawn(cross), |el| {
@@ -248,6 +250,7 @@ impl RenderOnce for Switch {
             .child(nav_marker(&focus))
             .py(u(4.0))
             .flex()
+            .dir_row()
             .items_center()
             .gap(u(GAP))
             .when_some(self.label, |el, label| {

@@ -12,6 +12,7 @@ use gpui_component::WindowExt as _;
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::menu::{DropdownMenu as _, PopupMenu, PopupMenuItem};
 use mmcl_i18n::{t, tf};
+use mmcl_ui_kit::rtl::Direction as _;
 use mmcl_ui_kit::theme::{ThemeExt as _, hsla};
 use mmcl_ui_kit::{Avatar, ScreenId, ScreenRequest};
 
@@ -97,6 +98,7 @@ fn account_item(row: AccountRow) -> PopupMenuItem {
         let t = cx.tokens();
         div()
             .flex()
+            .dir_row()
             .items_center()
             .gap(u(6.0))
             .child(
@@ -185,6 +187,7 @@ fn pick_row(
         .id(id)
         .w_full()
         .flex()
+        .dir_row()
         .items_center()
         .gap(u(8.0))
         .px(u(10.0))
@@ -212,6 +215,7 @@ fn switcher_list(rows: Vec<AccountRow>, cx: &App) -> impl IntoElement {
             .child(if row.is_default { "\u{2713}" } else { "" });
         let leading = div()
             .flex()
+            .dir_row()
             .items_center()
             .gap(u(6.0))
             .child(tick)
@@ -299,6 +303,7 @@ pub fn account_chip(id: &'static str, cx: &App) -> impl IntoElement {
         .child(
             div()
                 .flex()
+                .dir_row()
                 .items_center()
                 .gap(u(8.0))
                 .child(Avatar::new(

@@ -13,6 +13,7 @@ use gpui_component::searchable_list::SearchableListItem;
 use gpui_component::select::SelectState;
 use mmcl_theme::shape;
 use mmcl_theme::typography::TypeRole;
+use mmcl_ui_kit::rtl::Direction as _;
 use mmcl_ui_kit::theme::{ThemeExt as _, TypeStyleExt as _, hsla};
 
 use crate::scale::u;
@@ -150,6 +151,7 @@ pub fn labeled_row(
     let t = cx.tokens();
     div()
         .flex()
+        .dir_row()
         .items_center()
         .gap(u(16.0))
         .w_full()
@@ -192,6 +194,7 @@ pub fn stacked_row(
 pub fn button_row(buttons: Vec<AnyElement>) -> AnyElement {
     div()
         .flex()
+        .dir_row()
         .flex_wrap()
         .items_center()
         .gap(u(8.0))
@@ -207,6 +210,7 @@ pub fn bottom_bar(leading: AnyElement, trailing: Vec<AnyElement>, cx: &App) -> i
         .h(u(52.0))
         .w_full()
         .flex()
+        .dir_row()
         .items_center()
         .gap(u(8.0))
         .px(u(16.0))

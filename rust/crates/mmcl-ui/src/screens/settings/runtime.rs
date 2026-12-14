@@ -8,6 +8,7 @@
 //! shows (guarded bug 21). Toolbar navigation is off so an install, verify or delete is never
 //! abandoned; closing the window closes the app.
 
+use mmcl_ui_kit::rtl::Direction as _;
 use std::sync::Arc;
 
 use gpui::{
@@ -242,6 +243,7 @@ impl RuntimeScreen {
             .id(("runtime-row", i))
             .w_full()
             .flex()
+            .dir_row()
             .items_center()
             .gap(u(12.0))
             .px(u(16.0))
@@ -270,6 +272,7 @@ impl RuntimeScreen {
                     .rounded_full()
                     .bg(hsla(t.md_icon_green))
                     .flex()
+                    .dir_row()
                     .items_center()
                     .justify_center()
                     .child(Icon::Runtime.svg(20.0).text_color(hsla(t.md_on_icon_green))),
@@ -433,6 +436,7 @@ impl Render for RuntimeScreen {
                     .child(
                         div()
                             .flex()
+                            .dir_row()
                             .items_center()
                             .gap(u(8.0))
                             .child(

@@ -11,6 +11,7 @@
 //! run; "Later" leaves the update staged, and it is installed when the launcher quits where
 //! that needs no permission prompt. Closing the dialog cancels a download in flight.
 
+use mmcl_ui_kit::rtl::Direction as _;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -371,6 +372,7 @@ impl Render for UpdateView {
         nav_scope("launcher-update")
             .flex()
             .flex_col()
+            .text_start()
             .gap(u(10.0))
             .child(
                 div()
@@ -404,6 +406,7 @@ impl Render for UpdateView {
                 div()
                     .pt(u(6.0))
                     .flex()
+                    .dir_row()
                     .flex_wrap()
                     .justify_end()
                     .gap(u(8.0))

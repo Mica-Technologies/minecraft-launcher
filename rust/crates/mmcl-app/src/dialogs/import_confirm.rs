@@ -16,6 +16,7 @@
 //! source. [`confirm_import`] serves the Browse screen's older hook, which passes only a name
 //! and version.
 
+use mmcl_ui_kit::rtl::Direction as _;
 use std::cell::RefCell;
 use std::rc::Rc;
 
@@ -228,6 +229,7 @@ impl Render for ImportConfirmView {
             .bg(mmcl_ui::theme::secondary_fill(cx))
             .text_color(hsla(t.color_text))
             .font_family(mmcl_ui_kit::fonts::UI_FAMILY)
+            .text_start()
             .child(
                 gpui_component::TitleBar::new()
                     .bg(gpui::transparent_black())
@@ -284,6 +286,7 @@ impl Render for ImportConfirmView {
                         div()
                             .pt(u(12.0))
                             .flex()
+                            .dir_row()
                             .justify_end()
                             .gap(u(8.0))
                             .child(

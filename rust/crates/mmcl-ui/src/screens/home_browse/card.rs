@@ -8,6 +8,7 @@
 //! 130 ms single-click timer lives in the screen and is dropped on every rebuild (guarded
 //! bug 4).
 
+use mmcl_ui_kit::rtl::Direction as _;
 use std::rc::Rc;
 
 use gpui::{
@@ -60,6 +61,7 @@ fn brand_tile(brand: Brand, size: f32) -> impl IntoElement {
             linear_color_stop(rgb(tile.bottom), 1.0),
         ))
         .flex()
+        .dir_row()
         .items_center()
         .justify_center()
         .child(
@@ -241,6 +243,7 @@ fn image_area(
                 .top(u(g.badge_pad.0))
                 .right(u(g.badge_pad.1))
                 .flex()
+                .dir_row()
                 .gap(u(6.0))
                 .children(badges.into_iter().map(|(t, tone)| badge(t, tone, cx))),
         )
@@ -269,6 +272,7 @@ fn logo_frame(g: &CardGeometry, visual: &CardVisual, id: &ElementId, cx: &App) -
         .size(u(g.logo_box))
         .mt(u(-g.logo_box / 2.0))
         .flex()
+        .dir_row()
         .items_center()
         .justify_center()
         .rounded(u(shape::MEDIUM))
@@ -346,6 +350,7 @@ impl RenderOnce for PackCard {
                     .child(
                         div()
                             .flex()
+                            .dir_row()
                             .flex_wrap()
                             .gap(u(6.0))
                             .children(self.chips.into_iter().map(|c| chip(c, cx))),
@@ -369,6 +374,7 @@ impl RenderOnce for PackCard {
             .px(u(g.body_x))
             .pb(u(if g.width > 320.0 { 16.0 } else { 12.0 }))
             .flex()
+            .dir_row()
             .gap(u(8.0))
             .children(
                 self.buttons
@@ -430,6 +436,7 @@ impl RenderOnce for ImportPlaceholder {
                     .overflow_hidden()
                     .rounded_t(u(shape::LARGE))
                     .flex()
+                    .dir_row()
                     .items_center()
                     .justify_center()
                     .when_some(self.gradient, |el, g| {

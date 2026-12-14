@@ -7,6 +7,7 @@
 //! lists), bottom bar (status, Save, Return). Every network, disk and hashing step runs on the
 //! background executor; the view only applies results.
 
+use mmcl_ui_kit::rtl::Direction as _;
 use std::cell::RefCell;
 use std::path::PathBuf;
 use std::rc::Rc;
@@ -797,6 +798,7 @@ impl ModpackEditor {
                         .child(
                             div()
                                 .h(px(400.0))
+                                .ltr()
                                 .font_family(mmcl_ui_kit::theme::font_family(
                                     mmcl_theme::typography::Family::Mono,
                                 ))
@@ -805,7 +807,7 @@ impl ModpackEditor {
                         ),
                 )
                 .footer(
-                    div().flex().justify_end().child(
+                    div().flex().dir_row().justify_end().child(
                         Button::new("editor-diff-ok")
                             .primary()
                             .label(t!("dialog.button.ok").into_owned())
@@ -1347,6 +1349,7 @@ impl ModpackEditor {
                 .footer(
                     div()
                         .flex()
+                        .dir_row()
                         .justify_end()
                         .gap(u(8.0))
                         .child(
@@ -1450,6 +1453,7 @@ impl ModpackEditor {
         });
         div()
             .flex()
+            .dir_row()
             .flex_none()
             .items_center()
             .h(u(52.0))
@@ -1476,6 +1480,7 @@ impl ModpackEditor {
         let btn = |id: &'static str, key: &str| Button::new(id).small().label(t!(key).into_owned());
         div()
             .flex()
+            .dir_row()
             .flex_none()
             .items_center()
             .h(u(44.0))
@@ -1573,6 +1578,7 @@ impl ModpackEditor {
             .child(
                 div()
                     .flex()
+                    .dir_row()
                     .items_end()
                     .gap(u(8.0))
                     .child(Self::field(
@@ -1584,6 +1590,7 @@ impl ModpackEditor {
                     .child(
                         div()
                             .flex()
+                            .dir_row()
                             .gap(u(2.0))
                             .child(bump("editor-bump-major", "editor.bumpBtn.major", 0, cx))
                             .child(bump("editor-bump-minor", "editor.bumpBtn.minor", 1, cx))
@@ -1640,11 +1647,13 @@ impl ModpackEditor {
             .child(
                 div()
                     .flex()
+                    .dir_row()
                     .items_center()
                     .gap(u(8.0))
                     .child(
                         div()
                             .flex()
+                            .dir_row()
                             .gap(u(2.0))
                             .children(Loader::ALL.iter().map(|l| {
                                 let l = *l;
@@ -1715,6 +1724,7 @@ impl ModpackEditor {
             .child(
                 div()
                     .flex()
+                    .dir_row()
                     .gap(u(16.0))
                     .items_start()
                     .child(
@@ -1746,6 +1756,7 @@ impl ModpackEditor {
             .child(
                 div()
                     .flex()
+                    .dir_row()
                     .gap(u(16.0))
                     .items_start()
                     .child(
@@ -1817,6 +1828,7 @@ impl ModpackEditor {
 
         let toolbar = div()
             .flex()
+            .dir_row()
             .flex_none()
             .items_center()
             .p(u(8.0))
@@ -1869,6 +1881,7 @@ impl ModpackEditor {
         let edge = hsla(t.md_outline_variant);
         let header = div()
             .flex()
+            .dir_row()
             .flex_none()
             .h(u(ROW_HEIGHT))
             .items_center()
@@ -1965,6 +1978,7 @@ impl ModpackEditor {
             div()
                 .flex_1()
                 .flex()
+                .dir_row()
                 .items_center()
                 .justify_center()
                 .text_color(hsla(t.md_on_surface_variant))
@@ -2069,6 +2083,7 @@ impl ModpackEditor {
         div()
             .id(("editor-row", rid))
             .flex()
+            .dir_row()
             .items_center()
             .h(u(ROW_HEIGHT))
             .border_b_1()
@@ -2192,6 +2207,7 @@ impl ModpackEditor {
         let t = cx.tokens();
         div()
             .flex()
+            .dir_row()
             .flex_none()
             .items_center()
             .h(u(44.0))
@@ -2267,6 +2283,7 @@ fn cell_box(c: Column, width: Option<f32>) -> gpui::Div {
     let (pref, min, _max) = c.widths();
     let base = div()
         .flex()
+        .dir_row()
         .items_center()
         .px(u(6.0))
         .h_full()
@@ -2327,6 +2344,7 @@ impl Render for ModpackEditor {
             .min_w(u(750.0))
             .min_h(u(475.0))
             .text_color(hsla(t.md_on_surface))
+            .text_start()
             .child(self.render_navbar(cx))
             .child(AnnouncementBanner::new("editor-announcement", banner))
             .child(self.render_toolbar(cx))

@@ -2,6 +2,7 @@
 
 //! `StepBadge`: a 22x22 circle showing one launch step's state, with a glyph drawn at 14 px.
 
+use crate::rtl::Direction as _;
 use gpui::{App, IntoElement, ParentElement, RenderOnce, Styled, Window, div};
 
 use crate::icons::Icon;
@@ -71,6 +72,7 @@ impl RenderOnce for StepBadge {
             .size(u(SIZE))
             .rounded_full()
             .flex()
+            .dir_row()
             .items_center()
             .justify_center();
         let (bg, fg) = match self.state {

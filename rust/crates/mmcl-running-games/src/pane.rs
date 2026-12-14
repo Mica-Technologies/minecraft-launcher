@@ -8,6 +8,7 @@
 //! Dropping it (or [`GameSessionPane::dispose`]) drops its log subscription and uptime ticker;
 //! the game is unaffected.
 
+use mmcl_ui_kit::rtl::Direction as _;
 use std::path::Path;
 use std::time::Duration;
 
@@ -595,6 +596,7 @@ impl GameSessionPane {
         let uptime = uptime_text(info, now_ms());
         div()
             .flex()
+            .dir_row()
             .flex_none()
             .items_center()
             .gap(u(12.0))
@@ -695,7 +697,7 @@ impl GameSessionPane {
                     .child(div().flex().flex_col().gap(u(10.0)).children(rows)),
             )
             .child(
-                div().flex().flex_none().child(
+                div().flex().dir_row().flex_none().child(
                     ActionButton::new(
                         SharedString::from(format!("session-cancel-{id}")),
                         t!("session.button.cancel").into_owned(),
@@ -767,6 +769,7 @@ impl GameSessionPane {
         Some(
             div()
                 .flex()
+                .dir_row()
                 .flex_none()
                 .flex_col()
                 .gap(u(6.0))
@@ -790,6 +793,7 @@ impl GameSessionPane {
                     el.child(
                         div()
                             .flex()
+                            .dir_row()
                             .flex_wrap()
                             .items_center()
                             .gap(u(6.0))
@@ -818,6 +822,7 @@ impl GameSessionPane {
         };
         div()
             .flex()
+            .dir_row()
             .flex_none()
             .items_center()
             .gap(u(8.0))
@@ -828,6 +833,7 @@ impl GameSessionPane {
                     .min_w(u(160.0))
                     .h(u(40.0))
                     .flex()
+                    .dir_row()
                     .items_center()
                     .pl(u(10.0))
                     .pr(u(14.0))
@@ -908,6 +914,7 @@ impl GameSessionPane {
         Some(
             div()
                 .flex()
+                .dir_row()
                 .flex_none()
                 .items_center()
                 .gap(u(6.0))
@@ -937,6 +944,7 @@ impl GameSessionPane {
         let id = self.info.id;
         div()
             .flex()
+            .dir_row()
             .flex_none()
             .items_center()
             .gap(u(8.0))
@@ -1037,6 +1045,7 @@ fn render_step_row(
     let running = step.state == StepStateView::Running;
     div()
         .flex()
+        .dir_row()
         .items_start()
         .gap(u(10.0))
         .child(StepBadge::new(badge_state(step.state)))

@@ -10,6 +10,7 @@
 //! window (the Java dialog stayed on screen after its answer stopped mattering); the window
 //! also closes itself at the deadline in case the dismiss is lost. Closing the window denies.
 
+use mmcl_ui_kit::rtl::Direction as _;
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -160,6 +161,7 @@ impl Render for ConsentView {
             .bg(mmcl_ui::theme::secondary_fill(cx))
             .text_color(hsla(t.color_text))
             .font_family(mmcl_ui_kit::fonts::UI_FAMILY)
+            .text_start()
             .child(
                 gpui_component::TitleBar::new()
                     .bg(gpui::transparent_black())
@@ -230,6 +232,7 @@ impl Render for ConsentView {
                         div()
                             .pt(u(8.0))
                             .flex()
+                            .dir_row()
                             .items_center()
                             .gap(u(8.0))
                             .child(hint(tf!("dialog.mcp.consent.closesIn", left), cx))

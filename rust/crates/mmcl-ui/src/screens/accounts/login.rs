@@ -2,6 +2,7 @@
 
 //! The Login screen (`MCLauncherLoginGui`) and [`LoginHandle`] (`waitForLoginSuccess`).
 
+use mmcl_ui_kit::rtl::Direction as _;
 use std::sync::Arc;
 
 use futures::channel::oneshot;
@@ -227,6 +228,7 @@ impl Render for LoginScreen {
                     .overflow_y_scroll()
                     .track_scroll(self.drag.scroll())
                     .flex()
+                    .dir_row()
                     .items_center()
                     .justify_center()
                     .pt(u(28.0))

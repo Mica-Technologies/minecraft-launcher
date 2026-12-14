@@ -29,6 +29,7 @@ use mmcl_engine::{Engine, Setting};
 use mmcl_i18n::{t, tf};
 use mmcl_ui_kit::drag_scroll::{DragScrollExt as _, DragScrollHandle};
 use mmcl_ui_kit::focus::nav_scope;
+use mmcl_ui_kit::rtl::Direction as _;
 use mmcl_ui_kit::scale::u;
 use mmcl_ui_kit::{Switch, ThemeExt as _, hsla};
 
@@ -373,7 +374,7 @@ impl QuickStartWizard {
                     let id = *id;
                     let weak = entity.clone();
                     let swatch = div().size(u(14.0)).rounded(u(4.0)).bg(gpui::rgb(*rgb));
-                    div().w(u(170.0)).flex().child(
+                    div().w(u(170.0)).flex().dir_row().child(
                         Pill::new(
                             ("qs-theme", i),
                             mmcl_ui::screens::settings::logic::theme_label(id),
@@ -390,7 +391,14 @@ impl QuickStartWizard {
                 base.child(heading(t!("quickStart.theme.heading").into_owned(), cx))
                     .child(subtitle(t!("quickStart.theme.subtitle").into_owned(), cx))
                     .child(spacer(14.0))
-                    .child(div().flex().flex_wrap().gap(u(10.0)).children(options))
+                    .child(
+                        div()
+                            .flex()
+                            .dir_row()
+                            .flex_wrap()
+                            .gap(u(10.0))
+                            .children(options),
+                    )
                     .into_any_element()
             }
             Step::Ram => self.render_ram(base, window, cx),
@@ -505,6 +513,7 @@ impl QuickStartWizard {
             .child(
                 div()
                     .flex()
+                    .dir_row()
                     .items_center()
                     .gap(u(8.0))
                     .child(
@@ -555,6 +564,7 @@ impl Render for QuickStartWizard {
             .bg(mmcl_ui::theme::secondary_fill(cx))
             .text_color(hsla(t.color_text))
             .font_family(mmcl_ui_kit::fonts::UI_FAMILY)
+            .text_start()
             .child(
                 gpui_component::TitleBar::new()
                     .bg(gpui::transparent_black())
@@ -579,6 +589,7 @@ impl Render for QuickStartWizard {
             .child(
                 div()
                     .flex()
+                    .dir_row()
                     .items_center()
                     .gap(u(8.0))
                     .pt(u(12.0))

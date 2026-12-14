@@ -4,6 +4,7 @@
 //! title bar, with the screen lifecycle, minimum size, bounds persistence, theme and OS
 //! appearance hookup, and the optional bottom dock.
 
+use mmcl_ui_kit::rtl::Direction as _;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::time::Duration;
 
@@ -385,6 +386,7 @@ impl Render for MainWindow {
             .when_some(fill, |el, fill| el.bg(fill))
             .text_color(hsla(t.color_text))
             .font_family(mmcl_ui_kit::fonts::UI_FAMILY)
+            .text_start()
             // Screens with a navbar show the brand and screen name there; the strip above
             // then carries only the drag area and window controls, so nothing shows twice.
             .child(AppTitleBar::new(title, help).brand(!has_nav_bar))

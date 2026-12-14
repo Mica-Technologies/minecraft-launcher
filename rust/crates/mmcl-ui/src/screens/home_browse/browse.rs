@@ -5,6 +5,7 @@
 //! uninstall; add by URL (Mica, Modrinth, CurseForge, Technic); import ZIP and Prism / MultiMC;
 //! the hosting manifest.
 
+use mmcl_ui_kit::rtl::Direction as _;
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::rc::Rc;
@@ -1053,6 +1054,7 @@ impl BrowseScreen {
             .h(u(48.0))
             .px(u(16.0))
             .flex()
+            .dir_row()
             .items_center()
             .gap(u(10.0))
             .child(div().w(u(200.0)).child(SearchField::new(&self.search)))
@@ -1112,6 +1114,7 @@ impl BrowseScreen {
             .h(u(48.0))
             .px(u(16.0))
             .flex()
+            .dir_row()
             .items_center()
             .gap(u(8.0))
             .border_t_1()
@@ -1138,36 +1141,45 @@ impl BrowseScreen {
                     .child(s)
             }))
             .child(div().flex_1())
+            // Previous, page, next: the arrows point a fixed way, so the group reads
+            // left to right in every language.
             .child(
-                IconButton::new(
-                    "browse-prev",
-                    Icon::Previous,
-                    t!("main.pagination.prevPage").into_owned(),
-                )
-                .compact()
-                .disabled(page_no <= 1)
-                .on_click(move |_, cx| {
-                    let _ = w1.update(cx, |this, cx| {
-                        let c = this.vm.prev_page();
-                        this.apply(c, cx);
-                    });
-                }),
-            )
-            .child(div().type_role(TypeRole::LabelLarge).child(page))
-            .child(
-                IconButton::new(
-                    "browse-next",
-                    Icon::Next,
-                    t!("main.pagination.nextPage").into_owned(),
-                )
-                .compact()
-                .disabled(page_no >= self.bounds.total_pages)
-                .on_click(move |_, cx| {
-                    let _ = w2.update(cx, |this, cx| {
-                        let c = this.vm.next_page();
-                        this.apply(c, cx);
-                    });
-                }),
+                div()
+                    .flex()
+                    .ltr()
+                    .items_center()
+                    .gap(u(8.0))
+                    .child(
+                        IconButton::new(
+                            "browse-prev",
+                            Icon::Previous,
+                            t!("main.pagination.prevPage").into_owned(),
+                        )
+                        .compact()
+                        .disabled(page_no <= 1)
+                        .on_click(move |_, cx| {
+                            let _ = w1.update(cx, |this, cx| {
+                                let c = this.vm.prev_page();
+                                this.apply(c, cx);
+                            });
+                        }),
+                    )
+                    .child(div().type_role(TypeRole::LabelLarge).child(page))
+                    .child(
+                        IconButton::new(
+                            "browse-next",
+                            Icon::Next,
+                            t!("main.pagination.nextPage").into_owned(),
+                        )
+                        .compact()
+                        .disabled(page_no >= self.bounds.total_pages)
+                        .on_click(move |_, cx| {
+                            let _ = w2.update(cx, |this, cx| {
+                                let c = this.vm.next_page();
+                                this.apply(c, cx);
+                            });
+                        }),
+                    ),
             )
             .child(div().min_w(u(20.0)))
             .child(field_label(
@@ -1344,6 +1356,7 @@ impl BrowseScreen {
             .h(u(52.0))
             .px(u(16.0))
             .flex()
+            .dir_row()
             .items_center()
             .gap(u(8.0))
             .border_t_1()
@@ -1493,6 +1506,7 @@ impl Render for BrowseScreen {
                     .px(u(28.0))
                     .pb(u(28.0))
                     .flex()
+                    .dir_row()
                     .flex_wrap()
                     .content_start()
                     .justify_center()

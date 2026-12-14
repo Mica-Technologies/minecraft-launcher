@@ -4,6 +4,7 @@
 //! `primary` / `tonalBtn` / `textBtn` / `errorTonalBtn` classes), focusable and activatable like
 //! every other launcher control.
 
+use mmcl_ui_kit::rtl::Direction as _;
 use std::rc::Rc;
 
 use gpui::{
@@ -113,6 +114,7 @@ impl RenderOnce for ActionButton {
             .child(nav_marker(&focus))
             .flex_none()
             .flex()
+            .dir_row()
             .items_center()
             .gap(u(6.0))
             .h(u(36.0))

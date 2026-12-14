@@ -9,6 +9,7 @@
 //! view; games keep running and their panes keep logging. GPUI has no window hide, so the window
 //! closes and is opened again on the next reveal; the view and its panes live on in between.
 
+use mmcl_ui_kit::rtl::Direction as _;
 use std::collections::HashMap;
 use std::rc::Rc;
 
@@ -699,6 +700,7 @@ impl RunningGamesView {
         let pop = entity.clone();
         let header = div()
             .flex()
+            .dir_row()
             .items_center()
             .gap(u(8.0))
             .min_h(u(HEADER_HEIGHT))
@@ -712,6 +714,7 @@ impl RunningGamesView {
                     .id("running-games-strip")
                     .flex_1()
                     .flex()
+                    .dir_row()
                     .items_center()
                     .gap(u(8.0))
                     .h_full()
@@ -797,6 +800,7 @@ impl RunningGamesView {
                 .right_0()
                 .h(u(GRIP_HEIGHT))
                 .flex()
+                .dir_row()
                 .items_center()
                 .justify_center()
                 .cursor(CursorStyle::ResizeUpDown)
@@ -850,6 +854,7 @@ impl RunningGamesView {
                 .aria_label(info.pack_name.clone())
                 .aria_selected(selected)
                 .flex()
+                .dir_row()
                 .flex_none()
                 .items_center()
                 .gap(u(6.0))
@@ -898,6 +903,7 @@ impl RunningGamesView {
                             .size(u(24.0))
                             .rounded_full()
                             .flex()
+                            .dir_row()
                             .items_center()
                             .justify_center()
                             .hover(|s| s.bg(hsla(t.md_state_hover_on_surface)))
@@ -921,6 +927,7 @@ impl RunningGamesView {
             return div()
                 .flex_1()
                 .flex()
+                .dir_row()
                 .items_center()
                 .justify_center()
                 .p(u(24.0))
@@ -955,6 +962,7 @@ impl RunningGamesView {
             .on_action(cx.listener(|v, _: &FirstTab, _w, cx| v.select_relative(isize::MIN, cx)))
             .on_action(cx.listener(|v, _: &LastTab, _w, cx| v.select_relative(isize::MAX, cx)))
             .flex()
+            .dir_row()
             .flex_1()
             .min_w_0()
             .items_end()
@@ -969,6 +977,7 @@ impl RunningGamesView {
             .child(
                 div()
                     .flex()
+                    .dir_row()
                     .flex_none()
                     .items_center()
                     .px(u(8.0))
@@ -1058,6 +1067,7 @@ impl Render for RunningGamesView {
             .bg(if self.docked { hsla(t.color_bg) } else { floor })
             .text_color(hsla(t.md_on_surface))
             .font_family(mmcl_ui_kit::fonts::UI_FAMILY)
+            .text_start()
             .child(header)
             .children(content)
     }

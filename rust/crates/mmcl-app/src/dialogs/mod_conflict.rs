@@ -9,6 +9,7 @@
 //! every picked jar to `.jar.disabled` ([`Engine::disable_mod_jar`]) and the launch goes on.
 //! A rename that fails (the file is locked) warns and stops the launch, as Java did.
 
+use mmcl_ui_kit::rtl::Direction as _;
 use std::cell::RefCell;
 use std::rc::Rc;
 
@@ -159,6 +160,7 @@ impl Render for ConflictView {
                 .child(
                     div()
                         .flex()
+                        .dir_row()
                         .flex_wrap()
                         .items_center()
                         .gap(u(6.0))
@@ -193,6 +195,7 @@ impl Render for ConflictView {
         nav_scope("mod-conflict")
             .flex()
             .flex_col()
+            .text_start()
             .gap(u(10.0))
             .child(
                 div()
@@ -215,6 +218,7 @@ impl Render for ConflictView {
                 div()
                     .pt(u(6.0))
                     .flex()
+                    .dir_row()
                     .flex_wrap()
                     .justify_end()
                     .gap(u(8.0))

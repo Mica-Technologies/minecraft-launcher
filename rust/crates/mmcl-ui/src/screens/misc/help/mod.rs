@@ -31,6 +31,7 @@ use gpui_component::{Root, TitleBar};
 use mmcl_i18n::{t, tf};
 use mmcl_theme::typography::TypeRole;
 use mmcl_ui_kit::HelpTopic;
+use mmcl_ui_kit::rtl::Direction as _;
 use mmcl_ui_kit::theme::{ActiveTheme, ThemeExt as _, TypeStyleExt as _, hsla};
 use mmcl_ui_kit::windowing::{self, OwnerLink, SharedOwnerLink};
 
@@ -236,6 +237,7 @@ impl Render for HelpView {
             .when_some(fill, |el, fill| el.bg(fill))
             .text_color(hsla(t.color_text))
             .font_family(mmcl_ui_kit::fonts::UI_FAMILY)
+            .text_start()
             .child(
                 // The custom title bar (every OS): app icon and title over the window fill,
                 // with gpui-component's caption buttons on the right.
@@ -245,6 +247,7 @@ impl Render for HelpView {
                     .child(
                         div()
                             .flex()
+                            .dir_row()
                             .items_center()
                             .gap(px(8.0))
                             .min_w_0()
@@ -268,6 +271,7 @@ impl Render for HelpView {
                     .flex_1()
                     .min_h_0()
                     .flex()
+                    .dir_row()
                     .child(
                         div()
                             .flex_none()

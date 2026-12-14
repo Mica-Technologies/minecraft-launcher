@@ -10,6 +10,7 @@
 //! Save, Save & Restart, or the unsaved-changes prompts; "live" fields are written through
 //! the engine the moment they change and are never dirty.
 
+use mmcl_ui_kit::rtl::Direction as _;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -1562,6 +1563,7 @@ impl SettingsScreen {
                         .id(("settings-nav", i))
                         .w_full()
                         .flex()
+                        .dir_row()
                         .items_center()
                         .gap(u(10.0))
                         .px(u(10.0))
@@ -1586,6 +1588,7 @@ impl SettingsScreen {
                                 .rounded_full()
                                 .bg(hsla(disc))
                                 .flex()
+                                .dir_row()
                                 .items_center()
                                 .justify_center()
                                 .child(c.icon.svg(20.0).text_color(hsla(glyph))),
@@ -1637,6 +1640,7 @@ impl SettingsScreen {
         let default = self.default_account.clone();
         let header = div()
             .flex()
+            .dir_row()
             .items_center()
             .gap(u(12.0))
             .child(Avatar::new(
@@ -1769,6 +1773,7 @@ impl SettingsScreen {
         );
         div()
             .flex()
+            .dir_row()
             .items_center()
             .gap(u(10.0))
             .w_full()
@@ -1872,6 +1877,7 @@ impl SettingsScreen {
         let sym = mmcl_i18n::number::NumberSymbols::for_locale(&mmcl_i18n::current_locale());
         let scale_buttons = div()
             .flex()
+            .dir_row()
             .gap(u(2.0))
             .children(UI_SCALE_STEPS.iter().map(|&p| {
                 let selected = p == current_scale;
@@ -2145,6 +2151,7 @@ impl SettingsScreen {
             hint(label("settings.fxml.curseforgeCoreApi"), cx).into_any_element(),
             div()
                 .flex()
+                .dir_row()
                 .items_center()
                 .gap(u(8.0))
                 .child(
@@ -2398,7 +2405,7 @@ impl SettingsScreen {
             labeled_row(
                 label("settings.mcp.connect.endpoint"),
                 None,
-                div().font_family(mono).child(panel.endpoint_url()),
+                div().font_family(mono).ltr().child(panel.endpoint_url()),
                 cx,
             ),
             labeled_row(
@@ -2406,9 +2413,10 @@ impl SettingsScreen {
                 None,
                 div()
                     .flex()
+                    .dir_row()
                     .items_center()
                     .gap(u(8.0))
-                    .child(div().font_family(mono).child(token_text))
+                    .child(div().font_family(mono).ltr().child(token_text))
                     .child(
                         Button::new("mcp-reveal")
                             .label(label(if self.mcp.token_revealed {
@@ -2446,6 +2454,7 @@ impl SettingsScreen {
             ),
             div()
                 .flex()
+                .dir_row()
                 .items_center()
                 .gap(u(8.0))
                 .child(
@@ -2749,6 +2758,7 @@ impl SettingsScreen {
                 some_label("settings.fxml.autoRunsEvery"),
                 div()
                     .flex()
+                    .dir_row()
                     .items_center()
                     .gap(u(8.0))
                     .child(
@@ -3175,7 +3185,15 @@ impl Render for SettingsScreen {
                     },
                 ),
             )
-            .child(div().flex_1().min_h_0().flex().child(sidebar).child(pane))
+            .child(
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .flex()
+                    .dir_row()
+                    .child(sidebar)
+                    .child(pane),
+            )
             .child(bottom_bar(
                 hint(self.version_label(), cx).into_any_element(),
                 trailing,

@@ -15,6 +15,7 @@ use gpui::{
     prelude::FluentBuilder, px,
 };
 use gpui_component::TitleBar;
+use mmcl_ui_kit::rtl::Direction as _;
 use mmcl_ui_kit::theme::{ThemeExt as _, hsla};
 use mmcl_ui_kit::{HelpTopic, Icon, TooltipExt as _};
 
@@ -65,6 +66,7 @@ pub fn help_button(id: impl Into<ElementId>, topic: HelpTopic, cx: &App) -> impl
         // reaches the OS as a caption drag and the click never arrives.
         .occlude()
         .flex()
+        .dir_row()
         .items_center()
         .justify_center()
         .w(px(30.0))
@@ -89,6 +91,7 @@ impl RenderOnce for AppTitleBar {
             .child(
                 div()
                     .flex()
+                    .dir_row()
                     .items_center()
                     .gap(px(8.0))
                     .min_w_0()
@@ -111,6 +114,7 @@ impl RenderOnce for AppTitleBar {
             .child(
                 div()
                     .flex()
+                    .dir_row()
                     .items_center()
                     .pr(px(4.0))
                     .when_some(self.help, |el, topic| {

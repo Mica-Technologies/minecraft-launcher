@@ -20,6 +20,7 @@ use gpui::{
 use gpui_component::{Root, TitleBar};
 use mmcl_i18n::t;
 use mmcl_ui_kit::drag_scroll::{DragScrollExt as _, DragScrollHandle};
+use mmcl_ui_kit::rtl::Direction as _;
 use mmcl_ui_kit::theme::{ThemeExt as _, hsla};
 use mmcl_ui_kit::windowing::{self, NativeHandle, OwnerLink, SharedOwnerLink};
 
@@ -115,6 +116,7 @@ impl Render for AddAccountWindow {
             .bg(crate::theme::secondary_fill(cx))
             .text_color(hsla(t.color_text))
             .font_family(mmcl_ui_kit::fonts::UI_FAMILY)
+            .text_start()
             .child(
                 TitleBar::new()
                     .bg(gpui::transparent_black())
@@ -141,6 +143,7 @@ impl Render for AddAccountWindow {
                     .overflow_y_scroll()
                     .track_scroll(self.drag.scroll())
                     .flex()
+                    .dir_row()
                     .items_center()
                     .justify_center()
                     .p(u(20.0))

@@ -32,6 +32,7 @@ pub mod hooks;
 pub mod model;
 pub mod optional;
 
+use mmcl_ui_kit::rtl::Direction as _;
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::rc::Rc;
@@ -516,6 +517,7 @@ impl DetailModal {
                     .top(u(14.0))
                     .left(u(20.0))
                     .flex()
+                    .dir_row()
                     .gap(u(6.0))
                     .children(badges.into_iter().map(|(text, warn)| {
                         if warn {
@@ -540,6 +542,7 @@ impl DetailModal {
                     .right(u(24.0))
                     .bottom(u(18.0))
                     .flex()
+                    .dir_row()
                     .items_end()
                     .gap(u(16.0))
                     .child(
@@ -591,6 +594,8 @@ impl DetailModal {
                         el.child(
                             div()
                                 .flex()
+                                // The arrows point a fixed way: left to right in every language.
+                                .ltr()
                                 .gap(u(6.0))
                                 .mb(u(10.0))
                                 .child(
@@ -658,6 +663,7 @@ impl DetailModal {
             .child(
                 div()
                     .flex()
+                    .dir_row()
                     .flex_wrap()
                     .gap(u(6.0))
                     .children(chips.into_iter().map(|c| chip(c, cx))),
@@ -666,6 +672,7 @@ impl DetailModal {
                 el.child(
                     div()
                         .flex()
+                        .dir_row()
                         .items_center()
                         .gap(u(10.0))
                         .px(u(12.0))
@@ -718,6 +725,7 @@ impl DetailModal {
             .flex_1()
             .min_w_0()
             .flex()
+            .dir_row()
             .flex_wrap()
             .gap(u(4.0))
             .children(self.tabs().into_iter().enumerate().map(|(i, tab)| {
@@ -745,6 +753,7 @@ impl DetailModal {
         div()
             .w_full()
             .flex()
+            .dir_row()
             .items_center()
             .gap(u(8.0))
             .py(u(12.0))
@@ -776,6 +785,7 @@ impl DetailModal {
         div()
             .flex_none()
             .flex()
+            .dir_row()
             .items_center()
             .gap(u(10.0))
             .pt(u(14.0))
@@ -930,6 +940,7 @@ impl DetailModal {
         vec![
             div()
                 .flex()
+                .dir_row()
                 .items_center()
                 .gap(u(12.0))
                 .child(body(
@@ -1000,7 +1011,7 @@ impl DetailModal {
                     .when_some(n.body.clone(), |el, b| el.child(body(b, cx)))
                     .when_some(n.url.clone(), |el, url| {
                         el.child(
-                            div().flex().child(
+                            div().flex().dir_row().child(
                                 Pill::new(
                                     ("news-more", i),
                                     t!("modal.news.readMore").into_owned(),
@@ -1075,6 +1086,7 @@ impl DetailModal {
         vec![
             div()
                 .flex()
+                .dir_row()
                 .flex_wrap()
                 .gap(u(8.0))
                 .children(buttons)
@@ -1090,6 +1102,7 @@ impl DetailModal {
             .map(|(label, value)| {
                 div()
                     .flex()
+                    .dir_row()
                     .gap(u(12.0))
                     .child(
                         div()
@@ -1147,6 +1160,7 @@ impl DetailModal {
         let dir = root.join(kind.folder());
         div()
             .flex()
+            .dir_row()
             .items_center()
             .gap(u(8.0))
             .child(label)
@@ -1280,6 +1294,7 @@ impl DetailModal {
                 let join = address.clone();
                 div()
                     .flex()
+                    .dir_row()
                     .items_center()
                     .gap(u(10.0))
                     .py(u(4.0))
@@ -1347,6 +1362,7 @@ impl DetailModal {
         let check = cx.entity().downgrade();
         let mut header = div()
             .flex()
+            .dir_row()
             .items_center()
             .gap(u(10.0))
             .child({
@@ -1441,6 +1457,7 @@ impl DetailModal {
             out.push(
                 div()
                     .flex()
+                    .dir_row()
                     .items_center()
                     .gap(u(10.0))
                     .py(u(4.0))
@@ -1655,6 +1672,7 @@ impl DetailModal {
         vec![
             div()
                 .flex()
+                .dir_row()
                 .flex_wrap()
                 .gap(u(model::THUMB_GAP))
                 .children(tiles)
@@ -1683,6 +1701,7 @@ impl DetailModal {
                     .map(|e| {
                         div()
                             .flex()
+                            .dir_row()
                             .gap(u(10.0))
                             .child(
                                 div()
@@ -1816,6 +1835,7 @@ impl DetailModal {
             hint(t!("modal.advanced.account.hint").into_owned(), cx).into_any_element(),
             div()
                 .flex()
+                .dir_row()
                 .child(controls::combo(
                     "detail-account",
                     options,
@@ -1911,6 +1931,7 @@ impl DetailModal {
                 .child(
                     div()
                         .flex()
+                        .dir_row()
                         .items_center()
                         .gap(u(8.0))
                         .text_size(u(12.0))
@@ -2184,6 +2205,7 @@ impl DetailModal {
                     .child(
                         div()
                             .flex()
+                            .dir_row()
                             .items_center()
                             .gap(u(8.0))
                             .child(muted(
@@ -2301,6 +2323,7 @@ impl DetailModal {
                     .child(
                         div()
                             .flex()
+                            .dir_row()
                             .items_center()
                             .gap(u(8.0))
                             .child(div().flex_1())
@@ -2376,7 +2399,7 @@ impl DetailModal {
         card(cx)
             .child(title(d.title.clone(), cx))
             .child(body(d.summary.clone(), cx))
-            .child(div().flex().flex_wrap().gap(u(6.0)).children(
+            .child(div().flex().dir_row().flex_wrap().gap(u(6.0)).children(
                 d.suggestions.iter().enumerate().map(|(i, s)| {
                     let tone = if s.primary {
                         Tone::Primary
@@ -2507,6 +2530,7 @@ impl Render for DetailModal {
             .rounded(u(20.0))
             .text_color(hsla(t.color_text))
             .font_family(mmcl_ui_kit::fonts::UI_FAMILY)
+            .text_start()
             .child(
                 div()
                     .relative()
@@ -2534,7 +2558,7 @@ fn setting(
         .flex_col()
         .gap(u(4.0))
         .when_some(label_key, |el, k| el.child(body(t!(k).into_owned(), cx)))
-        .child(div().flex().items_center().child(control))
+        .child(div().flex().dir_row().items_center().child(control))
         .child(hint(t!(hint_key).into_owned(), cx))
         .into_any_element()
 }
@@ -2544,6 +2568,7 @@ fn content_row(name: String, meta: String, cx: &App) -> gpui::Div {
     let t = cx.tokens();
     div()
         .flex()
+        .dir_row()
         .items_center()
         .gap(u(10.0))
         .py(u(4.0))
@@ -2844,6 +2869,7 @@ async fn ask_include_worlds(cx: &mut gpui::AsyncApp) -> Option<bool> {
                     .footer(
                         div()
                             .flex()
+                            .dir_row()
                             .justify_end()
                             .gap(u(8.0))
                             .child(

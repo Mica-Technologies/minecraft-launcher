@@ -14,6 +14,7 @@
 //! - Caller text is sanitized ([`sanitize_single_line`] / [`sanitize_multiline`]): redacted,
 //!   whitespace-normalised and length-capped.
 
+use crate::rtl::Direction as _;
 use std::cell::RefCell;
 use std::rc::Rc;
 
@@ -302,6 +303,7 @@ fn body_element(spec: &DialogSpec, cx: &App) -> impl IntoElement {
     div()
         .flex()
         .flex_col()
+        .text_start()
         .gap(u(8.0))
         .when_some(spec.header.clone(), |el, header| {
             el.child(
@@ -339,18 +341,15 @@ fn present_component(
         .iter()
         .position(|b| b.role == ButtonRole::Cancel);
     window.open_dialog(cx, move |dialog: Dialog, _window, cx| {
-        let footer =
-            div()
-                .flex()
-                .justify_end()
-                .gap(u(8.0))
-                .children(spec.buttons.iter().enumerate().map(|(i, b)| {
-                    let slot = slot.clone();
-                    styled_button(i, b).on_click(move |_: &ClickEvent, window, cx| {
-                        reply(&slot, Some(i));
-                        window.close_dialog(cx);
-                    })
-                }));
+        let footer = div().flex().dir_row().justify_end().gap(u(8.0)).children(
+            spec.buttons.iter().enumerate().map(|(i, b)| {
+                let slot = slot.clone();
+                styled_button(i, b).on_click(move |_: &ClickEvent, window, cx| {
+                    reply(&slot, Some(i));
+                    window.close_dialog(cx);
+                })
+            }),
+        );
         let on_close = slot.clone();
         let on_enter = slot.clone();
         let has_buttons = !spec.buttons.is_empty();
@@ -649,6 +648,7 @@ pub async fn input(
                 .footer(
                     div()
                         .flex()
+                        .dir_row()
                         .justify_end()
                         .gap(u(8.0))
                         .child(
@@ -775,7 +775,7 @@ pub async fn choose(
                         ),
                 )
                 .footer(
-                    div().flex().justify_end().child(
+                    div().flex().dir_row().justify_end().child(
                         Button::new("mmcl-choose-cancel")
                             .ghost()
                             .label(t!("dialog.button.cancel").into_owned())

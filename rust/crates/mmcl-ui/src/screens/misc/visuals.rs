@@ -11,6 +11,7 @@ use gpui::{
     Window, canvas, div, linear_color_stop, linear_gradient, point, px,
 };
 use mmcl_ui_kit::motion;
+use mmcl_ui_kit::rtl::Direction as _;
 use mmcl_ui_kit::theme::{ThemeExt as _, hsla};
 
 use crate::scale::u;
@@ -309,6 +310,7 @@ pub fn voxel_row() -> impl IntoElement {
     let height = HOP_HEIGHT + CUBE + SHADOW_GAP + SHADOW_RY * 2.0;
     div()
         .flex()
+        .dir_row()
         .justify_center()
         .gap(u(VOXEL_SPACING))
         .pb(u(8.0))
@@ -359,6 +361,7 @@ pub fn progress_backdrop(card: AnyElement, cx: &App) -> impl IntoElement {
                 .absolute()
                 .size_full()
                 .flex()
+                .dir_row()
                 .items_center()
                 .justify_center()
                 .p(u(24.0))

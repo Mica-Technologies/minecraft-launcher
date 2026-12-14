@@ -7,6 +7,7 @@
 //! and a multi-select result list with icons. Enter in either field searches and never closes
 //! the dialog. Right-click on a result opens its Modrinth page.
 
+use mmcl_ui_kit::rtl::Direction as _;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
@@ -229,6 +230,7 @@ impl ModrinthSearch {
         let row = div()
             .id(("modrinth-hit", ix))
             .flex()
+            .dir_row()
             .items_center()
             .gap(u(10.0))
             .p(u(4.0))
@@ -315,6 +317,7 @@ impl Render for ModrinthSearch {
             .child(
                 div()
                     .flex()
+                    .dir_row()
                     .items_center()
                     .gap(u(8.0))
                     .child(div().w(px(400.0)).child(Input::new(&self.query)))
@@ -331,6 +334,7 @@ impl Render for ModrinthSearch {
             .child(
                 div()
                     .flex()
+                    .dir_row()
                     .items_center()
                     .gap(u(8.0))
                     .child(
@@ -354,6 +358,7 @@ impl Render for ModrinthSearch {
             .child(
                 div()
                     .flex()
+                    .dir_row()
                     .items_center()
                     .gap(u(8.0))
                     .child(

@@ -17,6 +17,7 @@ use gpui::{
 };
 use gpui_component::menu::{ContextMenuExt as _, PopupMenuItem};
 use mmcl_i18n::t;
+use mmcl_ui_kit::rtl::Direction as _;
 use mmcl_ui_kit::scale::u;
 use mmcl_ui_kit::{ThemeExt as _, hsla};
 
@@ -288,6 +289,8 @@ impl Render for SessionLogView {
             .pl(u(8.0))
             .pr(u(4.0))
             .font_family(mmcl_ui_kit::fonts::MONO_FAMILY)
+            // Game output reads left to right in every language.
+            .ltr()
             .text_size(u(12.0))
             .child(rows)
             .context_menu(move |menu, _window, _cx| {

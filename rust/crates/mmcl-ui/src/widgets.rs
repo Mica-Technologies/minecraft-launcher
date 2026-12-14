@@ -22,6 +22,7 @@ use gpui::{
 };
 use mmcl_theme::typography::TypeRole;
 use mmcl_ui_kit::WindowDragExt as _;
+use mmcl_ui_kit::rtl::Direction as _;
 use mmcl_ui_kit::theme::{ThemeExt as _, TypeStyleExt as _, hsla};
 
 pub use mmcl_ui_kit::{
@@ -74,7 +75,13 @@ impl NavBar {
 
 /// Wraps a nav bar control so the drag region behind it never sees its presses.
 fn control(el: AnyElement) -> impl IntoElement {
-    div().flex_none().flex().items_center().occlude().child(el)
+    div()
+        .flex_none()
+        .flex()
+        .dir_row()
+        .items_center()
+        .occlude()
+        .child(el)
 }
 
 impl RenderOnce for NavBar {
@@ -87,6 +94,7 @@ impl RenderOnce for NavBar {
             .h(u(NAV_BAR_HEIGHT))
             .w_full()
             .flex()
+            .dir_row()
             .items_center()
             .gap(u(12.0))
             .pl(u(14.0))

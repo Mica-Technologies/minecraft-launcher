@@ -14,6 +14,7 @@
 //! the same way. Rows keep their sub-text and bar managed (only visibility changes), so a row
 //! never changes height.
 
+use mmcl_ui_kit::rtl::Direction as _;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Weak};
@@ -651,6 +652,7 @@ impl Render for LaunchProgressScreen {
             let sub_visible = !sub.is_empty();
             div()
                 .flex()
+                .dir_row()
                 .items_center()
                 .gap(u(12.0))
                 .py(u(4.0))

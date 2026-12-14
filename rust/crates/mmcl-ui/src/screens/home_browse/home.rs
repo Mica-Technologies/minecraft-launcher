@@ -4,6 +4,7 @@
 //! cards with filter / sort / pagination, the account header, announcements, the Running Games
 //! button, refresh (F5), play on Enter and the pack context menu.
 
+use mmcl_ui_kit::rtl::Direction as _;
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -728,6 +729,7 @@ impl HomeScreen {
             div()
                 .id("home-account")
                 .flex()
+                .dir_row()
                 .items_center()
                 .gap(u(8.0))
                 .px(u(8.0))
@@ -783,6 +785,7 @@ impl HomeScreen {
             .h(u(48.0))
             .px(u(16.0))
             .flex()
+            .dir_row()
             .items_center()
             .gap(u(10.0))
             .child(div().w(u(220.0)).child(
@@ -850,6 +853,7 @@ impl HomeScreen {
             .h(u(48.0))
             .px(u(16.0))
             .flex()
+            .dir_row()
             .items_center()
             .gap(u(8.0))
             .border_t_1()
@@ -862,36 +866,45 @@ impl HomeScreen {
                     .child(range),
             )
             .child(div().flex_1())
+            // Previous, page, next: the arrows point a fixed way, so the group reads
+            // left to right in every language.
             .child(
-                IconButton::new(
-                    "home-prev",
-                    Icon::Previous,
-                    t!("main.pagination.prevPage").into_owned(),
-                )
-                .compact()
-                .disabled(page_no <= 1)
-                .on_click(move |_, cx| {
-                    let _ = w1.update(cx, |this, cx| {
-                        let c = this.vm.prev_page();
-                        this.apply(c, cx);
-                    });
-                }),
-            )
-            .child(div().type_role(TypeRole::LabelLarge).child(page))
-            .child(
-                IconButton::new(
-                    "home-next",
-                    Icon::Next,
-                    t!("main.pagination.nextPage").into_owned(),
-                )
-                .compact()
-                .disabled(page_no >= self.bounds.total_pages)
-                .on_click(move |_, cx| {
-                    let _ = w2.update(cx, |this, cx| {
-                        let c = this.vm.next_page();
-                        this.apply(c, cx);
-                    });
-                }),
+                div()
+                    .flex()
+                    .ltr()
+                    .items_center()
+                    .gap(u(8.0))
+                    .child(
+                        IconButton::new(
+                            "home-prev",
+                            Icon::Previous,
+                            t!("main.pagination.prevPage").into_owned(),
+                        )
+                        .compact()
+                        .disabled(page_no <= 1)
+                        .on_click(move |_, cx| {
+                            let _ = w1.update(cx, |this, cx| {
+                                let c = this.vm.prev_page();
+                                this.apply(c, cx);
+                            });
+                        }),
+                    )
+                    .child(div().type_role(TypeRole::LabelLarge).child(page))
+                    .child(
+                        IconButton::new(
+                            "home-next",
+                            Icon::Next,
+                            t!("main.pagination.nextPage").into_owned(),
+                        )
+                        .compact()
+                        .disabled(page_no >= self.bounds.total_pages)
+                        .on_click(move |_, cx| {
+                            let _ = w2.update(cx, |this, cx| {
+                                let c = this.vm.next_page();
+                                this.apply(c, cx);
+                            });
+                        }),
+                    ),
             )
             .child(div().min_w(u(20.0)).flex_1())
             .child(field_label(
@@ -1076,6 +1089,7 @@ impl HomeScreen {
             .h(u(40.0))
             .px(u(16.0))
             .flex()
+            .dir_row()
             .items_center()
             .gap(u(10.0))
             .border_t_1()
@@ -1163,6 +1177,7 @@ impl Render for HomeScreen {
                     .px(u(32.0))
                     .pb(u(32.0))
                     .flex()
+                    .dir_row()
                     .flex_wrap()
                     .content_start()
                     .justify_center()

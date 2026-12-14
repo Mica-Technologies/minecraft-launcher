@@ -4,6 +4,7 @@
 //! pointer), text roles, chips, a collapsible section box and a window frame for the secondary
 //! windows (wizard, import confirm, MCP consent).
 
+use mmcl_ui_kit::rtl::Direction as _;
 use std::rc::Rc;
 
 use gpui::{
@@ -171,6 +172,7 @@ impl RenderOnce for Pill {
             .when(self.grow, |el| el.flex_1())
             .when(!self.grow, |el| el.flex_none())
             .flex()
+            .dir_row()
             .items_center()
             .justify_center()
             .gap(u(6.0))
@@ -247,10 +249,11 @@ pub fn hint(text: impl Into<SharedString>, cx: &App) -> Div {
         .child(text.into())
 }
 
-/// A monospace line (`text-mono`).
+/// A monospace line (`text-mono`): names, arguments and paths, left to right in every language.
 pub fn mono(text: impl Into<SharedString>, cx: &App) -> Div {
     div()
         .font_family(mmcl_ui_kit::fonts::MONO_FAMILY)
+        .ltr()
         .text_size(u(12.0))
         .text_color(hsla(cx.tokens().md_on_surface))
         .child(text.into())
@@ -332,7 +335,7 @@ pub fn section_box(
         .p(u(12.0))
         .rounded(u(16.0))
         .bg(hsla(t.md_surface_container))
-        .child(div().flex().child(header))
+        .child(div().flex().dir_row().child(header))
         .when(expanded, |el| el.children(content()))
 }
 
@@ -348,6 +351,7 @@ pub fn muted(text: impl Into<SharedString>, cx: &App) -> Div {
 pub fn loading_row(id: impl Into<ElementId>, cx: &App) -> Div {
     div()
         .flex()
+        .dir_row()
         .items_center()
         .gap(u(8.0))
         .py(u(4.0))

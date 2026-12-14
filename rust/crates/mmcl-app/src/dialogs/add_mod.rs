@@ -6,6 +6,7 @@
 //! version and loader into the pack's `mods/` folder. Vanilla packs have no loader and get a
 //! warning instead of the window.
 
+use mmcl_ui_kit::rtl::Direction as _;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
@@ -311,6 +312,7 @@ impl AddModView {
         let view = cx.entity().downgrade();
         div()
             .flex()
+            .dir_row()
             .items_center()
             .gap(u(10.0))
             .py(u(6.0))
@@ -357,6 +359,7 @@ impl Render for AddModView {
             .bg(mmcl_ui::theme::secondary_fill(cx))
             .text_color(hsla(t.color_text))
             .font_family(mmcl_ui_kit::fonts::UI_FAMILY)
+            .text_start()
             .child(
                 gpui_component::TitleBar::new()
                     .bg(gpui::transparent_black())
@@ -379,6 +382,7 @@ impl Render for AddModView {
                     .child(
                         div()
                             .flex()
+                            .dir_row()
                             .items_center()
                             .gap(u(8.0))
                             .child(div().flex_1().child(Input::new(&self.query)))

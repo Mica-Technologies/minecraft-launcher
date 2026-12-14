@@ -4,6 +4,7 @@
 //! first paint, then three bouncing voxel cubes (dirt, grass, stone) after one idle frame if no
 //! real screen has arrived yet (guarded bug 29: decorations never cost first paint).
 
+use mmcl_ui_kit::rtl::Direction as _;
 use std::time::Duration;
 
 use gpui::{
@@ -109,14 +110,19 @@ impl Placeholder {
 
 impl Render for Placeholder {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let root = div().size_full().flex().items_center().justify_center();
+        let root = div()
+            .size_full()
+            .flex()
+            .dir_row()
+            .items_center()
+            .justify_center();
         if !self.decorated {
             return root;
         }
         let scale = mmcl_ui_kit::scale::percent(cx) as f32 / 100.0;
         let reduced = motion::is_reduced();
         root.child(
-            div().flex().gap(px(SPACING * scale)).children(
+            div().flex().dir_row().gap(px(SPACING * scale)).children(
                 [DIRT, GRASS, STONE]
                     .into_iter()
                     .zip(DELAYS_MS)

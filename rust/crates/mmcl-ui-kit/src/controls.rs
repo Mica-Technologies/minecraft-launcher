@@ -6,6 +6,7 @@
 //! Every interactive control is focusable, shows a focus ring for keyboard/gamepad focus,
 //! activates on click, Enter, Space and gamepad A, and records itself for spatial navigation.
 
+use crate::rtl::Direction as _;
 use std::rc::Rc;
 
 use gpui::{
@@ -86,6 +87,7 @@ impl RenderOnce for FilterChip {
             .relative()
             .child(nav_marker(&focus))
             .flex()
+            .dir_row()
             .items_center()
             .gap(u(2.0))
             .py(u(5.0))
@@ -202,6 +204,7 @@ impl RenderOnce for IconButton {
             .border_1()
             .border_color(gpui::transparent_black())
             .flex()
+            .dir_row()
             .items_center()
             .justify_center()
             .child(self.icon.svg(self.size - 2.0 * padding).text_color(glyph))
@@ -267,6 +270,7 @@ impl RenderOnce for SearchField {
             .h(u(32.0))
             .min_w(u(180.0))
             .flex()
+            .dir_row()
             .items_center()
             .pl(u(10.0))
             .pr(u(14.0))
@@ -297,6 +301,7 @@ pub fn empty_state_badge(icon: Icon, cx: &App) -> impl IntoElement {
         .rounded(u(mmcl_theme::shape::EXTRA_LARGE))
         .bg(hsla(t.md_surface_container_high))
         .flex()
+        .dir_row()
         .items_center()
         .justify_center()
         .child(icon.svg(36.0).text_color(hsla(t.md_on_surface_variant)))
@@ -368,6 +373,7 @@ impl RenderOnce for AnnouncementBanner {
                 .on_activate(handler)
         });
         row.flex()
+            .dir_row()
             .items_center()
             .gap(u(8.0))
             .px(u(12.0))
