@@ -23,7 +23,7 @@ import org.junit.jupiter.api.Test;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
-/** The MCP server runs only in the windowed client, where the consent dialog can be shown. */
+/** When and how the MCP server starts: client mode only, and a taken port is reported. */
 class McpBootstrapModeTest
 {
     @Test
@@ -32,5 +32,17 @@ class McpBootstrapModeTest
         assertTrue( McpBootstrap.runsInMode( GameMode.CLIENT ) );
         assertFalse( McpBootstrap.runsInMode( GameMode.SERVER ) );
         assertFalse( McpBootstrap.runsInMode( null ) );
+    }
+
+    /** A taken port replaces the stored token and is reported for the Settings page. */
+    @Test
+    void aTakenPortReplacesTheToken()
+    {
+        java.util.List< String > stored = new java.util.ArrayList<>();
+        String fresh = McpBootstrap.recordPortConflict( 47123, stored::add );
+        org.junit.jupiter.api.Assertions.assertEquals( java.util.List.of( fresh ), stored );
+        org.junit.jupiter.api.Assertions.assertEquals( 64, fresh.length() );
+        org.junit.jupiter.api.Assertions.assertEquals( 47123, McpBootstrap.getPortConflict() );
+        org.junit.jupiter.api.Assertions.assertNotEquals( fresh, McpBootstrap.recordPortConflict( 47123, stored::add ) );
     }
 }

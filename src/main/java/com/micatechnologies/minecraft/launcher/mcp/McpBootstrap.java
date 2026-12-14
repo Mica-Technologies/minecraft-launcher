@@ -112,8 +112,9 @@ public final class McpBootstrap
      * Starts the MCP server if the user has enabled it.
      * <p>
      * Safe to call when already running, and safe to call when the feature is off. A failure to
-     * bind is logged and swallowed: the MCP server is an optional convenience, and refusing to
-     * start the launcher because a port was busy would be a poor trade.
+     * start never stops the launcher: the MCP server is an optional convenience. A configured
+     * port held by another program is shown as an error, the access token is replaced, and the
+     * Settings page says the port is in use.
      *
      * @since 3.0
      */
@@ -192,9 +193,8 @@ public final class McpBootstrap
             // Clients configured for that port may already have sent the token to whatever
             // holds it, so the token is replaced. The relay reads the new one from the endpoint
             // file; directly configured clients need the new value.
-            portConflict = e.getPort();
             server = null;
-            ConfigManager.setMcpToken( McpAccessToken.generate() );
+            recordPortConflict( e.getPort(), ConfigManager::setMcpToken );
             Logger.logError( LocalizationManager.format( "log.mcpBootstrap.portInUse",
                                                          String.valueOf( e.getPort() ) ) );
         }
@@ -250,6 +250,25 @@ public final class McpBootstrap
     public static synchronized boolean isRunning()
     {
         return server != null && server.isRunning();
+    }
+
+    /**
+     * Records that another program held the configured port, and replaces the access token:
+     * a client set up for that port may already have sent the old one to that program.
+     *
+     * @param port       the port that was taken
+     * @param storeToken saves the new token
+     *
+     * @return the new token
+     *
+     * @since 2026.12
+     */
+    static synchronized String recordPortConflict( int port, java.util.function.Consumer< String > storeToken )
+    {
+        portConflict = port;
+        String fresh = McpAccessToken.generate();
+        storeToken.accept( fresh );
+        return fresh;
     }
 
     /**
