@@ -266,12 +266,10 @@ fn install_hooks(cx: &mut App, engine: &Engine) {
     shell::set_close_app_handler(cx, close_app);
     shell::set_restart_handler(cx, restart_app);
     shell::on_theme_changed(cx, mmcl_running_games::refresh_theme);
-    shell::on_screen_shown(cx, |id, window, cx| {
+    shell::on_screen_shown(cx, |_id, window, cx| {
         mmcl_running_games::follow_screen(cx, Some(window.window_handle()));
         mmcl_running_games::refresh_theme(cx);
-        if let Some(e) = mmcl_ui::try_engine(cx) {
-            e.set_discord_menu_presence(id.as_str());
-        }
+        // (The main window sets the Discord text for the screen as it shows it.)
         // A window shows: a swapped-in AppImage update worked (once per process).
         mmcl_update::appimage::confirm_started_once(mmcl_core::build::info().version);
         // From here on a panic is the running launcher's, not a failure to start.
