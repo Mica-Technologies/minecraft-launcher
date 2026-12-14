@@ -671,6 +671,20 @@ public final class SystemMenuBarManager
      *  and would block the FX / AWT thread if invoked synchronously. */
     public static void dispatchMmcjsonImport( java.io.File file )
     {
+        // The file came from outside the launcher (opened from the OS or passed on the command
+        // line), so nothing is added until the user agrees.
+        String fileName = file == null ? "" : file.getName();
+        int answer = GUIUtilities.showQuestionMessage(
+                LocalizationManager.get( "dialog.mmcjson.confirm.title" ),
+                LocalizationManager.format( "dialog.mmcjson.confirm.header", fileName ),
+                LocalizationManager.get( "dialog.mmcjson.confirm.body" ),
+                LocalizationManager.get( "dialog.mmcjson.confirm.button" ),
+                LocalizationManager.get( "dialog.button.cancel" ),
+                MCLauncherGuiController.getTopStageOrNull() );
+        if ( answer != 1 ) {
+            Logger.logStd( LocalizationManager.format( "log.menu.mmcjsonDeclined", fileName ) );
+            return;
+        }
         try {
             MmcjsonImporter.importMmcjsonFile( file );
             NotificationManager.success(
