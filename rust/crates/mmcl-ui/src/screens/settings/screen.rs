@@ -1627,7 +1627,7 @@ impl SettingsScreen {
             .h_full()
             .overflow_y_scroll()
             .track_scroll(scroll.scroll())
-            .border_r_1()
+            .border_end_1()
             .border_color(hsla(t.color_border))
             .child(col)
             .vertical_scrollbar(scroll.scroll())

@@ -89,9 +89,11 @@ impl RenderOnce for AppTitleBar {
             .border_color(gpui::transparent_black())
             .on_close_window(|_, window, cx| super::controller::on_close_requested(window, cx))
             .child(
+                // The brand keeps icon-then-title in every language; the title bar itself is
+                // not mirrored, so the caption buttons stay where the OS puts them.
                 div()
                     .flex()
-                    .dir_row()
+                    .ltr()
                     .items_center()
                     .gap(px(8.0))
                     .min_w_0()

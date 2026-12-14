@@ -8,6 +8,7 @@
 //! ```
 //! or simply `.launcher_tooltip(text)` via [`TooltipExt`].
 
+use crate::rtl::Direction as _;
 use std::time::{Duration, Instant};
 
 use gpui::{
@@ -75,6 +76,8 @@ impl Render for LauncherTooltip {
             .py(u(6.0))
             .text_size(u(12.0))
             .font_family(crate::fonts::UI_FAMILY)
+            // Tooltips draw outside the window root, so they set the reading start themselves.
+            .text_start()
             .child(self.text.clone())
     }
 }

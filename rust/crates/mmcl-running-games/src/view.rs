@@ -704,8 +704,8 @@ impl RunningGamesView {
             .items_center()
             .gap(u(8.0))
             .min_h(u(HEADER_HEIGHT))
-            .pl(u(16.0))
-            .pr(u(12.0))
+            .pad_start(u(16.0))
+            .pad_end(u(12.0))
             .py(u(4.0))
             .when(self.docked, |el| el.bg(hsla(t.md_surface_container)))
             .child(
@@ -962,7 +962,9 @@ impl RunningGamesView {
             .on_action(cx.listener(|v, _: &FirstTab, _w, cx| v.select_relative(isize::MIN, cx)))
             .on_action(cx.listener(|v, _: &LastTab, _w, cx| v.select_relative(isize::MAX, cx)))
             .flex()
-            .dir_row()
+            // A scrolled row cannot reach content that overflows to the left, so the tab
+            // strip keeps its left-to-right order in every language.
+            .ltr()
             .flex_1()
             .min_w_0()
             .items_end()

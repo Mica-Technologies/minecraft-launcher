@@ -142,6 +142,24 @@ pub trait Direction: Styled + Sized {
         self
     }
 
+    /// A 1 px border on the reading-end side (right, or left in a right-to-left language),
+    /// such as a sidebar's edge towards the content.
+    fn border_end_1(self) -> Self {
+        self.border_side_1_for(is_rtl())
+    }
+
+    /// A 1 px border on the left (`left`) or right side: the physical form behind
+    /// [`Self::border_end_1`].
+    fn border_side_1_for(mut self, left: bool) -> Self {
+        let width = gpui::px(1.).into();
+        if left {
+            self.style().border_widths.left = Some(width);
+        } else {
+            self.style().border_widths.right = Some(width);
+        }
+        self
+    }
+
     /// Left to right in every language: a plain row with left-aligned text, for logs, file
     /// paths, version strings, images and arrows that point a fixed way.
     fn ltr(mut self) -> Self {
@@ -212,5 +230,10 @@ mod tests {
             .margin_side_for(px(2.), true);
         assert_eq!(p.style().padding.right, Some(px(4.).into()));
         assert_eq!(p.style().margin.left, Some(px(2.).into()));
+        let mut b = div().border_end_1();
+        assert_eq!(b.style().border_widths.right, Some(px(1.).into()));
+        assert_eq!(b.style().border_widths.left, None);
+        let mut b = div().border_side_1_for(true);
+        assert_eq!(b.style().border_widths.left, Some(px(1.).into()));
     }
 }

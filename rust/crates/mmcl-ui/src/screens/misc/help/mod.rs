@@ -281,7 +281,7 @@ impl Render for HelpView {
                             .flex()
                             .flex_col()
                             .bg(hsla(t.color_bg_soft))
-                            .border_r_1()
+                            .border_end_1()
                             .border_color(hsla(t.color_border))
                             .child(
                                 div()
@@ -316,7 +316,7 @@ impl Render for HelpView {
                             .h_full()
                             .px(u(24.0))
                             .py(u(16.0))
-                            .when(self.loaded.rtl, |el| el.text_right())
+                            .text_start_for(self.loaded.rtl)
                             .child(page),
                     ),
             )

@@ -757,8 +757,8 @@ impl DetailModal {
             .items_center()
             .gap(u(8.0))
             .py(u(12.0))
-            .pl(u(24.0))
-            .pr(u(16.0))
+            .pad_start(u(24.0))
+            .pad_end(u(16.0))
             .child(tabs)
             .child(if pinned {
                 close.into_any_element()

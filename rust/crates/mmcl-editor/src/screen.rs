@@ -1457,8 +1457,8 @@ impl ModpackEditor {
             .flex_none()
             .items_center()
             .h(u(52.0))
-            .pl(u(14.0))
-            .pr(u(10.0))
+            .pad_start(u(14.0))
+            .pad_end(u(10.0))
             .gap(u(12.0))
             .child(
                 img(mmcl_ui_kit::assets::APP_ICON)
@@ -1879,9 +1879,11 @@ impl ModpackEditor {
         let bounds_sink = self.header_bounds.clone();
         let drop_bg = hsla(t.md_state_hover_on_surface);
         let edge = hsla(t.md_outline_variant);
+        // Column resizing follows the pointer's x, so the grid reads left to right in
+        // every language.
         let header = div()
             .flex()
-            .dir_row()
+            .ltr()
             .flex_none()
             .h(u(ROW_HEIGHT))
             .items_center()
@@ -2083,7 +2085,7 @@ impl ModpackEditor {
         div()
             .id(("editor-row", rid))
             .flex()
-            .dir_row()
+            .ltr()
             .items_center()
             .h(u(ROW_HEIGHT))
             .border_b_1()
@@ -2283,7 +2285,7 @@ fn cell_box(c: Column, width: Option<f32>) -> gpui::Div {
     let (pref, min, _max) = c.widths();
     let base = div()
         .flex()
-        .dir_row()
+        .ltr()
         .items_center()
         .px(u(6.0))
         .h_full()

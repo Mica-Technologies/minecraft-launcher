@@ -396,9 +396,9 @@ impl SignInPanel {
             .flex_col()
             .gap(u(14.0))
             .pt(u(32.0))
-            .pr(u(28.0))
+            .pad_end(u(28.0))
             .pb(u(28.0))
-            .pl(u(32.0))
+            .pad_start(u(32.0))
             .child(
                 div()
                     .flex()
