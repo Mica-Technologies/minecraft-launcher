@@ -17,6 +17,8 @@ jobs:
   cleanup:
     name: Cleanup Old Pre-Releases
     runs-on: ubuntu-latest
+    # Only after a release run that succeeded.
+    if: github.event.workflow_run.conclusion == 'success'
     steps:
       - name: Delete old pre-releases
         # SHA-pinned — equivalent to tag v0.3.4 at time of pin. Bump alongside
@@ -25,6 +27,9 @@ jobs:
         with:
           delete_expired_data: '90'
           delete_prerelease_only: 'true'
+          # Only the Java launcher's pre-releases (tags like 2026.12.11-pre.2157...); the Rust
+          # launcher's rs-* pre-releases are never touched here.
+          delete_tag_pattern: '-pre\.'
           keep_latest: '3'
           keep_min_download_counts: '5'
         env:

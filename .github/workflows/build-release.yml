@@ -24,6 +24,11 @@ jobs:
   prepare:
     name: Prepare Version
     runs-on: ubuntu-latest
+    # Releases come only from main. The binding control is the release environment's
+    # deployment-branch rule and required reviewers (repository settings); this guard stops
+    # an accidental run from another branch.
+    if: github.ref == 'refs/heads/main'
+    environment: release
     # The "Create git tag" step pushes the computed tag back to the repo, which
     # needs write access to refs. The workflow-level default is contents: read
     # so other jobs can't accidentally write — grant write only on this job,
@@ -41,7 +46,7 @@ jobs:
       # `.N` bump, which silently picks the wrong N if any tags are missing.
       # depth 0 alone has been observed to skip tags in some checkout paths.
       - name: Checkout code
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           fetch-depth: 0
           fetch-tags: true
@@ -129,10 +134,10 @@ jobs:
     runs-on: windows-latest
     steps:
       - name: Checkout code
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
       - name: Set up JDK 26 (Zulu FX)
-        uses: actions/setup-java@v6
+        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6
         with:
           distribution: 'zulu'
           java-version: '26'
@@ -179,7 +184,7 @@ jobs:
           ls -la windows-dist/
 
       - name: Upload Windows artifacts
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: windows-x64
           path: windows-dist/*
@@ -190,10 +195,10 @@ jobs:
     runs-on: macos-latest
     steps:
       - name: Checkout code
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
       - name: Set up JDK 26 (Zulu FX)
-        uses: actions/setup-java@v6
+        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6
         with:
           distribution: 'zulu'
           java-version: '26'
@@ -224,7 +229,7 @@ jobs:
           ls -la macos-arm-dist/
 
       - name: Upload macOS arm64 artifacts
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: macos-arm64
           path: macos-arm-dist/*
@@ -238,10 +243,10 @@ jobs:
     runs-on: macos-15-intel
     steps:
       - name: Checkout code
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
       - name: Set up JDK 26 (Zulu FX)
-        uses: actions/setup-java@v6
+        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6
         with:
           distribution: 'zulu'
           java-version: '26'
@@ -271,7 +276,7 @@ jobs:
           ls -la macos-intel-dist/
 
       - name: Upload macOS x64 artifacts
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: macos-x64
           path: macos-intel-dist/*
@@ -282,10 +287,10 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout code
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
       - name: Set up JDK 26 (Zulu FX)
-        uses: actions/setup-java@v6
+        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6
         with:
           distribution: 'zulu'
           java-version: '26'
@@ -316,7 +321,7 @@ jobs:
           mvn -B -P sbom org.cyclonedx:cyclonedx-maven-plugin:makeAggregateBom
 
       - name: Upload Linux artifacts
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: linux-x64
           path: |
@@ -325,13 +330,13 @@ jobs:
             build/packaging/*.AppImage
 
       - name: Upload fat JAR (platform-independent)
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: fat-jar
           path: build/target/*-jar-with-dependencies.jar
 
       - name: Upload SBOM
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: sbom
           path: build/target/bom.*
@@ -349,14 +354,14 @@ jobs:
       contents: read
     steps:
       - name: Check out the signing script
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           path: sign-src
           sparse-checkout: tools/release
           sparse-checkout-cone-mode: false
 
       - name: Download all artifacts
-        uses: actions/download-artifact@v8
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
           path: artifacts
 
@@ -370,7 +375,7 @@ jobs:
           node sign-src/tools/release/sign-update-manifest.mjs "$TAG" signed "${files[@]}"
 
       - name: Upload the signed manifest
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: update-manifest
           path: signed/
@@ -379,6 +384,8 @@ jobs:
     name: Create Release
     needs: [prepare, build-windows, build-macos-arm, build-macos-intel, build-linux, sign]
     runs-on: ubuntu-latest
+    if: github.ref == 'refs/heads/main'
+    environment: release
     # Only this job needs to create / upload release assets. Other jobs in the
     # workflow run with the default contents: read declared at the top.
     permissions:
@@ -389,7 +396,7 @@ jobs:
       # into its own folder, first: checkout empties a folder that isn't already a clone, which
       # would delete the downloaded artifacts.
       - name: Check out the release notes
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           path: release-notes-src
           sparse-checkout: .github/release-notes
@@ -403,7 +410,7 @@ jobs:
           echo "NOTES_EOF" >> $GITHUB_OUTPUT
 
       - name: Download all artifacts
-        uses: actions/download-artifact@v8
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
           path: artifacts
 
