@@ -281,6 +281,24 @@ fn rust_releases_are_guarded_approved_and_pinned() {
 }
 
 #[test]
+fn dependabot_watches_the_rust_crates() {
+    let path = workspace_dir().join("../.github/dependabot.yml");
+    let doc: serde_yaml::Value = serde_yaml::from_str(&read(&path)).expect("valid YAML");
+    let updates = doc["updates"].as_sequence().unwrap();
+    assert!(
+        updates
+            .iter()
+            .any(|u| u["package-ecosystem"].as_str() == Some("cargo")
+                && u["directory"].as_str() == Some("/rust"))
+    );
+    assert!(
+        updates
+            .iter()
+            .any(|u| u["package-ecosystem"].as_str() == Some("github-actions"))
+    );
+}
+
+#[test]
 fn rust_workflow_parses_and_has_its_jobs() {
     let path = workspace_dir().join("../.github/workflows/rust-build.yml");
     let doc: serde_yaml::Value = serde_yaml::from_str(&read(&path)).expect("valid YAML");

@@ -1,6 +1,6 @@
 # Dependabot configuration.
 #
-# Tracks two ecosystems:
+# Tracks four ecosystems (npm for the developer tool folders, cargo for the Rust launcher):
 #   - github-actions: keeps the SHA-pinned third-party actions in our workflows
 #     fresh. Pinned to a commit SHA means Dependabot opens a PR with the new
 #     SHA every time the upstream tags a new release, instead of silently
@@ -25,16 +25,13 @@
 
 version: 2
 updates:
+  # Actions are pinned to commit SHAs, so every upstream release (not only majors) is a
+  # PR that moves the pin; otherwise pins would sit on old commits between majors.
   - package-ecosystem: github-actions
     directory: /
     schedule:
       interval: monthly
     open-pull-requests-limit: 3
-    ignore:
-      - dependency-name: "*"
-        update-types:
-          - "version-update:semver-patch"
-          - "version-update:semver-minor"
 
   - package-ecosystem: maven
     directory: /
@@ -55,3 +52,51 @@ updates:
       # line (see pom.xml for the matching comment).
       - dependency-name: "com.github.oshi:oshi-core"
         update-types: ["version-update:semver-major"]
+
+  # Developer tooling (not shipped): security advisories still open PRs at once.
+  - package-ecosystem: npm
+    directory: /tools/i18n
+    schedule:
+      interval: monthly
+    open-pull-requests-limit: 2
+    ignore:
+      - dependency-name: "*"
+        update-types:
+          - "version-update:semver-patch"
+          - "version-update:semver-minor"
+
+  # Developer tooling (not shipped): security advisories still open PRs at once.
+  - package-ecosystem: npm
+    directory: /tools/theme-roles
+    schedule:
+      interval: monthly
+    open-pull-requests-limit: 2
+    ignore:
+      - dependency-name: "*"
+        update-types:
+          - "version-update:semver-patch"
+          - "version-update:semver-minor"
+
+  # Developer tooling (not shipped): security advisories still open PRs at once.
+  - package-ecosystem: npm
+    directory: /docs/pdf-generation-assets/mcp-server-guide
+    schedule:
+      interval: monthly
+    open-pull-requests-limit: 2
+    ignore:
+      - dependency-name: "*"
+        update-types:
+          - "version-update:semver-patch"
+          - "version-update:semver-minor"
+
+  # The Rust launcher's crates (rust/Cargo.lock): majors and security advisories, as for maven.
+  - package-ecosystem: cargo
+    directory: /rust
+    schedule:
+      interval: monthly
+    open-pull-requests-limit: 3
+    ignore:
+      - dependency-name: "*"
+        update-types:
+          - "version-update:semver-patch"
+          - "version-update:semver-minor"
