@@ -660,7 +660,13 @@ public class GameLibraryManifest extends ManagedGameFile
     // Package-private and static, same rationale as extractRequiredJavaMajorVersion above.
     static String extractAssetIndexVersion( JsonObject manifest ) throws ModpackException {
         JsonObject assetIndex = JsonHelper.getRequiredJsonObject( manifest, "assetIndex" );
-        return JsonHelper.getRequiredString( assetIndex, "id" );
+        String id = JsonHelper.getRequiredString( assetIndex, "id" );
+        // The id names the index file and the virtual-assets folder, so it must be a plain
+        // name: a loader's own version.json supplies it, not only Mojang's.
+        if ( !GameAssetManifest.isPlainAssetIndexId( id ) ) {
+            throw new ModpackException( LocalizationManager.format( "libraryManifest.error.badAssetIndexId", id ) );
+        }
+        return id;
     }
 
     /**
@@ -676,7 +682,11 @@ public class GameLibraryManifest extends ManagedGameFile
         JsonObject manifest = readToJsonObject();
         JsonObject assetIndex = JsonHelper.getRequiredJsonObject( manifest, "assetIndex" );
         String remote = JsonHelper.getRequiredString( assetIndex, "url" );
-        return new GameAssetManifest( remote, parentModPack, getAssetIndexVersion() );
+        // Mojang and the loaders publish the index's SHA-1 beside its URL; check it when given.
+        String sha1 = assetIndex.has( "sha1" ) && assetIndex.get( "sha1" ).isJsonPrimitive()
+                      ? assetIndex.get( "sha1" ).getAsString() : null;
+        return new GameAssetManifest( remote, parentModPack, getAssetIndexVersion(),
+                                      GameAssetManifest.isSha1Hex( sha1 ) ? sha1 : null );
     }
 
     /**

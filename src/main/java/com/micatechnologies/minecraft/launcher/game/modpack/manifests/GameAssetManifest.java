@@ -77,13 +77,58 @@ public class GameAssetManifest extends ManagedGameFile
      * @since 1.0
      */
     public GameAssetManifest( String remote, GameModPack parentModPack, String version ) {
+        this( remote, parentModPack, version, null );
+    }
+
+    /**
+     * Constructor for an index whose SHA-1 is known; the index is then verified like any other
+     * downloaded file.
+     *
+     * @param remote        asset manifest URL
+     * @param parentModPack mod pack to which manifest belongs
+     * @param version       asset index id, a plain name ({@link #isPlainAssetIndexId})
+     * @param sha1          the index's SHA-1, or {@code null} when none is published
+     *
+     * @since 2026.12
+     */
+    public GameAssetManifest( String remote, GameModPack parentModPack, String version, String sha1 ) {
         // Index lives under the launcher-wide shared/assets/indexes/ folder so multiple
         // modpacks targeting the same MC version share one copy.
         super( remote, SystemUtilities.buildFilePath( LocalPathManager.getLauncherSharedAssetsFolderPath(),
                                                       "indexes",
-                                                      version + ManifestConstants.JSON_FILE_EXTENSION ) );
+                                                      version + ManifestConstants.JSON_FILE_EXTENSION ),
+               sha1 == null ? "" : sha1, ManagedGameFileHashType.SHA1 );
         this.parentModPack = parentModPack;
         this.version = version;
+    }
+
+    /**
+     * Whether an asset index id is a plain name that can name a file and a folder.
+     *
+     * @param id the id from a version JSON's {@code assetIndex}
+     *
+     * @return {@code true} for 1 to 64 letters, digits, dots, dashes and underscores that
+     *         start with a letter or digit
+     *
+     * @since 2026.12
+     */
+    public static boolean isPlainAssetIndexId( String id )
+    {
+        return id != null && id.matches( "[A-Za-z0-9][A-Za-z0-9._-]{0,63}" ) && !id.contains( ".." );
+    }
+
+    /**
+     * Whether a value is a SHA-1 in hex, as asset objects are named.
+     *
+     * @param value the value to check
+     *
+     * @return {@code true} for exactly 40 hex digits
+     *
+     * @since 2026.12
+     */
+    public static boolean isSha1Hex( String value )
+    {
+        return value != null && value.matches( "[0-9a-fA-F]{40}" );
     }
 
     /**
@@ -239,6 +284,9 @@ public class GameAssetManifest extends ManagedGameFile
         for ( String assetName : objects.keySet() ) {
             JsonObject asset = objects.getAsJsonObject( assetName );
             String assetHash = asset.get( ManifestConstants.MINECRAFT_ASSET_MANIFEST_OBJECT_HASH_KEY ).getAsString();
+            if ( !isSha1Hex( assetHash ) ) {
+                continue;
+            }
             String assetFolder = assetHash.substring( 0, 2 );
 
             File source = new File( SystemUtilities.buildFilePath(
@@ -246,6 +294,11 @@ public class GameAssetManifest extends ManagedGameFile
                     "objects",
                     assetFolder, assetHash ) );
             File dest = new File( SystemUtilities.buildFilePath( destRoot, assetName ) );
+            // The asset name becomes a path under the virtual tree; keep it there.
+            if ( !isContainedIn( destRoot, dest ) ) {
+                skipped++;
+                continue;
+            }
 
             if ( !source.isFile() ) {
                 // The hashed object should have been downloaded by downloadAssets() already;
@@ -280,6 +333,27 @@ public class GameAssetManifest extends ManagedGameFile
     }
 
     /**
+     * Whether a file lies under a folder once both paths are normalised.
+     *
+     * @param folder the folder
+     * @param file   the file
+     *
+     * @return {@code false} when the file is outside the folder, is the folder itself, or a
+     *         path cannot be resolved
+     */
+    static boolean isContainedIn( String folder, File file )
+    {
+        try {
+            java.nio.file.Path base = java.nio.file.Path.of( folder ).toAbsolutePath().normalize();
+            java.nio.file.Path target = file.toPath().toAbsolutePath().normalize();
+            return target.startsWith( base ) && !target.equals( base );
+        }
+        catch ( RuntimeException e ) {
+            return false;
+        }
+    }
+
+    /**
      * Gets a list of managed game file objects representing each asset in the manifest.
      *
      * @return list of asset files
@@ -301,6 +375,9 @@ public class GameAssetManifest extends ManagedGameFile
 
             // Get hash of asset (file name)
             String assetHash = asset.get( ManifestConstants.MINECRAFT_ASSET_MANIFEST_OBJECT_HASH_KEY ).getAsString();
+            if ( !isSha1Hex( assetHash ) ) {
+                throw new ModpackException( LocalizationManager.format( "assetManifest.error.badObjectHash", assetName ) );
+            }
 
             // Get first two letters of hash (folder name)
             String assetFolder = assetHash.substring( 0, 2 );
