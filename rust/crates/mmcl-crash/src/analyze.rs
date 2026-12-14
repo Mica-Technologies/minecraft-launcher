@@ -169,12 +169,41 @@ pub fn extract_crash_search_phrase(text: &str) -> Option<String> {
 /// The Google search URL for a crash phrase, prefixed with the pack name when known. The
 /// query is form-encoded like Java's `URLEncoder` (space → `+`).
 pub fn search_url(pack: Option<&PackInfo<'_>>, phrase: &str) -> String {
+    let home = std::env::var(if cfg!(windows) { "USERPROFILE" } else { "HOME" }).ok();
+    let phrase = scrub_for_web_search(phrase, home.as_deref());
     let query = match pack.and_then(|p| p.name) {
         Some(name) => format!("{name} {phrase}"),
-        None => phrase.to_owned(),
+        None => phrase,
     };
     let encoded: String = url::form_urlencoded::byte_serialize(query.as_bytes()).collect();
     format!("https://www.google.com/search?q={encoded}")
+}
+
+/// A user-profile folder on any platform, up to (not including) the separator after the name.
+static USER_PROFILE_PATH: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+    regex::Regex::new(
+        r#"(?i)(?:[a-z]:)?[\\/](?:users|home|documents and settings)[\\/][^\\/\s:*?"<>|]+"#,
+    )
+    .expect("valid pattern")
+});
+
+/// Takes the local account out of text that is about to leave the computer in a web search:
+/// the home folder becomes `~`, as does any other user-profile path (`C:\Users\name`,
+/// `/home/name`, `/Users/name`).
+pub fn scrub_for_web_search(text: &str, home: Option<&str>) -> String {
+    let mut out = text.to_owned();
+    if let Some(home) = home.filter(|h| h.len() > 3) {
+        let other = if home.contains('\\') {
+            home.replace('\\', "/")
+        } else {
+            home.replace('/', "\\")
+        };
+        for h in [home, other.as_str()] {
+            let re = regex::Regex::new(&format!("(?i){}", regex::escape(h))).expect("escaped");
+            out = re.replace_all(&out, "~").into_owned();
+        }
+    }
+    USER_PROFILE_PATH.replace_all(&out, "~").into_owned()
 }
 
 /// A "Search the web" suggestion for `phrase`; `None` when it is blank.

@@ -752,6 +752,31 @@ fn jei_rei_dual_offers_disables() {
 }
 
 #[test]
+fn web_search_text_leaves_no_user_profile_path() {
+    let phrase = r"java.io.FileNotFoundException: C:\Users\alice\.MicaMinecraftLauncher\x.jar and c:/users/alice/y";
+    let scrubbed = crate::analyze::scrub_for_web_search(phrase, Some(r"C:\Users\alice"));
+    assert!(!scrubbed.to_lowercase().contains("alice"), "{scrubbed}");
+    assert!(
+        scrubbed.starts_with("java.io.FileNotFoundException: ~"),
+        "{scrubbed}"
+    );
+    assert_eq!(
+        crate::analyze::scrub_for_web_search("at /home/bob/pack and /Users/carol/pack", None),
+        "at ~/pack and ~/pack"
+    );
+    // A home folder outside the usual places is replaced too.
+    assert_eq!(
+        crate::analyze::scrub_for_web_search(
+            "at /srv/dave/x and \\srv\\dave\\y",
+            Some("/srv/dave")
+        ),
+        "at ~/x and ~\\y"
+    );
+    let url = search_url(None, "x at /home/erin/pack");
+    assert!(!url.contains("erin"), "{url}");
+}
+
+#[test]
 fn search_url_includes_pack_name_and_form_encodes() {
     let pack = PackInfo {
         name: Some("Alto & Co"),
