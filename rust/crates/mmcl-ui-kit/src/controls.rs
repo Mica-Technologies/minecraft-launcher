@@ -112,6 +112,15 @@ impl RenderOnce for FilterChip {
             })
             .hover(move |s| s.bg(hover))
             .focus_visible(move |s| s.border_color(ring))
+            // A toggle a screen reader announces as pressed or not, named by its text.
+            .role(gpui::Role::Button)
+            .aria_label(self.label.clone())
+            .aria_toggled(if selected {
+                gpui::Toggled::True
+            } else {
+                gpui::Toggled::False
+            })
+            .when_some(self.tooltip.clone(), |el, tip| el.aria_description(tip))
             .child(self.label)
             .when_some(self.tooltip, |el, tip| el.launcher_tooltip(tip))
             .on_activate(Rc::new(move |window, cx| {

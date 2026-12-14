@@ -85,6 +85,7 @@ pub struct Switch {
     id: ElementId,
     checked: bool,
     label: Option<SharedString>,
+    accessible_name: Option<SharedString>,
     disabled: bool,
     on_change: Option<ToggleHandler>,
 }
@@ -96,6 +97,7 @@ impl Switch {
             id: id.into(),
             checked: false,
             label: None,
+            accessible_name: None,
             disabled: false,
             on_change: None,
         }
@@ -111,6 +113,18 @@ impl Switch {
     pub fn label(mut self, label: impl Into<SharedString>) -> Self {
         self.label = Some(label.into());
         self
+    }
+
+    /// The name a screen reader gives a switch whose label is drawn beside it rather than by
+    /// the switch (a settings row). A drawn [`Self::label`] names it already.
+    pub fn accessible_name(mut self, name: impl Into<SharedString>) -> Self {
+        self.accessible_name = Some(name.into());
+        self
+    }
+
+    /// What a screen reader calls it: the drawn label, else the name given for that.
+    fn spoken_name(&self) -> Option<SharedString> {
+        self.label.clone().or_else(|| self.accessible_name.clone())
     }
 
     /// Disables it.
@@ -176,6 +190,7 @@ impl RenderOnce for Switch {
         let t = cx.tokens();
         let focus = focus_handle_for(&self.id, window, cx);
         let checked = self.checked;
+        let spoken = self.spoken_name();
         let disabled = self.disabled;
         let on_change = self.on_change.clone();
         let target = if checked { 1.0 } else { 0.0 };
@@ -252,7 +267,7 @@ impl RenderOnce for Switch {
             } else {
                 gpui::Toggled::False
             })
-            .when_some(self.label.clone(), |el, label| el.aria_label(label))
+            .when_some(spoken, |el, label| el.aria_label(label))
             .relative()
             .child(nav_marker(&focus))
             .py(u(4.0))
@@ -295,6 +310,17 @@ impl RenderOnce for Switch {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_switch_is_named_by_its_label_or_the_name_given_for_it() {
+        assert_eq!(super::Switch::new("a").spoken_name(), None);
+        let named = super::Switch::new("b").accessible_name("Debug Mode");
+        assert_eq!(named.spoken_name().as_deref(), Some("Debug Mode"));
+        let both = super::Switch::new("c")
+            .label("Shown")
+            .accessible_name("Spoken");
+        assert_eq!(both.spoken_name().as_deref(), Some("Shown"));
+    }
+
     use super::*;
 
     #[test]

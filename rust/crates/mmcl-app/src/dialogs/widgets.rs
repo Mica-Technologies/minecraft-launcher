@@ -188,6 +188,12 @@ impl RenderOnce for Pill {
             .when_some(self.icon, |el, icon| {
                 el.child(icon.svg(18.0).text_color(fg))
             })
+            // A screen reader announces a button named by its text (selected when it is the
+            // chosen one), with the tooltip as its description.
+            .role(gpui::Role::Button)
+            .aria_label(self.label.clone())
+            .when(self.selected, |el| el.aria_selected(true))
+            .when_some(self.tooltip.clone(), |el, tip| el.aria_description(tip))
             .child(self.label)
             .when_some(self.tooltip, |el, tip| el.launcher_tooltip(tip))
             .when(disabled, |el| el.opacity(DISABLED_OPACITY))
