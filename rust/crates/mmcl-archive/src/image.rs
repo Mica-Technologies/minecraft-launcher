@@ -81,7 +81,12 @@ pub fn open_bounded(path: &Path) -> Option<DynamicImage> {
     if !has_safe_dimensions(path) {
         return None;
     }
-    image::open(path).ok()
+    // Read by content, not by extension: a transcoded file keeps its old name.
+    image::ImageReader::open(path)
+        .and_then(|r| r.with_guessed_format())
+        .ok()?
+        .decode()
+        .ok()
 }
 
 /// The ICO sizes, largest first, as Java writes them.
@@ -335,6 +340,26 @@ mod tests {
         out.extend_from_slice(b"IDAT");
         out.extend_from_slice(&crc32(b"IDAT").to_be_bytes());
         out
+    }
+
+    #[test]
+    fn ordinary_images_in_every_read_format_pass_the_size_check() {
+        let dir = tempfile::tempdir().unwrap();
+        let img = DynamicImage::ImageRgb8(image::RgbImage::new(40, 30));
+        for (name, format) in [
+            ("a.png", ImageFormat::Png),
+            ("a.jpg", ImageFormat::Jpeg),
+            ("a.gif", ImageFormat::Gif),
+            ("a.bmp", ImageFormat::Bmp),
+            ("a.webp", ImageFormat::WebP),
+            ("a.tiff", ImageFormat::Tiff),
+        ] {
+            let path = dir.path().join(name);
+            img.save_with_format(&path, format).unwrap();
+            assert!(has_safe_dimensions(&path), "{name}");
+            assert!(ensure_decodable(&path), "{name}");
+            assert!(open_bounded(&path).is_some(), "{name}");
+        }
     }
 
     #[test]
