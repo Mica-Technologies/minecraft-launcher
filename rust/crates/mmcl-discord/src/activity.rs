@@ -137,8 +137,38 @@ pub fn build_invite_link_from_pack(
 }
 
 /// The join secret for a manifest URL: the invite link when it fits Discord's 128-byte limit.
+///
+/// The secret reaches anyone who presses Join, so it is built only for a manifest URL with no
+/// query string or fragment, where a private link's token usually sits.
 pub fn build_join_secret(manifest_url: &str) -> Option<String> {
+    let parsed = url::Url::parse(manifest_url.trim()).ok()?;
+    if parsed.query().is_some() || parsed.fragment().is_some() {
+        return None;
+    }
     build_invite_link(manifest_url).filter(|s| s.len() <= DISCORD_SECRET_MAX_BYTES)
+}
+
+/// How a received join secret is logged: the manifest host of an invite link
+/// (`log.discordRpc.joinSecretHost`), else only its length
+/// (`log.discordRpc.joinSecretLength`). The secret itself is never logged.
+pub fn describe_join_secret(secret: &str) -> String {
+    let host = url::Url::parse(secret.trim()).ok().and_then(|outer| {
+        outer
+            .query_pairs()
+            .find(|(k, _)| k == "url")
+            .and_then(|(_, inner)| {
+                url::Url::parse(inner.trim())
+                    .ok()
+                    .and_then(|u| u.host_str().map(str::to_string))
+            })
+    });
+    match host {
+        Some(h) => mmcl_i18n::tf!("log.discordRpc.joinSecretHost", h.as_str()),
+        None => mmcl_i18n::tf!(
+            "log.discordRpc.joinSecretLength",
+            secret.chars().count().to_string()
+        ),
+    }
 }
 
 #[cfg(test)]
@@ -248,6 +278,25 @@ mod tests {
             Some("mmcl://join?url=https%3A%2F%2Fx%2Fy")
         );
         assert_eq!(build_invite_link_from_pack(None, None), None);
+    }
+
+    #[test]
+    fn a_join_secret_carries_no_query_or_fragment_and_is_logged_by_host_only() {
+        assert!(build_join_secret("https://example.com/p.mmcjson").is_some());
+        assert_eq!(
+            build_join_secret("https://example.com/p.mmcjson?sig=abc"),
+            None
+        );
+        assert_eq!(build_join_secret("https://example.com/p.mmcjson#t"), None);
+        // The copied invite link is not a secret shown to strangers: it keeps the query.
+        assert!(build_invite_link("https://example.com/p.mmcjson?v=2").is_some());
+        let secret = build_join_secret("https://packs.example.com/private/p.mmcjson").unwrap();
+        let logged = describe_join_secret(&secret);
+        assert!(logged.contains("packs.example.com"), "{logged}");
+        assert!(!logged.contains("private"), "{logged}");
+        let other = describe_join_secret("something-else-entirely");
+        assert!(!other.contains("something"), "{other}");
+        assert!(other.contains("23"), "{other}");
     }
 
     #[test]

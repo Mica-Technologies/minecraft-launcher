@@ -64,6 +64,8 @@ mod tests {
             "log.discordRpc.joinNotRecognized",
             "log.discordRpc.joinHandleFailed",
             "log.discordRpc.joinSecretTooLong",
+            "log.discordRpc.joinSecretHost",
+            "log.discordRpc.joinSecretLength",
             "log.discordRpc.notRunning",
             "log.discordRpc.connected",
             "log.discordRpc.disconnected",

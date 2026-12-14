@@ -501,11 +501,12 @@ impl Worker {
 /// Routes a join secret: an `mmcl://` link goes to the host's deep-link handler on the
 /// background pool; anything else is logged and dropped.
 fn dispatch_join(host: Option<Arc<dyn PresenceHost>>, secret: String) {
-    tracing::info!("{}", tf!("log.discordRpc.joinReceived", secret.as_str()));
+    let described = crate::activity::describe_join_secret(&secret);
+    tracing::info!("{}", tf!("log.discordRpc.joinReceived", described.as_str()));
     if !mmcl_util::deeplink::is_launcher_uri(Some(&secret)) {
         tracing::warn!(
             "{}",
-            tf!("log.discordRpc.joinNotRecognized", secret.as_str())
+            tf!("log.discordRpc.joinNotRecognized", described.as_str())
         );
         return;
     }
