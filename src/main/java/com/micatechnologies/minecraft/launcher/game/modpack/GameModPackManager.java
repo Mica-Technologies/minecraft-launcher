@@ -616,6 +616,13 @@ public class GameModPackManager
                         for ( int i = 0; i < installedGameModPacks.size(); i++ ) {
                             GameModPack current = installedGameModPacks.get( i );
                             if ( current != null && manifestUrl.equals( current.getManifestUrl() ) ) {
+                                // An update must not move this pack into another pack's folder.
+                                GameModPack owner = findFolderOwner( fresh, installedGameModPacks );
+                                if ( owner != null ) {
+                                    Logger.logWarningSilent( LocalizationManager.format( "modpack.error.folderInUse",
+                                                                     fresh.getPackName(), owner.getPackName() ) );
+                                    break;
+                                }
                                 installedGameModPacks.set( i, fresh );
                                 break;
                             }
@@ -1156,6 +1163,47 @@ public class GameModPackManager
     }
 
     /**
+     * The installed pack, from a different manifest, whose folder {@code candidate} would use,
+     * or {@code null}. Folders are compared without regard to case, because pack folder names
+     * keep only a name's letters and digits and Windows and macOS ignore case.
+     *
+     * @param candidate the pack about to be installed or updated
+     * @param installed the installed packs
+     *
+     * @return the pack that already owns that folder, or {@code null}
+     *
+     * @since 2026.12
+     */
+    static GameModPack findFolderOwner( GameModPack candidate, List< GameModPack > installed )
+    {
+        String key = folderKey( candidate );
+        if ( key == null || installed == null ) {
+            return null;
+        }
+        for ( GameModPack other : installed ) {
+            if ( other == null || other == candidate
+                    || java.util.Objects.equals( other.getManifestUrl(), candidate.getManifestUrl() ) ) {
+                continue;
+            }
+            if ( key.equals( folderKey( other ) ) ) {
+                return other;
+            }
+        }
+        return null;
+    }
+
+    private static String folderKey( GameModPack pack )
+    {
+        try {
+            String folder = pack.getPackRootFolder();
+            return folder == null ? null : folder.toLowerCase( java.util.Locale.ROOT );
+        }
+        catch ( RuntimeException e ) {
+            return null;
+        }
+    }
+
+    /**
      * Installs the specified mod pack in the launcher.
      *
      * @param gameModPack mod pack to install
@@ -1170,6 +1218,12 @@ public class GameModPackManager
 
         // Add specified pack to installed list
         if ( installedGameModPacks != null ) {
+            GameModPack owner = findFolderOwner( gameModPack, installedGameModPacks );
+            if ( owner != null ) {
+                Logger.logError( LocalizationManager.format( "modpack.error.folderInUse",
+                                                             gameModPack.getPackName(), owner.getPackName() ) );
+                return;
+            }
             installedGameModPacks.add( gameModPack );
             saveToConfig();
             fetchModPackInfo();
