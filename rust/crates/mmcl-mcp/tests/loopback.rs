@@ -442,3 +442,28 @@ fn the_bearer_token_never_appears_in_output() {
     assert!(!reply.body.contains(&r.token), "{}", reply.body);
     assert!(reply.body.contains("[REDACTED]"));
 }
+
+#[test]
+fn connections_past_the_limit_are_closed() {
+    use std::io::Read;
+    let r = start();
+    let held: Vec<std::net::TcpStream> = (0..mmcl_mcp::transport::http::MAX_CONNECTIONS)
+        .map(|_| std::net::TcpStream::connect(("127.0.0.1", r.port)).unwrap())
+        .collect();
+    // Let the listener take them all.
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    let mut extra = std::net::TcpStream::connect(("127.0.0.1", r.port)).unwrap();
+    extra
+        .set_read_timeout(Some(std::time::Duration::from_secs(5)))
+        .unwrap();
+    let mut buf = [0u8; 1];
+    let closed = match extra.read(&mut buf) {
+        Ok(n) => n == 0,
+        Err(e) => !matches!(
+            e.kind(),
+            std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
+        ),
+    };
+    assert!(closed, "the extra connection was closed, not left waiting");
+    drop(held);
+}

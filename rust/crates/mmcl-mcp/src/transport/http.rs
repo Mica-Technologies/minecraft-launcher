@@ -34,6 +34,11 @@ pub const SESSION_HEADER: &str = "Mcp-Session-Id";
 
 const WORKER_THREADS: usize = 2;
 const HEADER_READ_TIMEOUT: Duration = Duration::from_secs(30);
+/// How long a request may take to arrive in full (headers and body). The answer itself has no
+/// limit: a consent prompt can take minutes.
+pub const REQUEST_READ_TIMEOUT: Duration = Duration::from_secs(30);
+/// Connections served at once; more are closed at once.
+pub const MAX_CONNECTIONS: usize = 32;
 
 /// A running listener.
 pub struct LoopbackTransport {
@@ -100,6 +105,7 @@ impl LoopbackTransport {
         let (tx, mut rx) = tokio::sync::oneshot::channel::<()>();
         let (closed_tx, closed_rx) = std::sync::mpsc::channel::<()>();
         let token = Arc::new(token);
+        let slots = Arc::new(tokio::sync::Semaphore::new(MAX_CONNECTIONS));
         rt.spawn(async move {
             let listener = listener;
             loop {
@@ -110,9 +116,14 @@ impl LoopbackTransport {
                             tokio::time::sleep(Duration::from_millis(20)).await;
                             continue;
                         };
+                        let Ok(slot) = slots.clone().try_acquire_owned() else {
+                            drop(stream);
+                            continue;
+                        };
                         let core = core.clone();
                         let token = token.clone();
                         tokio::spawn(async move {
+                            let _slot = slot;
                             let svc = hyper::service::service_fn(move |req| {
                                 serve(req, peer, core.clone(), token.clone())
                             });
@@ -273,7 +284,11 @@ async fn serve_request(
             Some(_) => status_only(404),
         });
     }
-    let bytes = match read_capped(&mut body).await {
+    let read = tokio::time::timeout(REQUEST_READ_TIMEOUT, read_capped(&mut body)).await;
+    let Ok(read) = read else {
+        return Ok(status_only(408));
+    };
+    let bytes = match read {
         BodyRead::Ok(b) => b,
         BodyRead::TooLarge => return Ok(status_only(413)),
         BodyRead::Failed => {
