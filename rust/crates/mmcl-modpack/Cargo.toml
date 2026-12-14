@@ -2,6 +2,7 @@
 name = "mmcl-modpack"
 description = "Modpack runtime: managed files, file sync, manifest fetch and cache, install index, pack manager, sidecars, backups, export and importers."
 version.workspace = true
+publish = false
 edition.workspace = true
 license.workspace = true
 authors.workspace = true

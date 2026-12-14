@@ -2,6 +2,7 @@
 name = "mmcl-archive"
 description = "Contained zip/tar.gz extraction, natives jar extraction, jar signature stripping, image transcode and icon writers for the Mica Minecraft Launcher"
 version.workspace = true
+publish = false
 edition.workspace = true
 license.workspace = true
 authors.workspace = true

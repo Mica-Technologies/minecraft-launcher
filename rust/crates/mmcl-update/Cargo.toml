@@ -2,6 +2,7 @@
 name = "mmcl-update"
 description = "In-app launcher updates for the Mica Minecraft Launcher: release file selection, verified download and the staged update, and the per-platform installers (MSI helper, macOS bundle swap / PKG, AppImage swap with rollback, deb / rpm through pkexec)"
 version.workspace = true
+publish = false
 edition.workspace = true
 license.workspace = true
 authors.workspace = true

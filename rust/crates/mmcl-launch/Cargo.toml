@@ -2,6 +2,7 @@
 name = "mmcl-launch"
 description = "Launch pipeline: Forge, NeoForge, Fabric and vanilla loaders, install processors, libraries, natives, assets, classpath, JVM and game arguments, and process start."
 version.workspace = true
+publish = false
 edition.workspace = true
 license.workspace = true
 authors.workspace = true

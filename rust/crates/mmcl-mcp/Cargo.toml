@@ -2,6 +2,7 @@
 name = "mmcl-mcp"
 description = "The launcher's Model Context Protocol server: JSON-RPC over loopback Streamable HTTP, tools, resources, the approval system, the --mcp stdio relay and client setup snippets"
 version.workspace = true
+publish = false
 edition.workspace = true
 license.workspace = true
 authors.workspace = true

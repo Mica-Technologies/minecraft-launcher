@@ -2,6 +2,7 @@
 name = "mmcl-scan"
 description = "Pre-launch security scan for the Mica Minecraft Launcher: JVM class-file decoder, Nekodetector (Fractureiser) port, supplemental heuristic scanner, exclusion policy and block message"
 version.workspace = true
+publish = false
 edition.workspace = true
 license.workspace = true
 authors.workspace = true

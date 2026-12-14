@@ -2,6 +2,7 @@
 name = "mmcl-signin-webview"
 description = "The tao + wry Microsoft sign-in window run by the launcher's --msa-signin helper process"
 version.workspace = true
+publish = false
 edition.workspace = true
 license.workspace = true
 authors.workspace = true

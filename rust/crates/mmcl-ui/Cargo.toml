@@ -2,6 +2,7 @@
 name = "mmcl-ui"
 description = "The launcher's main window: shell, custom title bar, navigation and its gate, shortcuts, menus, theming hookup, and the launcher screens (home, browse, sign-in, settings, runtimes, progress, help)"
 version.workspace = true
+publish = false
 edition.workspace = true
 license.workspace = true
 authors.workspace = true

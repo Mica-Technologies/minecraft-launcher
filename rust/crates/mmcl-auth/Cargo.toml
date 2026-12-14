@@ -2,6 +2,7 @@
 name = "mmcl-auth"
 description = "Microsoft / Xbox / Minecraft sign-in protocol, the per-account encrypted store, the account manager, launch account resolution and the sign-in flows (web view helper, device code, WAM)"
 version.workspace = true
+publish = false
 edition.workspace = true
 license.workspace = true
 authors.workspace = true

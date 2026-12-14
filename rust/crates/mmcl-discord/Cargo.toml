@@ -2,6 +2,7 @@
 name = "mmcl-discord"
 description = "Discord Rich Presence for the Mica Minecraft Launcher: an own IPC client (named pipe / Unix socket) with ACTIVITY_JOIN support, and the presence state machine"
 version.workspace = true
+publish = false
 edition.workspace = true
 license.workspace = true
 authors.workspace = true

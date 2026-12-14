@@ -2,6 +2,7 @@
 name = "mmcl-platform"
 description = "OS integration for the Mica Minecraft Launcher: theme probe, DWM chrome and Mica, taskbar and dock progress, jump list, tray, notifications, single-instance IPC, registration helpers, desktop shortcuts and power state, all over raw window handles"
 version.workspace = true
+publish = false
 edition.workspace = true
 license.workspace = true
 authors.workspace = true

@@ -2,6 +2,7 @@
 name = "mmcl-i18n"
 description = "Localization for the Mica Minecraft Launcher: Java .properties bundles, MessageFormat, locale resolution"
 version.workspace = true
+publish = false
 edition.workspace = true
 license.workspace = true
 authors.workspace = true

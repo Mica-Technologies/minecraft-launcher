@@ -2,6 +2,7 @@
 name = "mmcl-config"
 description = "Launcher configuration: Java-compatible configuration.json, typed settings, debounced atomic writes, corrupt-file quarantine and schema migrations"
 version.workspace = true
+publish = false
 edition.workspace = true
 license.workspace = true
 authors.workspace = true

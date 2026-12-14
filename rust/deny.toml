@@ -1,0 +1,70 @@
+# cargo-deny: what the Rust launcher's dependency tree may contain.
+# Run from rust/: `cargo deny check`. CI runs it in .github/workflows/rust-build.yml
+# (job "Dependency policy").
+
+[graph]
+# Every platform the launcher ships on, so a Windows-only or Linux-only crate is checked too.
+targets = [
+    "x86_64-pc-windows-msvc",
+    "aarch64-pc-windows-msvc",
+    "x86_64-unknown-linux-gnu",
+    "aarch64-unknown-linux-gnu",
+    "x86_64-apple-darwin",
+    "aarch64-apple-darwin",
+]
+
+[advisories]
+# RustSec advisory database. Any advisory (including unmaintained and unsound crates) or yanked
+# version fails the check until it is fixed or listed here with a reason.
+yanked = "deny"
+ignore = [
+    # zip 2.x: these concern ZipArchive::extract, ZipStreamReader and AES-encrypted entries.
+    # The launcher extracts entry by entry through its own path checks, never calls extract or
+    # the stream reader, and builds zip without the aes-crypto feature. No 2.x release fixes
+    # them; moving to zip 3+ clears them.
+    { id = "RUSTSEC-2026-0367", reason = "zip extract() is not used" },
+    { id = "RUSTSEC-2026-0368", reason = "zip extract() is not used" },
+    { id = "RUSTSEC-2026-0369", reason = "zip extract() and ZipStreamReader are not used" },
+    { id = "RUSTSEC-2026-0429", reason = "zip extract() is not used" },
+    { id = "RUSTSEC-2026-0545", reason = "zip is built without aes-crypto" },
+    { id = "RUSTSEC-2026-0548", reason = "zip ZipStreamReader is not used" },
+    # chrono is marked unmaintained and there is no maintained release to move to yet.
+    { id = "RUSTSEC-2026-0543", reason = "chrono unmaintained; no replacement release yet" },
+]
+
+[licenses]
+# The licenses the current tree needs. A crate offered under several licenses passes when
+# one of them is listed. GPL-3.0-only is the launcher's own crates.
+allow = [
+    "0BSD",
+    "Apache-2.0",
+    "Apache-2.0 WITH LLVM-exception",
+    "BSD-2-Clause",
+    "BSD-3-Clause",
+    "BSL-1.0",
+    "CC0-1.0",
+    "CDLA-Permissive-2.0",
+    "GPL-3.0-only",
+    "ISC",
+    "MIT",
+    "MIT-0",
+    "MPL-2.0",
+    "Unicode-3.0",
+    "Unlicense",
+    "Zlib",
+]
+confidence-threshold = 0.8
+
+[bans]
+# Several versions of one crate are common in a GUI tree (windows-*, bitflags, ...).
+multiple-versions = "allow"
+# A dependency must name a version; the workspace's own path dependencies are exempt.
+wildcards = "deny"
+allow-wildcard-paths = true
+
+[sources]
+# crates.io only: no other registry and no git dependencies.
+unknown-registry = "deny"
+unknown-git = "deny"
+allow-registry = ["https://github.com/rust-lang/crates.io-index"]
+allow-git = []

@@ -2,6 +2,7 @@
 name = "mmcl-util"
 description = "Pure helpers for the Mica Minecraft Launcher: versions, JVM args, URL checks, redaction, hashing, process launch, quoting, deep links, task pool, startup diagnostics"
 version.workspace = true
+publish = false
 edition.workspace = true
 license.workspace = true
 authors.workspace = true

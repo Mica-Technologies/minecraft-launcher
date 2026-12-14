@@ -2,6 +2,7 @@
 name = "mmcl-steam"
 description = "Steam library integration: binary VDF, shortcuts.vdf entries, Steam locator, library artwork, Steam process control"
 version.workspace = true
+publish = false
 edition.workspace = true
 license.workspace = true
 authors.workspace = true

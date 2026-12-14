@@ -2,6 +2,7 @@
 name = "mmcl-ui-kit"
 description = "Shared GPUI widgets, theme bridge, icons, fonts, motion, dialogs, notifications, the Screen trait and gamepad focus navigation"
 version.workspace = true
+publish = false
 edition.workspace = true
 license.workspace = true
 authors.workspace = true

@@ -2,6 +2,7 @@
 name = "mmcl-progress"
 description = "Launch progress tracker, legacy progress sinks and the tracker bridge"
 version.workspace = true
+publish = false
 edition.workspace = true
 license.workspace = true
 authors.workspace = true

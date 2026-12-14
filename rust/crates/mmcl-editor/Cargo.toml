@@ -2,6 +2,7 @@
 name = "mmcl-editor"
 description = "The modpack editor screen: metadata form, file-list tables, loader pickers, Modrinth search, URL check, hash calc, validate and diff"
 version.workspace = true
+publish = false
 edition.workspace = true
 license.workspace = true
 authors.workspace = true

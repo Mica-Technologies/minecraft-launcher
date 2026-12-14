@@ -2,6 +2,7 @@
 name = "mmcl-runtime"
 description = "Java runtime manager for the Mica Minecraft Launcher: Mojang runtime components, Bell-SW Liberica JRE 8, and Liberica/Adoptium builds where Mojang publishes none (Linux ARM64)"
 version.workspace = true
+publish = false
 edition.workspace = true
 license.workspace = true
 authors.workspace = true

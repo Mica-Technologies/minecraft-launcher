@@ -2,6 +2,7 @@
 name = "mmcl-log"
 description = "Launcher logging: tracing subscriber, [App/LEVEL] lines, redaction, owner-only session log with rotation, startup diagnostics"
 version.workspace = true
+publish = false
 edition.workspace = true
 license.workspace = true
 authors.workspace = true

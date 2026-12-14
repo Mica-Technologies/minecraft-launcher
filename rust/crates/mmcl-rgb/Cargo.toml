@@ -2,6 +2,7 @@
 name = "mmcl-rgb"
 description = "RGB peripheral lighting for the Mica Minecraft Launcher: effect engine, circuit breaker, OpenRGB/Razer/Corsair/ASUS/Windows Dynamic Lighting backends (vendor DLLs isolated in a helper process), pack-logo palette sampler"
 version.workspace = true
+publish = false
 edition.workspace = true
 license.workspace = true
 authors.workspace = true

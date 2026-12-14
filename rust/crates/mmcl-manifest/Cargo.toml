@@ -2,6 +2,7 @@
 name = "mmcl-manifest"
 description = "Hosted modpack manifest (.mmcjson) schema with Gson-compatible leniency, and the editor document model."
 version.workspace = true
+publish = false
 edition.workspace = true
 license.workspace = true
 authors.workspace = true

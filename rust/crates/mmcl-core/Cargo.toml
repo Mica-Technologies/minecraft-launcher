@@ -2,6 +2,7 @@
 name = "mmcl-core"
 description = "App identity, build info, game mode, command-line grammar, data paths and launcher constants"
 version.workspace = true
+publish = false
 edition.workspace = true
 license.workspace = true
 authors.workspace = true

@@ -2,6 +2,7 @@
 name = "mmcl-secure"
 description = "Machine-bound AES-256-GCM cipher (byte-compatible with the Java launcher), hardware UUID, Java os.name and owner-only file permissions"
 version.workspace = true
+publish = false
 edition.workspace = true
 license.workspace = true
 authors.workspace = true

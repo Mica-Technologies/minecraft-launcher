@@ -2,6 +2,7 @@
 name = "mmcl-theme"
 description = "Theme token tables, theme resolution, shape, type and motion tokens (plain data, no GPUI)"
 version.workspace = true
+publish = false
 edition.workspace = true
 license.workspace = true
 authors.workspace = true

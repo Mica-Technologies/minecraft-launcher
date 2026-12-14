@@ -2,6 +2,7 @@
 name = "mmcl-session"
 description = "Game sessions: one per launch with its phase machine, launch admission and the session registry, game output capture (GameLog), and the running-game follower."
 version.workspace = true
+publish = false
 edition.workspace = true
 license.workspace = true
 authors.workspace = true

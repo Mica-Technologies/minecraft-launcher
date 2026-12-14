@@ -2,6 +2,7 @@
 name = "mmcl-app"
 description = "The Mica Minecraft Launcher executable: argument handling, startup guard, single instance, mode dispatch (GUI, terminal UI, server, MCP relay, sign-in and RGB helpers) and the GUI wiring."
 version.workspace = true
+publish = false
 edition.workspace = true
 license.workspace = true
 authors.workspace = true

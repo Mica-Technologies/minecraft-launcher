@@ -2,6 +2,7 @@
 name = "mmcl-engine"
 description = "The application facade every front end (GUI, TUI, MCP, server mode) uses: the tokio runtime, the services, the event bus and every launcher operation."
 version.workspace = true
+publish = false
 edition.workspace = true
 license.workspace = true
 authors.workspace = true
