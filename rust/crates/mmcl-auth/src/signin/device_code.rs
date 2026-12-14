@@ -25,6 +25,19 @@ use crate::msa::{
 const MAX_POLL_TRANSPORT_FAILURES: u32 = 3;
 /// Added to the interval on `slow_down`.
 const SLOW_DOWN_STEP: Duration = Duration::from_secs(5);
+/// The longest a device code is waited for, whatever the server says (Microsoft gives 900 s).
+const MAX_EXPIRES_IN_SECS: u64 = 3600;
+/// The longest first poll interval taken from the server.
+const MAX_INTERVAL_SECS: u64 = 60;
+
+/// The code's lifetime and the first poll interval from the server's values, each clamped to a
+/// sane range so an out-of-range value can neither overflow a deadline nor stall the flow.
+fn device_code_timing(expires_in: u64, interval: u64, min_interval: Duration) -> (Duration, Duration) {
+    (
+        Duration::from_secs(expires_in.clamp(1, MAX_EXPIRES_IN_SECS)),
+        Duration::from_secs(interval.min(MAX_INTERVAL_SECS)).max(min_interval),
+    )
+}
 
 /// What the UI shows while waiting.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -101,7 +114,8 @@ impl DeviceCodeFlow {
             r = self.msa.request_device_code(&self.client_id, &self.scope) => r?,
             _ = cancel.cancelled() => return Err(SignInError::Cancelled),
         };
-        let expires_in = Duration::from_secs(dc.expires_in.max(1));
+        let (expires_in, first_interval) =
+            device_code_timing(dc.expires_in, dc.interval, self.min_interval);
         let deadline = Instant::now() + expires_in;
         let prompt = DeviceCodePrompt {
             user_code: dc.user_code.clone(),
@@ -116,7 +130,7 @@ impl DeviceCodeFlow {
         ));
         (self.on_prompt)(&prompt);
 
-        let mut interval = Duration::from_secs(dc.interval).max(self.min_interval);
+        let mut interval = first_interval;
         let mut transport_failures = 0u32;
         loop {
             let now = Instant::now();
@@ -198,6 +212,21 @@ mod tests {
             Arc::new(move |p: &DeviceCodePrompt| seen.lock().push(p.clone())),
         )
         .with_min_interval(Duration::ZERO)
+    }
+
+    #[test]
+    fn out_of_range_timings_are_clamped() {
+        let (e, i) = device_code_timing(u64::MAX, u64::MAX, Duration::from_secs(1));
+        assert_eq!(e, Duration::from_secs(MAX_EXPIRES_IN_SECS));
+        assert_eq!(i, Duration::from_secs(MAX_INTERVAL_SECS));
+        assert!(std::time::Instant::now().checked_add(e).is_some());
+        let (e, i) = device_code_timing(0, 0, Duration::from_secs(1));
+        assert_eq!(e, Duration::from_secs(1));
+        assert_eq!(i, Duration::from_secs(1));
+        assert_eq!(
+            device_code_timing(900, 5, Duration::ZERO),
+            (Duration::from_secs(900), Duration::from_secs(5))
+        );
     }
 
     #[tokio::test]

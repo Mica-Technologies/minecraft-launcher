@@ -80,7 +80,15 @@ fn missing_file_gets_first_run_defaults_and_is_written() {
 
 #[test]
 fn corrupt_shapes_are_quarantined_and_replaced_by_defaults() {
+    // Nested far deeper than any parser allows, with a comment so only the lenient parser
+    // would accept the syntax: it is refused, not parsed until the stack runs out.
+    let deep = format!(
+        "// x\n{{\"a\":{}1{}}}",
+        "[".repeat(200_000),
+        "]".repeat(200_000)
+    );
     for (name, bytes) in [
+        ("deeply nested", deep.as_bytes()),
         ("truncated", &b"{\"minRAM\": 1024, \"maxR"[..]),
         ("zero", &b""[..]),
         ("array", &b"[1, 2, 3]"[..]),

@@ -247,7 +247,10 @@ impl ManifestFetcher {
         }
     }
 
-    async fn fetch_online(&self, url: &str) -> Result<String> {
+    /// Fetches `url`, returning the body and what to store once it has parsed. Nothing is
+    /// written here: a body that does not parse must never become the cached copy that every
+    /// later start reads.
+    async fn fetch_online(&self, url: &str) -> Result<(String, PendingCache)> {
         let prev = self.load_meta(url).unwrap_or_default();
         let res = self
             .http
@@ -259,32 +262,45 @@ impl ManifestFetcher {
             )
             .await
             .map_err(|e| ModpackError::Manifest(e.to_string()))?;
-        if res.not_modified {
-            let body = match self.load_cached(url, false) {
-                Some(b) => {
-                    // The server just confirmed the cache fresh.
-                    if let Ok(f) = fs::File::options().write(true).open(self.cache_file(url)) {
-                        let _ = f.set_modified(SystemTime::now());
-                    }
-                    b
-                }
+        let (body, write_body) = if res.not_modified {
+            match self.load_cached(url, false) {
+                Some(b) => (b, false),
                 None => {
                     let b = self
                         .http
                         .get_bounded(url, MANIFEST_MAX_BYTES)
                         .await
                         .map_err(|e| ModpackError::Manifest(e.to_string()))?;
-                    self.write_cache(url, &b);
-                    b
+                    (b, true)
                 }
-            };
-            self.save_meta(url, res.etag.as_deref(), res.last_modified.as_deref());
-            return Ok(body);
+            }
+        } else {
+            (res.body.unwrap_or_default(), true)
+        };
+        Ok((
+            body,
+            PendingCache {
+                write_body,
+                etag: res.etag,
+                last_modified: res.last_modified,
+            },
+        ))
+    }
+
+    /// Stores a fetched body that parsed: the body (or, for a confirmed-fresh cache, a new
+    /// modification time) and the validators, together, so a later 304 always refers to it.
+    fn commit_cache(&self, url: &str, body: &str, pending: PendingCache) {
+        if pending.write_body {
+            self.write_cache(url, body);
+        } else if let Ok(f) = fs::File::options().write(true).open(self.cache_file(url)) {
+            // The server just confirmed the cache fresh.
+            let _ = f.set_modified(SystemTime::now());
         }
-        let body = res.body.unwrap_or_default();
-        self.write_cache(url, &body);
-        self.save_meta(url, res.etag.as_deref(), res.last_modified.as_deref());
-        Ok(body)
+        self.save_meta(
+            url,
+            pending.etag.as_deref(),
+            pending.last_modified.as_deref(),
+        );
     }
 
     fn parse(&self, url: &str, body: &str) -> Result<Arc<GameModPack>> {
@@ -328,6 +344,7 @@ impl ManifestFetcher {
     }
 
     async fn try_get(&self, url: &str, create_environment: bool) -> Result<Arc<GameModPack>> {
+        let mut pending = None;
         let body = if is_file_url(url) {
             self.read_local(url)?
         } else if self.http.is_offline() {
@@ -340,9 +357,14 @@ impl ManifestFetcher {
             ));
             b
         } else {
-            self.fetch_online(url).await?
+            let (b, p) = self.fetch_online(url).await?;
+            pending = Some(p);
+            b
         };
         let pack = self.parse(url, &body)?;
+        if let Some(p) = pending {
+            self.commit_cache(url, &body, p);
+        }
         if create_environment {
             pack.prepare_environment()?;
             if !self.http.is_offline()
@@ -410,6 +432,14 @@ impl ManifestFetcher {
         }
         self.load_cached(url, false)
     }
+}
+
+/// What a fetch stores once its body has parsed.
+struct PendingCache {
+    /// `false` when the server confirmed the cached body (304) and it was reused.
+    write_body: bool,
+    etag: Option<String>,
+    last_modified: Option<String>,
 }
 
 #[cfg(test)]
@@ -578,6 +608,28 @@ mod tests {
         assert!(p.is_failed_load());
         assert!(p.friendly_name().is_some());
         assert!(!p.is_launchable());
+    }
+
+    #[tokio::test]
+    async fn a_body_that_does_not_parse_is_never_cached() {
+        let d = tempfile::tempdir().unwrap();
+        let http = FakeHttp::new();
+        http.on(URL, Reply::BodyWithEtag(M.into(), "\"v1\"".into()));
+        http.on(
+            URL,
+            Reply::BodyWithEtag("[".repeat(100_000).into_bytes(), "\"v2\"".into()),
+        );
+        let f = fetcher(d.path(), http.clone());
+        assert!(!f.get(URL, false).await.is_failed_load());
+        let p = f.get(URL, false).await;
+        assert!(p.is_failed_load());
+        // The good copy and its validator stay, so the next start still loads the pack.
+        assert_eq!(fs::read_to_string(f.cache_file(URL)).unwrap(), M);
+        assert_eq!(
+            fs::read_to_string(f.meta_file(URL)).unwrap(),
+            r#"{"etag":"\"v1\""}"#
+        );
+        assert!(f.get_from_cache(URL, false).is_some());
     }
 
     #[tokio::test]

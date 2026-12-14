@@ -35,6 +35,11 @@ pub fn parse_lenient(text: &str) -> Result<(Value, Syntax), ManifestParseError> 
     let text = text.strip_prefix('\u{feff}').unwrap_or(text);
     match serde_json::from_str::<Value>(text) {
         Ok(v) => Ok((v, Syntax::Standard)),
+        // The lenient parser has no nesting limit of its own and recurses per level, so text
+        // nested deeper than the strict parser allows never reaches it.
+        Err(strict) if nesting_exceeds(text, MAX_NESTING) => Err(ManifestParseError::Syntax {
+            message: strict.to_string(),
+        }),
         Err(strict) => match json5::from_str::<Value>(text) {
             Ok(v) => Ok((v, Syntax::Lenient)),
             Err(_) => Err(ManifestParseError::Syntax {
@@ -42,6 +47,51 @@ pub fn parse_lenient(text: &str) -> Result<(Value, Syntax), ManifestParseError> 
             }),
         },
     }
+}
+
+/// The deepest `[` / `{` nesting [`parse_lenient`] hands to the lenient parser: the strict
+/// parser's own limit.
+pub const MAX_NESTING: usize = 128;
+
+/// `true` when `text` opens more than `limit` arrays or objects inside one another. Reads the
+/// text the way the lenient parser does: brackets inside `"…"` or `'…'` strings (with `\`
+/// escapes) and inside `//` or `/* */` comments do not count. Unbalanced closers are ignored.
+pub fn nesting_exceeds(text: &str, limit: usize) -> bool {
+    let b = text.as_bytes();
+    let mut depth = 0usize;
+    let mut i = 0;
+    while i < b.len() {
+        match b[i] {
+            q @ (b'"' | b'\'') => {
+                i += 1;
+                while i < b.len() && b[i] != q {
+                    i += if b[i] == b'\\' { 2 } else { 1 };
+                }
+            }
+            b'/' if b.get(i + 1) == Some(&b'/') => {
+                while i < b.len() && b[i] != b'\n' && b[i] != b'\r' {
+                    i += 1;
+                }
+            }
+            b'/' if b.get(i + 1) == Some(&b'*') => {
+                i += 2;
+                while i < b.len() && !(b[i] == b'*' && b.get(i + 1) == Some(&b'/')) {
+                    i += 1;
+                }
+                i += 1;
+            }
+            b'[' | b'{' => {
+                depth += 1;
+                if depth > limit {
+                    return true;
+                }
+            }
+            b']' | b'}' => depth = depth.saturating_sub(1),
+            _ => {}
+        }
+        i += 1;
+    }
+    false
 }
 
 /// Parses JSON text leniently and requires an object at the top.
@@ -417,6 +467,53 @@ fn check_value(v: &Value, ty: Ty, path: &str, problems: &mut Vec<String>) {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn deep_nesting_is_refused_without_reaching_the_lenient_parser() {
+        for open in ["[", "{\"a\":", "{a:"] {
+            let text = open.repeat(200_000);
+            assert!(parse_lenient(&text).is_err(), "{open}");
+        }
+        // Lenient syntax (a comment) deeper than the limit is refused too.
+        let text = format!("// x\n{}1{}", "[".repeat(200), "]".repeat(200));
+        assert!(parse_lenient(&text).is_err());
+    }
+
+    #[test]
+    fn nesting_count_skips_strings_and_comments() {
+        let deep = "[".repeat(129);
+        assert!(nesting_exceeds(&deep, 128));
+        assert!(!nesting_exceeds(&"[".repeat(128), 128));
+        assert!(!nesting_exceeds(&format!("\"{deep}\""), 128));
+        assert!(!nesting_exceeds(&format!("'{deep}'"), 128));
+        assert!(!nesting_exceeds(&format!("// {deep}\n1"), 128));
+        assert!(!nesting_exceeds(&format!("/* {deep} */1"), 128));
+        assert!(!nesting_exceeds(&"[]".repeat(1000), 128));
+        // A quote inside a comment, or a comment marker inside a string, does not hide what
+        // follows.
+        assert!(nesting_exceeds(&format!("/* ' */{deep}"), 128));
+        assert!(nesting_exceeds(&format!("// \"\n{deep}"), 128));
+        assert!(nesting_exceeds(&format!("[\"/*\", '//', \"\\\"\", {deep}"), 128));
+        assert!(nesting_exceeds(&format!("['\\'', {deep}"), 128));
+    }
+
+    #[test]
+    fn lenient_text_at_the_nesting_limit_parses_on_a_small_stack() {
+        // The configuration file is read on the thread that builds the engine, which can be a
+        // 1 MiB main thread on Windows.
+        let text = format!(
+            "// x\n{}1{}",
+            "[".repeat(MAX_NESTING),
+            "]".repeat(MAX_NESTING)
+        );
+        let r = std::thread::Builder::new()
+            .stack_size(1 << 20)
+            .spawn(move || parse_lenient(&text).map(|(_, s)| s))
+            .unwrap()
+            .join()
+            .unwrap();
+        assert_eq!(r.unwrap(), Syntax::Lenient);
+    }
 
     #[test]
     fn pretty_output_matches_gson_layout() {
