@@ -242,6 +242,29 @@ impl DataPaths {
         self.mode
     }
 
+    /// On macOS and Linux, makes a client's data folder and its logs folder owner-only
+    /// (`0700`): they hold tokens, keys and logs, and a home folder is often readable by
+    /// others. A server keeps its folders as its admin set them up (often shared with a
+    /// service), and Windows folders keep the ACLs inherited from the user's profile. Best
+    /// effort: a folder that cannot be changed is left as it is.
+    pub fn restrict_client_folders(&self) {
+        if self.mode != GameMode::Client {
+            return;
+        }
+        let root = normalize_lexical(
+            &std::path::absolute(&self.root).unwrap_or_else(|_| self.root.clone()),
+        );
+        let logs = normalize_lexical(
+            &std::path::absolute(self.logs_dir()).unwrap_or_else(|_| self.logs_dir()),
+        );
+        if !logs.starts_with(&root) {
+            return;
+        }
+        let _ = crate::fsx::restrict_dir_on_unix(&root);
+        let _ = std::fs::create_dir_all(&logs);
+        let _ = crate::fsx::restrict_dir_on_unix(&logs);
+    }
+
     /// `<root>/config` (`getLauncherConfigFolderPath`).
     pub fn config_dir(&self) -> PathBuf {
         self.root.join(CONFIG_FOLDER)
@@ -520,5 +543,29 @@ mod tests {
         );
         assert_eq!(normalize_lexical(Path::new("a/../..")), PathBuf::from(".."));
         assert_eq!(normalize_lexical(Path::new("./")), PathBuf::from("."));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_client_data_folder_and_its_logs_become_owner_only() {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = |p: &Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
+        let d = tempfile::tempdir().unwrap();
+        for (m, expect) in [(GameMode::Client, 0o700), (GameMode::Server, 0o755)] {
+            let root = d.path().join(format!("{m:?}"));
+            std::fs::create_dir_all(root.join("logs")).unwrap();
+            for p in [root.clone(), root.join("logs")] {
+                std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
+            }
+            DataPaths::at_root(&root, m).restrict_client_folders();
+            assert_eq!(mode(&root), expect, "{m:?} root");
+            assert_eq!(mode(&root.join("logs")), expect, "{m:?} logs");
+        }
+    }
+
+    #[test]
+    fn restricting_never_fails_on_a_missing_folder() {
+        let d = tempfile::tempdir().unwrap();
+        DataPaths::at_root(d.path().join("absent"), GameMode::Client).restrict_client_folders();
     }
 }

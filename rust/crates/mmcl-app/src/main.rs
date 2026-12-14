@@ -186,6 +186,9 @@ fn session(cl: &CommandLine) -> i32 {
     if let Err(e) = mmcl_log::init_file_sink(&log_file) {
         startup_guard::record(&format!("Session log unavailable: {e}"));
     }
+    // A client's data and logs folders are owner-only on macOS and Linux; a server's are left
+    // as its admin set them up.
+    engine.paths().restrict_client_folders();
     log_session_start(cl);
 
     if cl.tui {
