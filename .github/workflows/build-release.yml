@@ -346,6 +346,7 @@ jobs:
     name: Sign Update Manifest
     needs: [prepare, build-windows, build-macos-arm, build-macos-intel, build-linux]
     runs-on: ubuntu-latest
+    if: github.ref == 'refs/heads/main'
     # The only job that sees the update signing key. Its environment is protected (required
     # reviewers, main only), and it cannot write to the repository or its releases. The launchers
     # install an update only when this job's signed SHA256SUMS lists it.
@@ -428,6 +429,20 @@ jobs:
           echo "checksums<<EOF" >> $GITHUB_OUTPUT
           echo "$CHECKSUMS" >> $GITHUB_OUTPUT
           echo "EOF" >> $GITHUB_OUTPUT
+
+      - name: Check every file has a signed manifest line
+        # The launcher matches SHA256SUMS lines to release assets by name. A file uploaded without
+        # a matching line would never install as a verified update, so stop before publishing.
+        run: |
+          missing=0
+          while IFS= read -r f; do
+            name=$(basename "$f" | tr " " ".")
+            if ! awk -v n="$name" 'NR > 3 && NF == 2 && $2 == n { found = 1 } END { exit !found }' artifacts/update-manifest/SHA256SUMS; then
+              echo "::error::$name has no line in SHA256SUMS"
+              missing=1
+            fi
+          done < <(find artifacts -type f \( -name "*.msi" -o -name "*.exe" -o -name "*.dmg" -o -name "*.pkg" -o -name "*.deb" -o -name "*.rpm" -o -name "*.AppImage" -o -name "*-jar-with-dependencies.jar" \))
+          exit $missing
 
       - name: Create Release
         if: needs.prepare.outputs.is_release == 'true'
