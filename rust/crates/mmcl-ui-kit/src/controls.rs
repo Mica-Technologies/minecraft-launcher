@@ -114,6 +114,15 @@ impl RenderOnce for FilterChip {
             })
             .hover(move |s| s.bg(hover))
             .focus_visible(move |s| s.border_color(ring))
+            // A toggle a screen reader announces as pressed or not, named by its text.
+            .role(gpui::Role::Button)
+            .aria_label(self.label.clone())
+            .aria_toggled(if selected {
+                gpui::Toggled::True
+            } else {
+                gpui::Toggled::False
+            })
+            .when_some(self.tooltip.clone(), |el, tip| el.aria_description(tip))
             .child(self.label)
             .when_some(self.tooltip, |el, tip| el.launcher_tooltip(tip))
             .on_activate(Rc::new(move |window, cx| {
@@ -208,6 +217,10 @@ impl RenderOnce for IconButton {
             .items_center()
             .justify_center()
             .child(self.icon.svg(self.size - 2.0 * padding).text_color(glyph))
+            // Screen readers announce it as a button named by its tooltip; a click from them
+            // runs the same handler (GPUI maps `on_click` to the accessible Click).
+            .role(gpui::Role::Button)
+            .aria_label(self.label.clone())
             .launcher_tooltip(self.label)
             .when(disabled, |el| el.opacity(DISABLED_OPACITY))
             .when(!disabled, |el| {
@@ -369,6 +382,9 @@ impl RenderOnce for AnnouncementBanner {
                 .opacity(0.8)
                 .hover(|s| s.opacity(1.0))
                 .child(Icon::Close.svg(18.0).text_color(fg))
+                // Named for screen readers as Java names the banner's close button.
+                .role(gpui::Role::Button)
+                .aria_label(t!("banner.dismiss").into_owned())
                 .launcher_tooltip(t!("tooltip.main.announcementClose"))
                 .on_activate(handler)
         });

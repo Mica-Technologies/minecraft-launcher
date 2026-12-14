@@ -635,9 +635,13 @@ pub fn official_export(cx: &mut App, pack: &PackSummary) {
     .detach();
 }
 
-/// The toasts after an official export, in Java's order: the loader installer's failure
-/// (`installLoader.failed`, with the installer's own text) first, then the export's outcome.
+/// The toasts after an official export, in Java's order: the loader installer's result
+/// (`installLoader.success`, or `installLoader.failed` with the installer's own text) first,
+/// then the export's outcome.
 fn show_official_report(report: OfficialReport, vid: &str) {
+    if let Some(body) = report.loader_success {
+        notify::success(&t!("officialExport.installLoader.success.title"), &body);
+    }
     if let Some(body) = report.loader_failure {
         notify::warn(&t!("officialExport.installLoader.failed.title"), &body);
     }

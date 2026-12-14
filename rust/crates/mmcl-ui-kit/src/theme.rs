@@ -109,7 +109,8 @@ impl ThemeExt for App {
     }
 
     fn tokens(&self) -> &'static Tokens {
-        self.launcher_theme().tokens()
+        // Inside a [`crate::token_scope`] (a pack-coloured detail window) its tokens win.
+        crate::token_scope::scoped_tokens().unwrap_or_else(|| self.launcher_theme().tokens())
     }
 }
 

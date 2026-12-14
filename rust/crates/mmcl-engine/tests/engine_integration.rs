@@ -997,3 +997,170 @@ fn optional_mods_are_switched_in_the_players_config_and_survive_mod_edits() {
         .unwrap();
     assert_eq!(e.optional_mods(&id).unwrap().mods.len(), 3);
 }
+
+#[test]
+fn saved_servers_and_the_auto_join_switch_are_stored_beside_the_pack() {
+    let h = harness(GameMode::Client);
+    let id = create(&h, "Server Pack");
+    let e = h.engine.clone();
+    let root = e
+        .pack_folder(&id, mmcl_engine::PackFolder::Root)
+        .expect("installed");
+
+    let alto = mmcl_engine::parse_server("Alto", "alto.example:8585").unwrap();
+    let beta = mmcl_engine::parse_server("", "beta.example").unwrap();
+    assert_eq!(
+        e.add_server_favorite(&id, &alto).unwrap(),
+        std::slice::from_ref(&alto)
+    );
+    assert_eq!(
+        e.add_server_favorite(&id, &beta).unwrap(),
+        [alto.clone(), beta.clone()]
+    );
+    let text = std::fs::read_to_string(root.join("server-favorites.json")).unwrap();
+    assert_eq!(
+        text,
+        r#"{"favorites":[{"name":"Alto","host":"alto.example","port":8585},{"name":"beta.example","host":"beta.example","port":25565}]}"#
+    );
+
+    e.set_default_server_auto_join(&id, false).unwrap();
+    let i = id.clone();
+    let details = h
+        .run(move |e| Box::pin(async move { e.pack_details(&i).await }))
+        .unwrap();
+    assert!(details.default_server_disabled);
+    assert_eq!(details.servers, [alto.clone(), beta.clone()]);
+
+    // Removing keeps the switch, and an unknown server changes nothing.
+    assert_eq!(
+        e.remove_server_favorite(&id, &alto).unwrap(),
+        std::slice::from_ref(&beta)
+    );
+    assert_eq!(
+        e.remove_server_favorite(&id, &alto).unwrap(),
+        std::slice::from_ref(&beta)
+    );
+    let text = std::fs::read_to_string(root.join("server-favorites.json")).unwrap();
+    assert!(text.contains(r#""disableDefaultServer":true"#), "{text}");
+
+    e.set_default_server_auto_join(&id, true).unwrap();
+    let text = std::fs::read_to_string(root.join("server-favorites.json")).unwrap();
+    assert!(!text.contains("disableDefaultServer"), "{text}");
+
+    let unknown = PackId::new("nope");
+    assert!(matches!(
+        e.add_server_favorite(&unknown, &beta),
+        Err(EngineError::PackNotInstalled(_))
+    ));
+}
+
+/// Online; every manifest URL answers with the body currently set for it (404 otherwise).
+#[derive(Default)]
+struct ServedHttp {
+    bodies: parking_lot::Mutex<std::collections::HashMap<String, String>>,
+}
+
+impl ServedHttp {
+    fn serve(&self, url: &str, body: &str) {
+        self.bodies.lock().insert(url.to_string(), body.to_string());
+    }
+    fn body(&self, url: &str) -> Result<String, mmcl_net::DownloadError> {
+        self.bodies
+            .lock()
+            .get(url)
+            .cloned()
+            .ok_or_else(|| mmcl_net::DownloadError::Http {
+                status: 404,
+                url: url.to_string(),
+            })
+    }
+}
+
+impl mmcl_engine::PackHttp for ServedHttp {
+    fn is_offline(&self) -> bool {
+        false
+    }
+    fn refresh_network_availability(&self) -> BoxFuture<'_, bool> {
+        Box::pin(async { true })
+    }
+    fn get_conditional<'a>(
+        &'a self,
+        url: &'a str,
+        _max_bytes: u64,
+        _etag: Option<&'a str>,
+        _last_modified: Option<&'a str>,
+    ) -> BoxFuture<'a, Result<mmcl_net::BoundedFetchResult, mmcl_net::DownloadError>> {
+        Box::pin(async move {
+            Ok(mmcl_net::BoundedFetchResult {
+                body: Some(self.body(url)?),
+                etag: None,
+                last_modified: None,
+                not_modified: false,
+            })
+        })
+    }
+    fn get_bounded<'a>(
+        &'a self,
+        url: &'a str,
+        _max_bytes: u64,
+    ) -> BoxFuture<'a, Result<String, mmcl_net::DownloadError>> {
+        Box::pin(async move { self.body(url) })
+    }
+    fn get_string<'a>(
+        &'a self,
+        url: &'a str,
+    ) -> BoxFuture<'a, Result<String, mmcl_net::DownloadError>> {
+        Box::pin(async move { self.body(url) })
+    }
+    fn download<'a>(
+        &'a self,
+        url: &'a str,
+        dest: &'a Path,
+        tracker: Option<Arc<mmcl_net::DownloadTracker>>,
+    ) -> BoxFuture<'a, Result<(), mmcl_net::DownloadError>> {
+        OfflineHttp.download(url, dest, tracker)
+    }
+    fn download_bounded<'a>(
+        &'a self,
+        url: &'a str,
+        dest: &'a Path,
+        max_bytes: u64,
+    ) -> BoxFuture<'a, Result<(), mmcl_net::DownloadError>> {
+        OfflineHttp.download_bounded(url, dest, max_bytes)
+    }
+}
+
+#[test]
+fn a_newly_published_version_shows_once_refresh_returns() {
+    const URL: &str = "https://packs.example/served.mmcjson";
+    let manifest =
+        |v: &str| format!(r#"{{"packName":"Served","packVersion":"{v}","packMods":[]}}"#);
+    let http = Arc::new(ServedHttp::default());
+    http.serve(URL, &manifest("1.0"));
+    let h = harness_with(GameMode::Client, Some(http.clone()));
+    let id = h
+        .run(|e| Box::pin(async move { e.install_pack_by_url(URL).await }))
+        .unwrap();
+    // Let any re-check the install started finish before the new version is published.
+    h.run(|e| Box::pin(async move { e.refresh_packs().await }));
+    assert_eq!(h.engine.pack(&id).unwrap().version, "1.0");
+
+    http.serve(URL, &manifest("2.0"));
+    let mut events = h.engine.subscribe();
+    h.run(|e| Box::pin(async move { e.refresh_packs().await }));
+    assert_eq!(
+        h.engine.pack(&id).expect("still installed").version,
+        "2.0",
+        "the re-checked manifest is in place when refresh returns"
+    );
+    let mut changed = 0;
+    while let Ok(ev) = events.try_recv() {
+        if matches!(ev, EngineEvent::PacksChanged) {
+            changed += 1;
+        }
+    }
+    assert!(
+        changed >= 2,
+        "announced before and after the re-check ({changed})"
+    );
+}

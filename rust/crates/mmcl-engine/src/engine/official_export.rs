@@ -103,6 +103,15 @@ pub fn stable_profile_key(vanilla_version: Option<&str>, url: Option<&str>, name
     name_uuid_from_bytes(format!("{MICA_NAMESPACE}:{identity}").as_bytes())
 }
 
+/// The "loader installed" toast body for the installer's own success message (Java
+/// `officialExport.installLoader.success.body`).
+pub fn loader_installed_body(installer_message: &str) -> String {
+    mmcl_i18n::tf!(
+        "officialExport.installLoader.success.body",
+        installer_message
+    )
+}
+
 /// The last few non-blank lines of an installer's error output (what a toast can show when
 /// the installer gave no message of its own).
 pub fn last_lines(text: &str) -> String {
@@ -469,19 +478,18 @@ impl Engine {
             return Ok(version_id);
         }
         let _busy = super::launch::BusyGuard::take(self, id, &pack.name())?;
-        match self.run_official_loader_install(&pack, &dot_mc).await {
-            None => Ok(version_id),
-            Some(failure) => Err(failure),
-        }
+        self.run_official_loader_install(&pack, &dot_mc)
+            .await
+            .map(|_| version_id)
     }
 
-    /// Runs the loader installer; `None` on success, else [`EngineError::LoaderInstallFailed`]
-    /// with the installer's error text.
+    /// Runs the loader installer; on success the installer's own message, else
+    /// [`EngineError::LoaderInstallFailed`] with the installer's error text.
     async fn run_official_loader_install(
         &self,
         pack: &Arc<GameModPack>,
         dot_mc: &Path,
-    ) -> Option<EngineError> {
+    ) -> Result<String, EngineError> {
         let r = mmcl_launch::export_install::install_loader_for_official_launcher(
             &self.inner.launch_env,
             pack,
@@ -490,7 +498,7 @@ impl Engine {
         )
         .await;
         if r.success {
-            return None;
+            return Ok(r.message);
         }
         if let Some(stderr) = &r.installer_stderr {
             mmcl_log::warn_silent(stderr);
@@ -504,7 +512,7 @@ impl Engine {
         } else {
             r.message.clone()
         };
-        Some(EngineError::LoaderInstallFailed { message, loader })
+        Err(EngineError::LoaderInstallFailed { message, loader })
     }
 
     /// [`Engine::export_official`], also returning the loader installer's error when the
@@ -517,12 +525,18 @@ impl Engine {
     ) -> EngineResult<OfficialExportReport> {
         let res = self.export_official_inner(id, install_loader, op).await;
         self.emit(crate::event::EngineEvent::OperationFinished(op));
-        res.map(|(outcome, failure)| OfficialExportReport {
-            outcome,
-            loader_install_error: failure.as_ref().map(EngineError::message),
-            loader_installer_message: failure
-                .as_ref()
-                .and_then(|f| f.installer_message().map(str::to_string)),
+        res.map(|(outcome, install)| {
+            let failure = install.as_ref().and_then(|r| r.as_ref().err());
+            OfficialExportReport {
+                outcome,
+                loader_install_success: install
+                    .as_ref()
+                    .and_then(|r| r.as_ref().ok())
+                    .map(|m| loader_installed_body(m)),
+                loader_install_error: failure.map(EngineError::message),
+                loader_installer_message: failure
+                    .and_then(|f| f.installer_message().map(str::to_string)),
+            }
         })
     }
 
@@ -541,13 +555,14 @@ impl Engine {
         res.map(|(outcome, _)| outcome)
     }
 
-    /// The export; also returns the loader-install failure text, if the install ran and failed.
+    /// The export; also returns the loader install's result when it ran (the installer's message
+    /// on success, the failure otherwise).
     async fn export_official_inner(
         &self,
         id: &PackId,
         install_loader: bool,
         op: OperationId,
-    ) -> EngineResult<(OfficialExportOutcome, Option<EngineError>)> {
+    ) -> EngineResult<(OfficialExportOutcome, Option<Result<String, EngineError>>)> {
         let pack = self.require_installed(id)?;
         let dot_mc = resolve_dot_minecraft();
         let profiles_file = dot_mc.join(PROFILES_FILE);
@@ -564,9 +579,9 @@ impl Engine {
         let version_id = self.version_id_of(&pack).await?;
         let mut loader_installed =
             vanilla || mmcl_launch::export_install::is_version_installed(&dot_mc, &version_id);
-        let mut install_failure = None;
+        let mut install = None;
         if install_loader && !loader_installed {
-            install_failure = self.run_official_loader_install(&pack, &dot_mc).await;
+            install = Some(self.run_official_loader_install(&pack, &dot_mc).await);
             loader_installed =
                 mmcl_launch::export_install::is_version_installed(&dot_mc, &version_id);
         }
@@ -643,7 +658,7 @@ impl Engine {
                 version_id,
                 loader_installed,
             },
-            install_failure,
+            install,
         ))
     }
 
@@ -654,13 +669,19 @@ impl Engine {
         id: &PackId,
         op: OperationId,
     ) -> EngineResult<()> {
-        let (outcome, install_failure) = self.export_official_inner(id, true, op).await?;
-        if let Some(failure) = install_failure {
-            self.notify(Notification::new(
+        let (outcome, install) = self.export_official_inner(id, true, op).await?;
+        match install {
+            Some(Ok(message)) => self.notify(Notification::new(
+                NotificationKind::Success,
+                mmcl_i18n::t!("officialExport.installLoader.success.title"),
+                loader_installed_body(&message),
+            )),
+            Some(Err(failure)) => self.notify(Notification::new(
                 NotificationKind::Warning,
                 mmcl_i18n::t!("officialExport.installLoader.failed.title"),
                 failure.message(),
-            ));
+            )),
+            None => {}
         }
         if outcome.loader_installed {
             self.notify(Notification::new(

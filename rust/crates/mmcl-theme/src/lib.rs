@@ -19,6 +19,7 @@ pub mod contrast;
 #[allow(dead_code)] // shared with build.rs; parts are only used by tests
 pub(crate) mod css;
 pub mod motion;
+pub mod pack_colors;
 pub mod shape;
 mod theme;
 mod tokens;

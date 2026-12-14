@@ -8,6 +8,7 @@
     "translate": "node translate-locales.js",
     "translate:dry": "node translate-locales.js --dry-run",
     "translate:force": "node translate-locales.js --force",
+    "translate:rust": "node translate-locales.js --rust-overlay",
     "test:placeholders": "node placeholder-guard.test.mjs"
   },
   "dependencies": {

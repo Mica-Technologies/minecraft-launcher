@@ -109,6 +109,14 @@ pub fn run(engine: Engine, args: LauncherArgs, initial_error: Option<String>) ->
     if let Some(uri) = args.pending_uri.clone() {
         queue_uri(uri);
     }
+    // A `.mmcjson` double-clicked in Explorer or a Linux file manager: imported once the main
+    // window is up, as a file opened from Finder is.
+    if let Some(path) = args.pending_file.as_deref().and_then(|arg| {
+        let cwd = std::env::current_dir().unwrap_or_default();
+        mmcl_ui::shell::opened_mmcjson_file(arg, &cwd)
+    }) {
+        PENDING_FILES.lock().push(path);
+    }
     let app = gpui_platform::application()
         .with_assets(mmcl_ui_kit::Assets)
         .with_quit_mode(QuitMode::Explicit);
@@ -270,13 +278,21 @@ fn install_hooks(cx: &mut App, engine: &Engine) {
     shell::set_restart_handler(cx, restart_app);
     shell::on_theme_changed(cx, mmcl_running_games::refresh_theme);
     shell::on_screen_shown(cx, |id, window, cx| {
+        // Cold-start timing (opt-in, MMCL_PROFILE_OUTPUT): the first frame of the pack list
+        // ends the run, as Java's main_menu_painted does.
+        if id == ScreenId::HOME && mmcl_util::profiler::is_enabled() {
+            window.on_next_frame(|_, _| {
+                mmcl_util::profiler::mark(mmcl_util::profiler::phase::MAIN_MENU_PAINTED);
+                mmcl_util::profiler::write_and_maybe_exit(|| {});
+            });
+        }
         mmcl_running_games::follow_screen(cx, Some(window.window_handle()));
         mmcl_running_games::refresh_theme(cx);
-        if let Some(e) = mmcl_ui::try_engine(cx) {
-            e.set_discord_menu_presence(id.as_str());
-        }
+        // (The main window sets the Discord text for the screen as it shows it.)
         // A window shows: a swapped-in AppImage update worked (once per process).
         mmcl_update::appimage::confirm_started_once(mmcl_core::build::info().version);
+        // From here on a panic is the running launcher's, not a failure to start.
+        crate::startup_failure::mark_window_shown();
         // Windows: warn (once per process) if a queued boot-time delete would remove the
         // launcher executable (packaging-ci §9).
         crate::dialogs::install_guard::check_once(cx);
@@ -354,6 +370,13 @@ fn start_session(cx: &mut App, initial_error: Option<String>) {
     SESSION_READY.store(false, std::sync::atomic::Ordering::Release);
     if let Err(e) = mmcl_ui::shell::start_gui(cx) {
         tracing::error!("{} ({e})", t!("log.launcherCore.mainGuiLoadFailed"));
+        let shown = crate::startup_failure::show(&crate::startup_failure::Failure::CouldNotStart {
+            message: e.message(),
+        });
+        if shown {
+            close_app(cx);
+            return;
+        }
         crate::startup_guard::show_native_dialog(
             crate::startup_guard::DialogLevel::Error,
             mmcl_core::AppIdentity::current().display_name,
@@ -399,7 +422,9 @@ async fn session_flow(
     } else if let Some(err) = initial_error.as_deref().filter(|e| !e.trim().is_empty()) {
         gui.show_error(err.to_string()).await;
     }
+    mmcl_util::profiler::mark(mmcl_util::profiler::phase::AUTH_DONE);
 
+    mmcl_util::profiler::mark(mmcl_util::profiler::phase::MODPACK_SELECTION_START);
     if !gui.go_to(ScreenId::HOME).await {
         tracing::error!("{}", t!("log.launcherCore.mainGuiLoadFailed"));
     }
@@ -640,6 +665,17 @@ impl PlatformHost for AppHost {
         let engine = self.engine.clone();
         self.gui
             .run(move |cx| crate::deeplink::handle(&uri, &engine, cx));
+    }
+
+    fn handle_opened_file(&self, url: &str) {
+        // Only a local `.mmcjson`; anything else is ignored.
+        if let OpenedUrl::MmcjsonFile(path) = classify_opened(url) {
+            if session_ready() {
+                self.import_file(path);
+            } else {
+                PENDING_FILES.lock().push(path);
+            }
+        }
     }
 
     fn on_menu_action(&self, action: MenuAction) {

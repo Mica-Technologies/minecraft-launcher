@@ -146,6 +146,9 @@ pub enum OfficialOutcome {
 pub struct OfficialReport {
     /// How the export ended.
     pub outcome: OfficialOutcome,
+    /// The localized `officialExport.installLoader.success.body`, when the install ran and
+    /// worked (Java's "loader installed" toast).
+    pub loader_success: Option<String>,
     /// The localized `officialExport.installLoader.failed.body` (with the installer's text).
     pub loader_failure: Option<String>,
 }
@@ -418,6 +421,7 @@ pub fn official_outcome(o: mmcl_engine::OfficialExportOutcome, vanilla: bool) ->
 pub fn official_report(r: mmcl_engine::OfficialExportReport, vanilla: bool) -> OfficialReport {
     OfficialReport {
         outcome: official_outcome(r.outcome, vanilla),
+        loader_success: r.loader_install_success,
         loader_failure: r.loader_install_error.filter(|s| !s.trim().is_empty()),
     }
 }
@@ -1173,6 +1177,7 @@ mod tests {
         };
         let report = |err: Option<&str>| mmcl_engine::OfficialExportReport {
             outcome: outcome.clone(),
+            loader_install_success: None,
             loader_install_error: err.map(str::to_string),
             loader_installer_message: err.map(str::to_string),
         };
@@ -1189,6 +1194,27 @@ mod tests {
         assert_eq!(official_report(report(None), false).loader_failure, None);
     }
 
+    #[test]
+    fn official_reports_carry_the_loader_success() {
+        let ok = mmcl_engine::OfficialExportReport {
+            outcome: mmcl_engine::OfficialExportOutcome {
+                profile_name: "P (Mica)".into(),
+                version_id: "1.20.1-forge-47".into(),
+                loader_installed: true,
+            },
+            loader_install_success: Some(
+                mmcl_engine::engine::official_export::loader_installed_body("Forge installed"),
+            ),
+            loader_install_error: None,
+            loader_installer_message: None,
+        };
+        let r = official_report(ok, false);
+        assert_eq!(r.outcome, OfficialOutcome::Exported("P (Mica)".into()));
+        let body = r.loader_success.expect("the installed toast");
+        assert!(body.starts_with("Forge installed"), "{body}");
+        assert_ne!(body, "Forge installed", "the localized body wraps it");
+        assert_eq!(r.loader_failure, None);
+    }
     #[test]
     fn the_empty_backend_prepares_nothing() {
         assert!(!EmptyLibrary.discard_import(ImportToken(3)));

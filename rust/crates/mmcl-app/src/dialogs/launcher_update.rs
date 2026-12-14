@@ -199,13 +199,7 @@ impl UpdateView {
     }
 
     fn header(&self) -> String {
-        let v = self.version();
-        match &self.stage {
-            Stage::Available | Stage::Store => tf!("update.dialog.available.header", v),
-            Stage::Downloading { .. } => tf!("update.dialog.downloading.header", v),
-            Stage::Ready(_) | Stage::Installing => tf!("update.dialog.ready.header", v),
-            Stage::Failed(_) => t!("update.dialog.failed.header").into_owned(),
-        }
+        header_text(&self.stage, self.version())
     }
 
     fn progress(&self, cx: &mut Context<Self>) -> Option<gpui::Div> {
@@ -518,9 +512,32 @@ pub fn open(engine: Engine, page_url: String, cx: &mut gpui::App) {
     .detach();
 }
 
+/// The dialog's header for a stage (`MCLauncherUpdateDialog`; a Flatpak's store notice has its
+/// own header).
+fn header_text(stage: &Stage, v: &str) -> String {
+    match stage {
+        Stage::Available => tf!("update.dialog.available.header", v),
+        Stage::Store => tf!("update.dialog.store.header", v),
+        Stage::Downloading { .. } => tf!("update.dialog.downloading.header", v),
+        Stage::Ready(_) | Stage::Installing => tf!("update.dialog.ready.header", v),
+        Stage::Failed(_) => t!("update.dialog.failed.header").into_owned(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_store_install_gets_the_store_notice_header() {
+        let store = header_text(&Stage::Store, "2026.12.20");
+        assert_eq!(store, tf!("update.dialog.store.header", "2026.12.20"));
+        assert!(store.contains("2026.12.20"), "{store}");
+        assert_eq!(
+            header_text(&Stage::Available, "1"),
+            tf!("update.dialog.available.header", "1")
+        );
+    }
 
     #[test]
     fn megabytes_and_fractions() {

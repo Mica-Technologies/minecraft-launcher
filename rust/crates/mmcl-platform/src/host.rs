@@ -78,6 +78,13 @@ pub trait PlatformHost: Send + Sync {
         let _ = uri;
     }
 
+    /// Opens a file another launch of the launcher was started with (a `.mmcjson` double-clicked
+    /// in Explorer or a Linux file manager), given as a `file:` URL. The host ignores anything it
+    /// does not open.
+    fn handle_opened_file(&self, url: &str) {
+        let _ = url;
+    }
+
     /// Runs a tray or dock menu action.
     fn on_menu_action(&self, action: MenuAction) {
         let _ = action;

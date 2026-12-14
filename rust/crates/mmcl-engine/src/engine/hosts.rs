@@ -138,4 +138,55 @@ impl Engine {
             }
         }
     }
+
+    /// The RGB view of an installed pack; `None` when it is not installed.
+    pub(crate) fn pack_ref_of(&self, id: &crate::model::PackId) -> Option<PackRef> {
+        let pack = self.installed_pack(id)?;
+        let logo = Some(pack.environment().logo_path_raw(&pack)).filter(|p| p.is_file());
+        Some(PackRef {
+            key: id.as_str().to_string(),
+            friendly_name: pack.friendly_name().unwrap_or_else(|| pack.name()),
+            logo_path: logo,
+            vanilla: pack.is_vanilla(),
+        })
+    }
+
+    /// The pack-colours seed (RGB) of an installed pack's own logo (Java
+    /// `PackColorScheme.seedFrom`): `None` when the pack is not installed, shows the launcher's
+    /// default logo, or has a grey, black or white logo. Decodes the image: call it off the UI
+    /// thread.
+    pub fn pack_color_seed(&self, id: &crate::model::PackId) -> Option<u32> {
+        let pack = self.installed_pack(id)?;
+        let logo = pack.environment().logo_path_raw(&pack);
+        if !logo.is_file() {
+            return None;
+        }
+        let img = image::open(&logo).ok()?.to_rgba8();
+        let (w, h) = (img.width() as usize, img.height() as usize);
+        mmcl_theme::pack_colors::seed_from_rgba8(img.as_raw(), w, h)
+    }
+
+    /// Points the idle RGB effect at `pack` while its detail window is open, and back at the
+    /// theme accent (`None`) when it closes (Java `RgbIntegration.onMenu(pack)` / `onMenu()`).
+    /// Ignored while a game runs (the devices show the game). Runs off the calling thread
+    /// (sampling a logo takes tens of milliseconds); of several calls in quick succession only
+    /// the newest applies, so a close never ends up behind its open.
+    pub fn rgb_focus_pack(&self, pack: Option<&crate::model::PackId>) {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static LATEST: AtomicU64 = AtomicU64::new(0);
+        static APPLY: parking_lot::Mutex<()> = parking_lot::Mutex::new(());
+        let pack_ref = pack.and_then(|id| self.pack_ref_of(id));
+        let mine = LATEST.fetch_add(1, Ordering::SeqCst) + 1;
+        let spawned = std::thread::Builder::new()
+            .name("mica-rgb-menu-focus".into())
+            .spawn(move || {
+                let _g = APPLY.lock();
+                if LATEST.load(Ordering::SeqCst) == mine {
+                    mmcl_rgb::integration::on_menu(pack_ref.as_ref());
+                }
+            });
+        if let Err(e) = spawned {
+            tracing::warn!("{}: {e}", mmcl_i18n::t!("log.rgb.onMenuThrew"));
+        }
+    }
 }

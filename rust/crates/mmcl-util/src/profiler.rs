@@ -210,9 +210,56 @@ pub fn write_and_maybe_exit(before_exit: impl FnOnce() + Send + 'static) {
     }
 }
 
+/// The phase names, the same as the Java launcher's so one analysis compares both.
+pub mod phase {
+    pub const MAIN_ENTRY: &str = "main_entry";
+    pub const SESSION_START: &str = "session_start";
+    pub const LOCALE_READY: &str = "locale_ready";
+    pub const LOGGER_READY: &str = "logger_ready";
+    pub const AUTH_DONE: &str = "auth_done";
+    pub const PACKS_LOAD_START: &str = "packs_load_start";
+    pub const PACKS_LOADED: &str = "packs_loaded";
+    pub const MODPACK_SELECTION_START: &str = "modpack_selection_start";
+    pub const MAIN_MENU_PAINTED: &str = "main_menu_painted";
+
+    /// Every phase, in the Java launcher's order.
+    pub const ALL: [&str; 9] = [
+        MAIN_ENTRY,
+        SESSION_START,
+        LOCALE_READY,
+        LOGGER_READY,
+        AUTH_DONE,
+        PACKS_LOAD_START,
+        PACKS_LOADED,
+        MODPACK_SELECTION_START,
+        MAIN_MENU_PAINTED,
+    ];
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_phases_are_the_java_launchers() {
+        let java = [
+            include_str!("../../../../src/main/java/com/micatechnologies/minecraft/launcher/LauncherCore.java"),
+            include_str!("../../../../src/main/java/com/micatechnologies/minecraft/launcher/LauncherSession.java"),
+            include_str!("../../../../src/main/java/com/micatechnologies/minecraft/launcher/gui/MCLauncherMainGui.java"),
+        ]
+        .concat();
+        let marked: Vec<&str> = java
+            .split("ColdStartProfiler.mark( \"")
+            .skip(1)
+            .filter_map(|rest| rest.split('"').next())
+            .collect();
+        let mut sorted_java = marked.clone();
+        sorted_java.sort_unstable();
+        sorted_java.dedup();
+        let mut ours = phase::ALL.to_vec();
+        ours.sort_unstable();
+        assert_eq!(ours, sorted_java);
+    }
 
     #[test]
     fn disabled_without_output() {

@@ -175,7 +175,9 @@ impl MainWindow {
         let allows = screen.allows_toolbar_navigation(cx);
         controller::set_current(cx, Some(id), allows);
         Navigator::set_current(cx, Some(id));
-        services::backend(cx).set_menu_presence(id.as_str());
+        if let Some(key) = menu_presence_key(id) {
+            services::backend(cx).set_menu_presence(&mmcl_i18n::t!(key));
+        }
         // Keep keyboard focus inside the window so the screen's key contexts resolve.
         if window.focused(cx).is_none() {
             self.focus.focus(window, cx);
@@ -407,9 +409,59 @@ pub fn current_id(main: &Entity<MainWindow>, cx: &App) -> Option<ScreenId> {
     main.read(cx).current.as_ref().map(|s| s.id(cx))
 }
 
+/// The Discord "in menus" text a screen sets when it shows, as a localization key (Java sets it
+/// from the home, library, settings and sign-in screens). Other screens leave the presence as
+/// it was.
+pub fn menu_presence_key(id: ScreenId) -> Option<&'static str> {
+    match id {
+        ScreenId::HOME => Some("discordRpc.screen.selectingPack"),
+        ScreenId::BROWSE => Some("discordRpc.screen.browsing"),
+        ScreenId::SETTINGS => Some("discordRpc.screen.settings"),
+        ScreenId::LOGIN => Some("login.discord.loggingIn"),
+        _ => None,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_screens_java_names_set_a_discord_text() {
+        assert_eq!(
+            menu_presence_key(ScreenId::HOME),
+            Some("discordRpc.screen.selectingPack")
+        );
+        assert_eq!(
+            menu_presence_key(ScreenId::BROWSE),
+            Some("discordRpc.screen.browsing")
+        );
+        assert_eq!(
+            menu_presence_key(ScreenId::SETTINGS),
+            Some("discordRpc.screen.settings")
+        );
+        assert_eq!(
+            menu_presence_key(ScreenId::LOGIN),
+            Some("login.discord.loggingIn")
+        );
+        for id in [
+            ScreenId::RUNTIME,
+            ScreenId::PROGRESS,
+            ScreenId::LAUNCH_PROGRESS,
+            ScreenId::EDITOR,
+        ] {
+            assert_eq!(menu_presence_key(id), None, "{}", id.as_str());
+        }
+        for id in [
+            ScreenId::HOME,
+            ScreenId::BROWSE,
+            ScreenId::SETTINGS,
+            ScreenId::LOGIN,
+        ] {
+            let key = menu_presence_key(id).unwrap();
+            assert_ne!(mmcl_i18n::t!(key), key, "{key} has a text");
+        }
+    }
 
     #[test]
     fn only_a_real_display_change_nudges() {

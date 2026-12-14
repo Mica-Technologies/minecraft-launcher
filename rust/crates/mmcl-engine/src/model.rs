@@ -287,6 +287,8 @@ pub struct PackDetails {
     pub pending_update: Option<PendingUpdateView>,
     pub servers: Vec<ServerView>,
     pub default_server: Option<ServerView>,
+    /// The player switched off joining `default_server` on launch (`disableDefaultServer`).
+    pub default_server_disabled: bool,
     /// The account UUID this pack launches as (its override), if set.
     pub account_override: Option<String>,
     pub always_verify_on_launch: bool,
@@ -759,6 +761,9 @@ impl ImportPreview {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct OfficialExportReport {
     pub outcome: OfficialExportOutcome,
+    /// The localized `officialExport.installLoader.success.body` text when the loader install
+    /// ran and succeeded (Java's "loader installed" toast body).
+    pub loader_install_success: Option<String>,
     /// The localized `officialExport.installLoader.failed.body` text when the loader install
     /// ran and failed (Java's `installLoader.failed` toast body).
     pub loader_install_error: Option<String>,

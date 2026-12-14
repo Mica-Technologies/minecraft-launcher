@@ -34,11 +34,22 @@ pub enum Plan {
     Forward(String),
 }
 
-/// Decides what to do: the first deep link in argv wins; a TUI start without one never
-/// forwards.
+/// Decides what to do: the first deep link in argv wins; then a `.mmcjson` the launch was
+/// opened with goes over as a `file:` URL (its path made absolute against `cwd`, which the
+/// running launcher does not share); a TUI start without either never forwards.
 pub fn plan(args: &[String], tui: bool) -> Plan {
-    match first_launcher_uri(args) {
-        Some(uri) => Plan::Forward(uri.to_string()),
+    plan_in(args, tui, &std::env::current_dir().unwrap_or_default())
+}
+
+/// [`plan`] with the working directory given.
+pub fn plan_in(args: &[String], tui: bool, cwd: &std::path::Path) -> Plan {
+    if let Some(uri) = first_launcher_uri(args) {
+        return Plan::Forward(uri.to_string());
+    }
+    let opened = mmcl_core::args::opened_mmcjson(&mmcl_core::args::strip_rust_only_flags(args))
+        .and_then(|arg| mmcl_ui::shell::opened_mmcjson_url(arg, cwd));
+    match opened {
+        Some(url) => Plan::Forward(url),
         None if tui => Plan::TuiAlreadyRunning,
         None => Plan::Forward(OPEN_PAYLOAD.to_string()),
     }
@@ -169,6 +180,27 @@ mod tests {
         assert_eq!(
             plan(&argv(&["-c", "mmcl://play?name=a", "MMCL://open"]), false),
             Plan::Forward("mmcl://play?name=a".into())
+        );
+    }
+
+    #[test]
+    fn a_double_clicked_mmcjson_goes_over_as_an_absolute_file_url() {
+        let cwd = std::env::temp_dir();
+        let Plan::Forward(url) = plan_in(&argv(&["Pack.mmcjson"]), false, &cwd) else {
+            panic!("forwards");
+        };
+        assert_eq!(
+            mmcl_ui::shell::mmcjson_path(&url),
+            Some(cwd.join("Pack.mmcjson"))
+        );
+        // Not a pack name with more arguments, and a deep link still wins.
+        assert_eq!(
+            plan_in(&argv(&["-c", "Pack.mmcjson"]), false, &cwd),
+            Plan::Forward(OPEN_PAYLOAD.into())
+        );
+        assert_eq!(
+            plan_in(&argv(&["mmcl://open", "x.mmcjson"]), false, &cwd),
+            Plan::Forward("mmcl://open".into())
         );
     }
 

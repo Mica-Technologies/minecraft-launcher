@@ -40,17 +40,19 @@ use std::rc::Rc;
 use gpui::{
     AnyElement, App, AppContext as _, ClipboardItem, Context, Entity, FontWeight, Image,
     ImageSource, InteractiveElement as _, IntoElement, ObjectFit, ParentElement, Render,
-    ScrollHandle, SharedString, StatefulInteractiveElement as _, Styled, StyledImage as _, Window,
-    canvas, div, img, point, prelude::FluentBuilder as _, px,
+    ScrollHandle, SharedString, StatefulInteractiveElement as _, Styled, StyledImage as _,
+    Subscription, Window, canvas, div, img, point, prelude::FluentBuilder as _, px,
 };
 use gpui_component::WindowExt as _;
 use gpui_component::checkbox::Checkbox;
+use gpui_component::input::{Input, InputEvent, InputState};
 use gpui_component::scroll::ScrollableElement as _;
 use mmcl_engine::{
     AccountView, CrashActionResult, CrashView, Engine, ExportRequest, LaunchOptions,
     OptionalModsView, PackDetails, PackId, PackSummary, ScanFrequency, ServerView,
 };
 use mmcl_i18n::{t, tf};
+use mmcl_theme::pack_colors;
 use mmcl_ui::screens::home_browse::{self as hb, backend::backend, controls, cycle, visuals};
 use mmcl_ui_kit::dialogs::{ButtonRole, DialogButton, DialogLevel, DialogSpec};
 use mmcl_ui_kit::drag_scroll::{DragScrollExt as _, DragScrollHandle};
@@ -173,7 +175,26 @@ pub struct DetailModal {
     /// The tab bar's place in the content when last rendered, to keep a pinned body steady when
     /// it moves.
     pin_at: f32,
+    /// The pack's saved servers as last read or written.
+    saved_servers: Vec<ServerView>,
+    /// Launching joins the pack's default server (the "Auto-join" switch).
+    default_auto_join: bool,
+    /// The Servers tab's name and address fields, made the first time the tab draws.
+    server_inputs: Option<ServerInputs>,
+    /// A saved-server change is being written.
+    servers_busy: bool,
+    /// The pack-colours seed of the pack's own logo, once read (`packColors` on).
+    pack_seed: Option<u32>,
+    /// The pack scheme last built, with the theme sheet and surface it was built against.
+    pack_scheme: std::cell::Cell<Option<(mmcl_theme::TokenSheet, u32, mmcl_theme::Tokens)>>,
     _cycle: cycle::CycleSubscription,
+}
+
+/// The name and address fields of the Servers tab's add row.
+struct ServerInputs {
+    name: Entity<InputState>,
+    address: Entity<InputState>,
+    _subs: Vec<Subscription>,
 }
 
 impl DetailModal {
@@ -210,11 +231,65 @@ impl DetailModal {
             scroll,
             drag,
             pin_at: 0.0,
+            saved_servers: Vec::new(),
+            default_auto_join: true,
+            server_inputs: None,
+            servers_busy: false,
+            pack_seed: None,
+            pack_scheme: std::cell::Cell::new(None),
             _cycle: cycle::subscribe(cx),
         };
         this.load_details(cx);
         this.load_optional_mods(cx);
+        this.load_pack_colors(cx);
+        // RGB shows this pack while the window is open and the theme accent again once it is
+        // gone, however it closes (Esc, backdrop, ✕, Play or Connect).
+        this.engine.rgb_focus_pack(Some(&this.id));
+        cx.on_release(|this: &mut Self, _| this.engine.rgb_focus_pack(None))
+            .detach();
         this
+    }
+
+    /// Reads the pack-colours seed from the pack's own logo off the UI thread, when Settings >
+    /// Appearance > "Colour from modpack art" is on (Java `colorFromArt`).
+    fn load_pack_colors(&mut self, cx: &mut Context<Self>) {
+        if !self.engine.config().pack_colors() {
+            return;
+        }
+        let (engine, id) = (self.engine.clone(), self.id.clone());
+        cx.spawn(async move |this, cx| {
+            let seed = cx
+                .background_spawn(async move { engine.pack_color_seed(&id) })
+                .await;
+            let _ = this.update(cx, |v, cx| {
+                v.pack_seed = seed;
+                v.pack_scheme.set(None);
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// The colours this window draws with: the theme's, with the pack's accents in place when
+    /// it has a seed. Built against the window's own surface, and again when the theme changes
+    /// under the open window.
+    fn pack_tokens(&self, cx: &App) -> mmcl_theme::Tokens {
+        let theme = cx.launcher_theme();
+        let base = theme.tokens();
+        let Some(seed) = self.pack_seed else {
+            return *base;
+        };
+        let (sheet, surface) = (theme.sheet(), theme.theme.solid_bg(true).rgb());
+        if let Some((s, f, t)) = self.pack_scheme.get()
+            && s == sheet
+            && f == surface
+        {
+            return t;
+        }
+        let roles = pack_colors::roles(seed, pack_colors::is_dark(surface), surface);
+        let t = pack_colors::apply(base, &roles);
+        self.pack_scheme.set(Some((sheet, surface, t)));
+        t
     }
 
     /// Loads the pack's optional mods off the UI thread (a stub pack's manifest is read from
@@ -297,6 +372,8 @@ impl DetailModal {
                 if let Some(d) = &details {
                     v.always_verify = d.always_verify_on_launch;
                     v.scan_frequency = model::scan_selected(d.scan_frequency.as_deref());
+                    v.saved_servers = d.servers.clone();
+                    v.default_auto_join = !d.default_server_disabled;
                     if v.account_override.is_none() {
                         v.account_override = d.account_override.clone();
                     }
@@ -478,7 +555,7 @@ impl DetailModal {
             .background
             .as_ref()
             .and_then(|s| visuals::background_source(cx, s, &b));
-        let t = cx.tokens();
+        let t = &self.pack_tokens(cx);
         let name = model::display_name(&self.summary);
         let played =
             hb::home_logic::played_line(&self.summary, chrono::Utc::now().timestamp_millis());
@@ -651,7 +728,7 @@ impl DetailModal {
             &self.accounts,
             self.mod_count,
         );
-        let t = cx.tokens();
+        let t = &self.pack_tokens(cx);
         let review = cx.entity().downgrade();
         div()
             .flex_none()
@@ -711,7 +788,7 @@ impl DetailModal {
     /// keeps the close button's room but hides it; the `pinned` copy drawn over the top of the
     /// scroll area shows it (the hero's own close button has scrolled away by then).
     fn render_tab_bar(&self, pinned: bool, cx: &mut Context<Self>) -> AnyElement {
-        let t = cx.tokens();
+        let t = &self.pack_tokens(cx);
         let problems = self.problems.len();
         let (tab_id, close_id) = if pinned {
             ("detail-pinned-tab", "detail-pinned-close")
@@ -773,7 +850,7 @@ impl DetailModal {
     }
 
     fn render_actions(&self, cx: &mut Context<Self>) -> AnyElement {
-        let t = cx.tokens();
+        let t = &self.pack_tokens(cx);
         let gameplay_disabled = self.engine.announcements().disable_gameplay;
         let website = self
             .summary
@@ -906,7 +983,7 @@ impl DetailModal {
             Section::OptionalMods => self.optional_mods_section(cx),
             Section::Mods => self.mods(window, cx),
             Section::Worlds => self.file_list(ContentKind::Worlds, true, cx),
-            Section::Servers => self.servers(cx),
+            Section::Servers => self.servers(window, cx),
             Section::Screenshots => self.screenshots(cx),
             Section::ShaderPacks => self.file_list(ContentKind::ShaderPacks, false, cx),
             Section::ResourcePacks => self.file_list(ContentKind::ResourcePacks, false, cx),
@@ -973,7 +1050,7 @@ impl DetailModal {
         let Some(d) = self.details() else {
             return Vec::new();
         };
-        let primary = hsla(cx.tokens().md_primary);
+        let primary = hsla(self.pack_tokens(cx).md_primary);
         d.links
             .iter()
             .enumerate()
@@ -1096,7 +1173,7 @@ impl DetailModal {
 
     fn stats(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let total = hb::home_logic::total_play_time(self.summary.total_play_time_ms);
-        let t = cx.tokens();
+        let t = &self.pack_tokens(cx);
         model::stats_rows(&self.summary, total)
             .into_iter()
             .map(|(label, value)| {
@@ -1273,86 +1350,279 @@ impl DetailModal {
         .detach();
     }
 
-    fn servers(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
+    /// The Servers section (`buildServersSection`): the pack's default server with its
+    /// auto-join switch, the add row (name, address, Add), then every saved server with
+    /// Connect, Copy and Remove.
+    fn servers(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let Some(d) = self.details() else {
             return vec![loading_row("servers-loading", cx).into_any_element()];
         };
-        let rows = model::server_rows(d);
-        if rows.is_empty() {
-            return vec![
-                muted(t!("detailModal.content.empty").into_owned(), cx).into_any_element(),
-            ];
+        let rows = model::server_rows(d.default_server.as_ref(), &self.saved_servers);
+        let has_saved = rows.iter().any(|r| !r.is_default);
+        let inputs = self.server_inputs(window, cx);
+        let mut out: Vec<AnyElement> = Vec::new();
+        let mut rows = rows.into_iter().enumerate().peekable();
+        if let Some((i, r)) = rows.next_if(|(_, r)| r.is_default) {
+            out.push(self.server_row(i, r, cx));
         }
-        let t = cx.tokens();
-        rows.into_iter()
-            .enumerate()
-            .map(|(i, (s, is_default))| {
-                let address = model::server_address(&s);
-                let copy = address.clone();
-                let engine = self.engine.clone();
-                let id = self.id.clone();
-                let join = address.clone();
+        out.push(self.server_add_row(&inputs, cx));
+        if !has_saved {
+            out.push(muted(t!("detailModal.content.empty").into_owned(), cx).into_any_element());
+        }
+        out.extend(rows.map(|(i, r)| self.server_row(i, r, cx)));
+        out
+    }
+
+    /// The add row's fields, made on first use (they need the window). Enter in either field
+    /// adds the server.
+    fn server_inputs(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> (Entity<InputState>, Entity<InputState>) {
+        if let Some(i) = &self.server_inputs {
+            return (i.name.clone(), i.address.clone());
+        }
+        let name = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder(t!("detailModal.servers.namePlaceholder").into_owned())
+        });
+        let address = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder(t!("detailModal.servers.addressPlaceholder").into_owned())
+        });
+        let on_enter = |this: &mut Self,
+                        _: &Entity<InputState>,
+                        ev: &InputEvent,
+                        window: &mut Window,
+                        cx: &mut Context<Self>| {
+            if let InputEvent::PressEnter { .. } = ev {
+                this.add_server(window, cx);
+            }
+        };
+        let subs = vec![
+            cx.subscribe_in(&name, window, on_enter),
+            cx.subscribe_in(&address, window, on_enter),
+        ];
+        self.server_inputs = Some(ServerInputs {
+            name: name.clone(),
+            address: address.clone(),
+            _subs: subs,
+        });
+        (name, address)
+    }
+
+    fn server_add_row(
+        &self,
+        (name, address): &(Entity<InputState>, Entity<InputState>),
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let weak = cx.entity().downgrade();
+        div()
+            .flex()
+            .dir_row()
+            .items_center()
+            .gap(u(8.0))
+            .child(div().w(u(160.0)).child(Input::new(name)))
+            .child(div().flex_1().min_w_0().child(Input::new(address)))
+            .child(
+                Pill::new(
+                    "server-add",
+                    t!("detailModal.servers.addBtn").into_owned(),
+                    Tone::Primary,
+                )
+                .height(28.0)
+                .disabled(self.servers_busy)
+                .on_click(move |window, cx| {
+                    let _ = weak.update(cx, |v, cx| v.add_server(window, cx));
+                }),
+            )
+            .into_any_element()
+    }
+
+    /// Adds the typed server (Java's Add button): a warning for an address that does not
+    /// parse, a warning and nothing changed when the file cannot be written, the fields
+    /// cleared on success.
+    fn add_server(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(inputs) = &self.server_inputs else {
+            return;
+        };
+        if self.servers_busy {
+            return;
+        }
+        let name = inputs.name.read(cx).value().to_string();
+        let address = inputs.address.read(cx).value().to_string();
+        let Some(server) = mmcl_engine::parse_server(&name, &address) else {
+            notify::warn(
+                &t!("detailModal.servers.invalidTitle"),
+                &t!("detailModal.servers.invalidBody"),
+            );
+            return;
+        };
+        self.servers_busy = true;
+        cx.notify();
+        let (engine, id) = (self.engine.clone(), self.id.clone());
+        cx.spawn_in(window, async move |this, cx| {
+            let result = cx
+                .background_spawn(async move { engine.add_server_favorite(&id, &server) })
+                .await;
+            let _ = this.update_in(cx, |v, window, cx| {
+                v.servers_busy = false;
+                match result {
+                    Ok(list) => {
+                        v.saved_servers = list;
+                        if let Some(i) = &v.server_inputs {
+                            i.name.update(cx, |s, cx| s.set_value("", window, cx));
+                            i.address.update(cx, |s, cx| s.set_value("", window, cx));
+                        }
+                    }
+                    Err(e) => servers_save_failed("log.contentBrowser.saveFavoritesFailed", &e),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// Removes a saved server (Java's Remove button); the list is unchanged when the file
+    /// cannot be written.
+    fn remove_server(&mut self, server: ServerView, cx: &mut Context<Self>) {
+        if self.servers_busy {
+            return;
+        }
+        self.servers_busy = true;
+        cx.notify();
+        let (engine, id) = (self.engine.clone(), self.id.clone());
+        cx.spawn(async move |this, cx| {
+            let result = cx
+                .background_spawn(async move { engine.remove_server_favorite(&id, &server) })
+                .await;
+            let _ = this.update(cx, |v, cx| {
+                v.servers_busy = false;
+                match result {
+                    Ok(list) => v.saved_servers = list,
+                    Err(e) => servers_save_failed("log.contentBrowser.saveFavoritesFailed", &e),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// The auto-join switch: shows the new state at once and goes back when it cannot be
+    /// stored (Java reverts its checkbox the same way).
+    fn set_default_auto_join(&mut self, on: bool, cx: &mut Context<Self>) {
+        let before = self.default_auto_join;
+        self.default_auto_join = on;
+        cx.notify();
+        let (engine, id) = (self.engine.clone(), self.id.clone());
+        cx.spawn(async move |this, cx| {
+            let result = cx
+                .background_spawn(async move { engine.set_default_server_auto_join(&id, on) })
+                .await;
+            if let Err(e) = result {
+                servers_save_failed("log.contentBrowser.saveDefaultToggleFailed", &e);
+                let _ = this.update(cx, |v, cx| {
+                    v.default_auto_join = before;
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
+    }
+
+    /// One server row: the default server (tag, name, address, Connect, Copy, Auto-join) or a
+    /// saved one (name, address, Connect, Copy, Remove).
+    fn server_row(&self, i: usize, row: model::ServerRow, cx: &mut Context<Self>) -> AnyElement {
+        let t = &self.pack_tokens(cx);
+        let is_default = row.is_default;
+        let s = row.server;
+        let address = model::server_address(&s);
+        let copy = address.clone();
+        let engine = self.engine.clone();
+        let id = self.id.clone();
+        let join = address.clone();
+        let weak = cx.entity().downgrade();
+        let remove = s.clone();
+        div()
+            .flex()
+            .dir_row()
+            .items_center()
+            .gap(u(10.0))
+            .py(u(4.0))
+            .when(is_default, |el| {
+                el.child(tinted_chip(
+                    t!("detailModal.servers.packDefaultLabel").into_owned(),
+                    hsla(t.md_secondary_container),
+                    hsla(t.md_on_secondary_container),
+                ))
+            })
+            .child(
                 div()
-                    .flex()
-                    .dir_row()
-                    .items_center()
-                    .gap(u(10.0))
-                    .py(u(4.0))
-                    .when(is_default, |el| {
-                        el.child(tinted_chip(
-                            t!("detailModal.servers.packDefaultLabel").into_owned(),
-                            hsla(t.md_secondary_container),
-                            hsla(t.md_on_secondary_container),
-                        ))
-                    })
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .text_size(u(14.0))
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(hsla(t.md_on_surface))
-                            .child(server_name(&s)),
+                    .flex_1()
+                    .min_w_0()
+                    .text_size(u(14.0))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(hsla(t.md_on_surface))
+                    .child(server_name(&s)),
+            )
+            .child(muted(address, cx))
+            .child(
+                Pill::new(
+                    ("server-connect", i),
+                    t!("detailModal.servers.connectBtn").into_owned(),
+                    Tone::Primary,
+                )
+                .height(28.0)
+                .disabled(self.engine.announcements().disable_gameplay)
+                .on_click(move |window, cx| {
+                    Self::close(window, cx);
+                    let options = LaunchOptions {
+                        quick_join: Some(join.clone()),
+                        ..Default::default()
+                    };
+                    super::account_prompt::start_play(engine.clone(), id.clone(), options, cx);
+                }),
+            )
+            .child(
+                Pill::new(
+                    ("server-copy", i),
+                    t!("detailModal.servers.copyBtn").into_owned(),
+                    Tone::Tonal,
+                )
+                .icon(Icon::Copy)
+                .height(28.0)
+                .on_click(move |_, cx| {
+                    cx.write_to_clipboard(ClipboardItem::new_string(copy.clone()));
+                    notify::success(&t!("detailModal.servers.copiedTitle"), &copy);
+                }),
+            )
+            .map(|el| {
+                if is_default {
+                    el.child(
+                        Switch::new("server-auto-join")
+                            .label(t!("detailModal.servers.autoJoinToggle").into_owned())
+                            .checked(self.default_auto_join)
+                            .on_change(move |on, _, cx| {
+                                let _ = weak.update(cx, |v, cx| v.set_default_auto_join(on, cx));
+                            }),
                     )
-                    .child(muted(address, cx))
-                    .child(
+                } else {
+                    el.child(
                         Pill::new(
-                            ("server-connect", i),
-                            t!("detailModal.servers.connectBtn").into_owned(),
-                            Tone::Primary,
-                        )
-                        .height(28.0)
-                        .disabled(self.engine.announcements().disable_gameplay)
-                        .on_click(move |window, cx| {
-                            Self::close(window, cx);
-                            let options = LaunchOptions {
-                                quick_join: Some(join.clone()),
-                                ..Default::default()
-                            };
-                            super::account_prompt::start_play(
-                                engine.clone(),
-                                id.clone(),
-                                options,
-                                cx,
-                            );
-                        }),
-                    )
-                    .child(
-                        Pill::new(
-                            ("server-copy", i),
-                            t!("detailModal.servers.copyBtn").into_owned(),
+                            ("server-remove", i),
+                            t!("detailModal.servers.removeBtn").into_owned(),
                             Tone::Tonal,
                         )
-                        .icon(Icon::Copy)
                         .height(28.0)
+                        .disabled(self.servers_busy)
                         .on_click(move |_, cx| {
-                            cx.write_to_clipboard(ClipboardItem::new_string(copy.clone()));
-                            notify::success(&t!("detailModal.servers.copiedTitle"), &copy);
+                            let _ = weak.update(cx, |v, cx| v.remove_server(remove.clone(), cx));
                         }),
                     )
-                    .into_any_element()
+                }
             })
-            .collect()
+            .into_any_element()
     }
 
     fn mods(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Vec<AnyElement> {
@@ -1410,7 +1680,7 @@ impl DetailModal {
                 return out;
             }
         };
-        let t = cx.tokens();
+        let t = &self.pack_tokens(cx);
         for (i, e) in entries.into_iter().enumerate() {
             let disabled = content::is_disabled_jar(&e.name);
             let busy = self.mod_busy.contains(&e.path);
@@ -1646,7 +1916,7 @@ impl DetailModal {
             Ok(v) => v,
             Err(el) => return vec![el],
         };
-        let t = cx.tokens();
+        let t = &self.pack_tokens(cx);
         let tiles = entries.into_iter().enumerate().map(|(i, e)| {
             let weak = cx.entity().downgrade();
             let path = e.path.clone();
@@ -1692,7 +1962,7 @@ impl DetailModal {
                 .into_any_element(),
             }];
         };
-        let t = cx.tokens();
+        let t = &self.pack_tokens(cx);
         match model::update_log(&d.update_log, self.summary.is_vanilla) {
             UpdateLogDisplay::Empty(text) => vec![muted(text, cx).into_any_element()],
             UpdateLogDisplay::Entries(entries, more) => {
@@ -1906,7 +2176,7 @@ impl DetailModal {
         if acks.is_empty() {
             return None;
         }
-        let t = cx.tokens();
+        let t = &self.pack_tokens(cx);
         let rows = acks.iter().enumerate().map(|(i, a)| {
             let kind = a
                 .kind
@@ -2175,7 +2445,7 @@ impl DetailModal {
 
     fn render_overlay(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let overlay = self.overlay.as_ref()?;
-        let t = cx.tokens();
+        let t = &self.pack_tokens(cx);
         let close = cx.entity().downgrade();
         let close_button = move |id: &'static str, key: &'static str| {
             let close = close.clone();
@@ -2440,6 +2710,17 @@ impl model::UpdateLogDisplay {
 
 impl Render for DetailModal {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // Everything inside the card draws with the pack's colours, as Java's inline lookup
+        // colours reach every node under the detail card: the parts built here (held scope)
+        // and the shared widgets that render later, during layout (the element scope).
+        let scoped = mmcl_ui_kit::intern_tokens(self.pack_tokens(cx));
+        let card = mmcl_ui_kit::token_scope::with_tokens(scoped, || self.render_card(window, cx));
+        mmcl_ui_kit::token_scope(scoped, card)
+    }
+}
+
+impl DetailModal {
+    fn render_card(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let scale = mmcl_ui::scale::factor(cx).max(0.01);
         let vp = window.viewport_size();
         let (_, card_h) =
@@ -2472,7 +2753,7 @@ impl Render for DetailModal {
         let pinned_bar = pinned.then(|| self.render_tab_bar(true, cx));
         let actions = self.render_actions(cx);
         let overlay = self.render_overlay(cx);
-        let t = cx.tokens();
+        let t = &self.pack_tokens(cx);
 
         // The scroll area's direct children are exactly hero, chips, tab bar and body (the tab
         // bar is TAB_BAR_ITEM); the scrollbar layer comes after them.
@@ -2542,6 +2823,7 @@ impl Render for DetailModal {
             .child(actions)
             .child(recheck)
             .children(overlay)
+            .into_any_element()
     }
 }
 
@@ -2590,6 +2872,16 @@ fn server_name(s: &ServerView) -> SharedString {
     } else {
         s.name.clone().into()
     }
+}
+
+/// A saved-server change could not be written: logs it (`log_key` takes the error text) and
+/// shows Java's "couldn't save" warning.
+fn servers_save_failed(log_key: &str, e: &mmcl_engine::EngineError) {
+    tracing::warn!("{}", tf!(log_key, e.message()));
+    notify::warn(
+        &t!("detailModal.servers.saveFailedTitle"),
+        &t!("detailModal.servers.saveFailedBody"),
+    );
 }
 
 /// Opens a folder entry, or the folder holding a file.

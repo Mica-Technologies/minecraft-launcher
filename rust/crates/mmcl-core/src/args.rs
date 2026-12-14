@@ -39,6 +39,11 @@ pub const ARG_GAMEPAD: &str = "--gamepad";
 pub const ARG_HANDHELD: &str = "--handheld";
 /// Force gamepad/handheld mode off, overriding auto-detection (case-sensitive). Rust only.
 pub const ARG_NO_GAMEPAD: &str = "--no-gamepad";
+/// Initial server heap, `--xms <size>` or `--xms=<size>` (case-insensitive). Rust only; read by
+/// `mmcl_launch::env::HeapOverride`, removed before the positional grammar.
+pub const ARG_XMS: &str = "--xms";
+/// Maximum server heap, `--xmx <size>` or `--xmx=<size>` (case-insensitive). Rust only.
+pub const ARG_XMX: &str = "--xmx";
 /// A Steam library entry the launcher added: `--steam` (the launcher) or `--steam <name>`
 /// (straight into that pack). Must be the first argument (case-insensitive). Also how the
 /// launcher recognises its own entries in Steam's shortcut list (Java `PROGRAM_ARG_STEAM`).
@@ -64,6 +69,10 @@ pub struct LauncherArgs {
     pub mode_action: ModeAction,
     /// The modpack name to pre-select or auto-launch, `""` when none was given.
     pub modpack_selection: String,
+    /// A `.mmcjson` file the launcher was opened with (a double-click in Explorer or a Linux file
+    /// manager runs `"exe" "<path>"`), as given: a path or a `file:` URL. It is imported once the
+    /// main window is up, and never read as a pack name.
+    pub pending_file: Option<String>,
     /// The `mmcl://` deep link found in argv.
     pub pending_uri: Option<String>,
     /// The arguments match no accepted form: print usage and exit.
@@ -86,6 +95,14 @@ impl LauncherArgs {
     pub fn parse(args: &[String], tui_enabled: bool) -> LauncherArgs {
         if let Some(uri) = first_launcher_uri(args) {
             return LauncherArgs::new(ModeAction::Client, "", Some(uri.to_string()), false);
+        }
+
+        // A `.mmcjson` the OS opened the launcher with (registered as `"exe" "%1"`, or `%u` on
+        // Linux): client mode, and the file is imported rather than read as a pack name.
+        if let Some(file) = opened_mmcjson(args) {
+            let mut parsed = LauncherArgs::new(ModeAction::Client, "", None, false);
+            parsed.pending_file = Some(file.to_string());
+            return parsed;
         }
 
         if tui_enabled {
@@ -139,6 +156,7 @@ impl LauncherArgs {
             mode_action,
             modpack_selection: selection.to_string(),
             pending_uri: uri,
+            pending_file: None,
             invalid,
             steam: false,
         }
@@ -158,6 +176,7 @@ impl LauncherArgs {
             mode_action: self.mode_action,
             modpack_selection: String::new(),
             pending_uri: None,
+            pending_file: None,
             invalid: self.invalid,
             // The Steam start went into its pack once; a restarted session is an ordinary one
             // (it must not quit when some later game ends).
@@ -170,6 +189,22 @@ impl LauncherArgs {
 pub fn is_launcher_uri(s: &str) -> bool {
     let prefix = URL_SCHEME_PREFIX.as_bytes();
     s.len() >= prefix.len() && s.as_bytes()[..prefix.len()].eq_ignore_ascii_case(prefix)
+}
+
+/// The `.mmcjson` file a launch was opened with: the only argument, when it is a path or a
+/// `file:` URL ending in `.mmcjson` (any case). A pack name never ends that way.
+pub fn opened_mmcjson(args: &[String]) -> Option<&str> {
+    match args {
+        [one] => {
+            let t = one.trim();
+            let ext = crate::consts::modpack::MODPACK_FILE_EXTENSION;
+            (t.len() > ext.len()
+                && t.get(t.len() - ext.len()..)
+                    .is_some_and(|tail| tail.eq_ignore_ascii_case(ext)))
+            .then_some(t)
+        }
+        _ => None,
+    }
 }
 
 /// The first argument that is a launcher deep link.
@@ -207,12 +242,49 @@ pub fn is_rust_only_flag(arg: &str) -> bool {
     matches!(arg, ARG_GAMEPAD | ARG_HANDHELD | ARG_NO_GAMEPAD)
 }
 
-/// argv without the Rust-only flags, in the original order.
+/// `true` for the heap size options (`--xms` / `--xmx`, any case), which take a value: the next
+/// argument, or `=value`. The server launch reads them itself (`HeapOverride`).
+pub fn is_heap_option(arg: &str) -> Option<HeapOptionForm> {
+    for name in [ARG_XMS, ARG_XMX] {
+        if arg.eq_ignore_ascii_case(name) {
+            return Some(HeapOptionForm::NextArgument);
+        }
+        if let Some((k, _)) = arg.split_once('=')
+            && k.eq_ignore_ascii_case(name)
+        {
+            return Some(HeapOptionForm::Inline);
+        }
+    }
+    None
+}
+
+/// Where a heap option's value is.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum HeapOptionForm {
+    /// `--xmx 4g`: the next argument (taken whatever it is, as `HeapOverride` takes it).
+    NextArgument,
+    /// `--xmx=4g`.
+    Inline,
+}
+
+/// argv without the Rust-only flags and the heap options with their values, in the original
+/// order.
 pub fn strip_rust_only_flags(args: &[String]) -> Vec<String> {
-    args.iter()
-        .filter(|a| !is_rust_only_flag(a))
-        .cloned()
-        .collect()
+    let mut out = Vec::with_capacity(args.len());
+    let mut it = args.iter();
+    while let Some(a) = it.next() {
+        if is_rust_only_flag(a) {
+            continue;
+        }
+        match is_heap_option(a) {
+            Some(HeapOptionForm::NextArgument) => {
+                it.next();
+            }
+            Some(HeapOptionForm::Inline) => {}
+            None => out.push(a.clone()),
+        }
+    }
+    out
 }
 
 /// The usage line printed after `INVALID_ARGS_SPECIFIED_TEXT` and `USAGE_TEXT` (the caller
@@ -220,7 +292,7 @@ pub fn strip_rust_only_flags(args: &[String]) -> Vec<String> {
 /// modpack_name ]`, plus the Rust-only switches.
 pub fn usage_synopsis(binary_name: &str) -> String {
     format!(
-        "{binary_name} [ -s [modpack_name] | -c [modpack_name] | --steam [modpack_name] | modpack_name ] [ --cli | --tui ] [ --gamepad | --no-gamepad ]"
+        "{binary_name} [ -s [modpack_name] | -c [modpack_name] | --steam [modpack_name] | modpack_name ] [ --cli | --tui ] [ --gamepad | --no-gamepad ] [ --xms <size> ] [ --xmx <size> ]"
     )
 }
 

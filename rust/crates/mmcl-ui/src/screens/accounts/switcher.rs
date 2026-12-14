@@ -306,11 +306,18 @@ pub fn account_chip(id: &'static str, cx: &App) -> impl IntoElement {
                 .dir_row()
                 .items_center()
                 .gap(u(8.0))
-                .child(Avatar::new(
-                    SharedString::from(format!("{id}-avatar")),
-                    uuid,
-                    28.0,
-                ))
+                // Named for screen readers as Java names the navbar avatar.
+                .child(
+                    div()
+                        .id(SharedString::from(format!("{id}-avatar-a11y")))
+                        .role(gpui::Role::Image)
+                        .aria_label(t!("main.navbar.avatar.a11y").into_owned())
+                        .child(Avatar::new(
+                            SharedString::from(format!("{id}-avatar")),
+                            uuid,
+                            28.0,
+                        )),
+                )
                 .child(div().max_w(u(160.0)).truncate().child(name)),
         )
         .dropdown_menu(|menu, _, cx| build_menu(menu, cx))

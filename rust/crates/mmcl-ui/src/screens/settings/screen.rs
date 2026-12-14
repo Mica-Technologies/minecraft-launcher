@@ -680,34 +680,42 @@ impl SettingsScreen {
 
     fn live_switch(
         &self,
+        name_key: &str,
         id: &'static str,
         checked: bool,
         make: fn(bool) -> Setting,
         cx: &mut Context<Self>,
     ) -> Switch {
         let this = cx.entity().downgrade();
-        Switch::new(id).checked(checked).on_change(move |v, _, cx| {
-            let _ = this.update(cx, |s, cx| {
-                s.set_live(make(v), cx);
-                s.after_live(make(v), cx);
-            });
-        })
+        Switch::new(id)
+            .checked(checked)
+            .accessible_name(t!(name_key).into_owned())
+            .on_change(move |v, _, cx| {
+                let _ = this.update(cx, |s, cx| {
+                    s.set_live(make(v), cx);
+                    s.after_live(make(v), cx);
+                });
+            })
     }
 
     fn form_switch(
         &self,
+        name_key: &str,
         id: &'static str,
         checked: bool,
         apply: fn(&mut SaveForm, bool),
         cx: &mut Context<Self>,
     ) -> Switch {
         let this = cx.entity().downgrade();
-        Switch::new(id).checked(checked).on_change(move |v, _, cx| {
-            let _ = this.update(cx, |s, cx| {
-                apply(&mut s.form, v);
-                cx.notify();
-            });
-        })
+        Switch::new(id)
+            .checked(checked)
+            .accessible_name(t!(name_key).into_owned())
+            .on_change(move |v, _, cx| {
+                let _ = this.update(cx, |s, cx| {
+                    apply(&mut s.form, v);
+                    cx.notify();
+                });
+            })
     }
 
     /// Side effects of live switches the engine does not run itself.
@@ -1561,6 +1569,11 @@ impl SettingsScreen {
                 g = g.child(
                     div()
                         .id(("settings-nav", i))
+                        // A tab a screen reader names by its title, with the summary after it.
+                        .role(gpui::Role::Tab)
+                        .aria_label(t!(c.title_key).into_owned())
+                        .aria_description(summary.clone())
+                        .aria_selected(selected)
                         .w_full()
                         .flex()
                         .dir_row()
@@ -1908,13 +1921,20 @@ impl SettingsScreen {
             labeled_row(
                 label("settings.appearance.wavyProgress"),
                 some_label("settings.appearance.wavyProgress.hint"),
-                self.live_switch("sw-wavy", s.wavy_progress, Setting::WavyProgress, cx),
+                self.live_switch(
+                    "settings.appearance.wavyProgress",
+                    "sw-wavy",
+                    s.wavy_progress,
+                    Setting::WavyProgress,
+                    cx,
+                ),
                 cx,
             ),
             labeled_row(
                 label("settings.appearance.reduceMotion"),
                 some_label("settings.appearance.reduceMotion.hint"),
                 self.live_switch(
+                    "settings.appearance.reduceMotion",
                     "sw-reduce-motion",
                     s.reduce_motion,
                     Setting::ReduceMotion,
@@ -1934,6 +1954,7 @@ impl SettingsScreen {
                 label("settings.fxml.showPackBackground"),
                 some_label("settings.fxml.whenOnModpack"),
                 self.live_switch(
+                    "settings.fxml.showPackBackground",
                     "sw-pack-bg",
                     s.show_pack_backgrounds,
                     Setting::ShowPackBackgrounds,
@@ -1944,7 +1965,13 @@ impl SettingsScreen {
             labeled_row(
                 label("settings.appearance.packColors"),
                 some_label("settings.appearance.packColors.hint"),
-                self.live_switch("sw-pack-colors", s.pack_colors, Setting::PackColors, cx),
+                self.live_switch(
+                    "settings.appearance.packColors",
+                    "sw-pack-colors",
+                    s.pack_colors,
+                    Setting::PackColors,
+                    cx,
+                ),
                 cx,
             ),
             labeled_row(
@@ -1959,6 +1986,7 @@ impl SettingsScreen {
                 label("settings.fxml.imageCycleShuffle"),
                 None,
                 self.live_switch(
+                    "settings.fxml.imageCycleShuffle",
                     "sw-shuffle",
                     s.image_cycle_shuffle,
                     Setting::ImageCycleShuffle,
@@ -1988,8 +2016,14 @@ impl SettingsScreen {
                     "tooltip.settings.debug",
                 ),
                 None,
-                self.form_switch("sw-debug", f.debug || is_dev, |f, v| f.debug = v, cx)
-                    .disabled(is_dev),
+                self.form_switch(
+                    "settings.fxml.debugMode",
+                    "sw-debug",
+                    f.debug || is_dev,
+                    |f, v| f.debug = v,
+                    cx,
+                )
+                .disabled(is_dev),
                 cx,
             ),
             labeled_row(
@@ -2000,6 +2034,7 @@ impl SettingsScreen {
                 ),
                 None,
                 self.form_switch(
+                    "settings.fxml.windowResizing",
                     "sw-resize",
                     f.resizable_windows,
                     |f, v| f.resizable_windows = v,
@@ -2015,6 +2050,7 @@ impl SettingsScreen {
                 ),
                 None,
                 self.form_switch(
+                    "settings.fxml.enhancedLogging",
                     "sw-enhlog",
                     f.enhanced_logging,
                     |f, v| f.enhanced_logging = v,
@@ -2030,6 +2066,7 @@ impl SettingsScreen {
                 ),
                 None,
                 self.form_switch(
+                    "settings.runningGames.keepOpen",
                     "sw-console",
                     f.in_game_console,
                     |f, v| f.in_game_console = v,
@@ -2053,6 +2090,7 @@ impl SettingsScreen {
                 ),
                 None,
                 self.form_switch(
+                    "settings.fxml.throttleDownloadsOn",
                     "sw-battery",
                     f.battery_throttle,
                     |f, v| f.battery_throttle = v,
@@ -2064,6 +2102,7 @@ impl SettingsScreen {
                 label("settings.fxml.lwjglArm64Patching"),
                 some_label("settings.fxml.replacesX86_64Lwjgl2"),
                 self.form_switch(
+                    "settings.fxml.lwjglArm64Patching",
                     "sw-lwjgl",
                     f.lwjgl_arm_patch,
                     |f, v| f.lwjgl_arm_patch = v,
@@ -2086,6 +2125,7 @@ impl SettingsScreen {
                 label("settings.fxml.autoBackupBeforeUpdate"),
                 None,
                 self.live_switch(
+                    "settings.fxml.autoBackupBeforeUpdate",
                     "sw-autobackup",
                     s.backup_auto_before_update,
                     Setting::BackupAutoBeforeUpdate,
@@ -2097,6 +2137,7 @@ impl SettingsScreen {
                 label("settings.fxml.backupIncludeSaves"),
                 some_label("settings.fxml.backupIncludeSavesHint"),
                 self.live_switch(
+                    "settings.fxml.backupIncludeSaves",
                     "sw-backup-saves",
                     s.backup_include_saves,
                     Setting::BackupIncludeSaves,
@@ -2204,7 +2245,13 @@ impl SettingsScreen {
                         "tooltip.settings.proxyEnable",
                     ),
                     None,
-                    self.form_switch("sw-proxy", f.proxy_enable, |f, v| f.proxy_enable = v, cx),
+                    self.form_switch(
+                        "settings.fxml.enableProxy",
+                        "sw-proxy",
+                        f.proxy_enable,
+                        |f, v| f.proxy_enable = v,
+                        cx,
+                    ),
                     cx,
                 ),
                 labeled_row(
@@ -2310,6 +2357,7 @@ impl SettingsScreen {
             label("settings.fxml.allowMmclDeep"),
             some_label("settings.fxml.whenEnabledQuot"),
             self.live_switch(
+                "settings.fxml.allowMmclDeep",
                 "sw-uri",
                 s.uri_handler_enabled,
                 Setting::UriHandlerEnabled,
@@ -2356,6 +2404,7 @@ impl SettingsScreen {
                 label("settings.mcp.enable.label"),
                 some_label("settings.mcp.enable.description"),
                 self.live_switch(
+                    "settings.mcp.enable.label",
                     "sw-mcp",
                     s.mcp_server_enabled,
                     Setting::McpServerEnabled,
@@ -2367,6 +2416,7 @@ impl SettingsScreen {
                 label("settings.mcp.autoApproveReadOnly.label"),
                 some_label("settings.mcp.autoApproveReadOnly.description"),
                 self.live_switch(
+                    "settings.mcp.autoApproveReadOnly.label",
                     "sw-mcp-ro",
                     s.mcp_auto_approve_read_only,
                     Setting::McpAutoApproveReadOnly,
@@ -2378,6 +2428,7 @@ impl SettingsScreen {
                 label("settings.mcp.allowStateChanges.label"),
                 some_label("settings.mcp.allowStateChanges.description"),
                 self.live_switch(
+                    "settings.mcp.allowStateChanges.label",
                     "sw-mcp-rw",
                     s.mcp_allow_state_changes,
                     Setting::McpAllowStateChanges,
@@ -2685,7 +2736,13 @@ impl SettingsScreen {
                         "tooltip.settings.discord",
                     ),
                     some_label("settings.fxml.showWhatYou"),
-                    self.form_switch("sw-discord", f.discord_rpc, |f, v| f.discord_rpc = v, cx),
+                    self.form_switch(
+                        "settings.fxml.discordIntegration",
+                        "sw-discord",
+                        f.discord_rpc,
+                        |f, v| f.discord_rpc = v,
+                        cx,
+                    ),
                     cx,
                 )],
                 false,
@@ -2702,6 +2759,7 @@ impl SettingsScreen {
                         ),
                         some_label("settings.fxml.whenEnabledFriends"),
                         self.form_switch(
+                            "settings.fxml.allowDiscordInvites",
                             "sw-invites",
                             f.discord_invites,
                             |f, v| f.discord_invites = v,
@@ -2750,7 +2808,13 @@ impl SettingsScreen {
             labeled_row(
                 label("settings.fxml.enableRgbLighting"),
                 some_label("settings.fxml.whenEnabledThe"),
-                self.live_switch("sw-rgb", s.rgb_enable, Setting::RgbEnable, cx),
+                self.live_switch(
+                    "settings.fxml.enableRgbLighting",
+                    "sw-rgb",
+                    s.rgb_enable,
+                    Setting::RgbEnable,
+                    cx,
+                ),
                 cx,
             ),
             labeled_row(
@@ -2821,7 +2885,7 @@ impl SettingsScreen {
                 backend_rows.push(labeled_row(
                     label(key),
                     None,
-                    self.live_switch(id, checked, make, cx),
+                    self.live_switch(key, id, checked, make, cx),
                     cx,
                 ));
             }
@@ -2837,6 +2901,7 @@ impl SettingsScreen {
                         label("settings.fxml.lightUpDevices"),
                         some_label("settings.fxml.whenOnYour"),
                         self.live_switch(
+                            "settings.fxml.lightUpDevices",
                             "sw-rgb-menu",
                             s.rgb_menu_effect_enable,
                             Setting::RgbMenuEffectEnable,
@@ -2863,6 +2928,7 @@ impl SettingsScreen {
                         label("settings.fxml.useModpackColors"),
                         some_label("settings.fxml.lightUpThe"),
                         self.live_switch(
+                            "settings.fxml.useModpackColors",
                             "sw-rgb-pack",
                             s.rgb_use_pack_colors,
                             Setting::RgbUsePackColors,
@@ -2874,6 +2940,7 @@ impl SettingsScreen {
                         label("settings.fxml.highlightMinecraftKeys"),
                         some_label("settings.fxml.overlayWasdE"),
                         self.live_switch(
+                            "settings.fxml.highlightMinecraftKeys",
                             "sw-rgb-keys",
                             s.rgb_highlight_keys,
                             Setting::RgbHighlightKeys,
@@ -2943,6 +3010,7 @@ impl SettingsScreen {
                         label("settings.fxml.checkForLauncher"),
                         some_label("settings.fxml.whenOffThe"),
                         self.live_switch(
+                            "settings.fxml.checkForLauncher",
                             "sw-update-check",
                             s.launcher_update_check,
                             Setting::LauncherUpdateCheck,

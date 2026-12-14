@@ -20,6 +20,7 @@ pub mod task;
 
 pub use engine::diag;
 pub use engine::scan_ack::ScanAckPrompter;
+pub use engine::servers::parse_server;
 pub use engine::{
     CrashActionResult, Engine, EngineOptions, LaunchOptions, ModAdded, OfflineHttp, RuntimeChoice,
     SignInRequest,

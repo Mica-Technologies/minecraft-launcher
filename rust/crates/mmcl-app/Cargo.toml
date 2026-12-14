@@ -31,6 +31,7 @@ mmcl-mcp.workspace = true
 mmcl-tui.workspace = true
 mmcl-signin-webview.workspace = true
 mmcl-ui-kit.workspace = true
+mmcl-theme.workspace = true
 mmcl-ui.workspace = true
 mmcl-editor.workspace = true
 mmcl-running-games.workspace = true
@@ -56,9 +57,11 @@ libc = "0.2"
 [target.'cfg(windows)'.dependencies]
 # Threading: ending a frozen launcher, halting a hung quit. Diagnostics_Debug (+ the three
 # features `MiniDumpWriteDump` is gated on): the hang minidump. Controls + LibraryLoader: the
-# end-it-and-start question (`TaskDialogIndirect`, resolved at run time).
+# end-it-and-start question (`TaskDialogIndirect`, resolved at run time). ApplicationInstallation-
+# AndServicing: the start-up failure dialog's Repair (finding this install's MSI product).
 windows-sys = { version = "0.61", features = [
     "Win32_Foundation",
+    "Win32_System_ApplicationInstallationAndServicing",
     "Win32_System_Console",
     "Win32_System_Threading",
     "Win32_System_Diagnostics_Debug",

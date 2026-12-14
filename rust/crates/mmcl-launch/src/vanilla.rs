@@ -264,6 +264,7 @@ pub async fn build_minecraft_classpath(
             &run.natives_dir()?,
             &libs_dir,
             &libs_dir.join(arm64::CACHE_DIR),
+            sink.as_ref(),
         )
         .await;
     }

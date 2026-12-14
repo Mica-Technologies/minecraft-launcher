@@ -12,6 +12,8 @@
  *   npm run translate            # incremental: only translate keys missing from each target
  *   npm run translate:force      # re-translate every key, overwriting existing values
  *   npm run translate:dry        # print what would change without writing any files
+ *   npm run translate:rust       # the same for the Rust launcher's strings (rust/i18n/);
+ *                                # add --dry-run or --force after "--" as above
  *
  * The script is idempotent: existing translations are preserved on re-runs
  * unless --force is passed. It uses google-translate-api-x which hits the
@@ -32,7 +34,12 @@ import { dirname, join, resolve } from 'node:path';
 
 const SCRIPT_DIR = dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = resolve(SCRIPT_DIR, '..', '..');
-const LANG_DIR = join(REPO_ROOT, 'src', 'main', 'resources', 'lang');
+// --rust-overlay works on the Rust launcher's own strings (rust/i18n/), which it reads on top of
+// the bundles here; the files there have the same names, format and locales.
+const RUST_OVERLAY = process.argv.includes('--rust-overlay');
+const LANG_DIR = RUST_OVERLAY
+    ? join(REPO_ROOT, 'rust', 'i18n')
+    : join(REPO_ROOT, 'src', 'main', 'resources', 'lang');
 const SOURCE_FILE = join(LANG_DIR, 'DisplayStrings.properties');
 
 const TARGET_LOCALES = [

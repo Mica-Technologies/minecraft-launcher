@@ -137,10 +137,19 @@ pub async fn report_launch_error(
     owner: Option<AnyWindowHandle>,
     cx: &mut AsyncApp,
 ) {
+    let refusal = admission_refusal(&err);
+    if let Some((outcome, _, _)) = &refusal {
+        tracing::info!("{}", tf!("log.launcherCore.launchRefused", *outcome));
+    }
     if let EngineError::LaunchRefused(LaunchRefusal::PackAlreadyRunning { .. }) = err
         && let Some(session) = engine.active_session_for_pack(id)
     {
         cx.update(|cx| mmcl_running_games::show_session(cx, session.id));
+        return;
+    }
+    // Like Java: a refused launch is a warning notification, not a dialog.
+    if let Some((_, title, body)) = refusal {
+        mmcl_ui_kit::notify::warn(&title, &body);
         return;
     }
     if matches!(
@@ -152,6 +161,25 @@ pub async fn report_launch_error(
         return;
     }
     mmcl_ui::dialogs::error(cx, &err.message(), owner).await;
+}
+
+/// A launch the session rules refused (`LauncherCore` admission): the outcome name Java logs,
+/// and the warning it shows as a notification. `None` for every other error.
+pub fn admission_refusal(err: &EngineError) -> Option<(&'static str, String, String)> {
+    let EngineError::LaunchRefused(refusal) = err else {
+        return None;
+    };
+    let outcome = match refusal {
+        LaunchRefusal::PackAlreadyRunning { .. } => "PACK_ALREADY_RUNNING",
+        LaunchRefusal::AccountBusy { .. } => "ACCOUNT_BUSY",
+        LaunchRefusal::AnotherGameRunning { .. } => "ANOTHER_GAME_RUNNING",
+        LaunchRefusal::GameplayDisabled => return None,
+    };
+    Some((
+        outcome,
+        t!("launch.refused.title").into_owned(),
+        err.message(),
+    ))
 }
 
 /// The account check before a launch: asks what Java asked, fixes what the user agreed to, and
@@ -249,6 +277,36 @@ pub fn start_play(engine: Engine, id: PackId, options: LaunchOptions, cx: &mut A
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_refused_launch_is_a_warning_named_like_java() {
+        let busy = EngineError::LaunchRefused(LaunchRefusal::AccountBusy {
+            account_name: "Steve".into(),
+            pack_name: "Alto".into(),
+        });
+        let (outcome, title, body) = admission_refusal(&busy).expect("a refusal");
+        assert_eq!(outcome, "ACCOUNT_BUSY");
+        assert_eq!(title, t!("launch.refused.title"));
+        assert_ne!(title, "launch.refused.title");
+        assert_eq!(body, busy.message());
+        let other = EngineError::LaunchRefused(LaunchRefusal::AnotherGameRunning {
+            pack_name: "Alto".into(),
+        });
+        assert_eq!(admission_refusal(&other).unwrap().0, "ANOTHER_GAME_RUNNING");
+        let running = EngineError::LaunchRefused(LaunchRefusal::PackAlreadyRunning {
+            pack_name: "Alto".into(),
+        });
+        assert_eq!(
+            admission_refusal(&running).unwrap().0,
+            "PACK_ALREADY_RUNNING"
+        );
+        // Not an admission refusal: these keep their dialog.
+        assert!(
+            admission_refusal(&EngineError::LaunchRefused(LaunchRefusal::GameplayDisabled))
+                .is_none()
+        );
+        assert!(admission_refusal(&EngineError::NotImplemented("x")).is_none());
+    }
 
     fn account(uuid: &str, name: &str, default: bool, status: AccountStatus) -> AccountView {
         AccountView {

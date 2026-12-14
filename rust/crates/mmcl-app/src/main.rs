@@ -31,6 +31,7 @@ mod second_launch;
 mod server;
 mod services;
 mod signals;
+mod startup_failure;
 mod startup_guard;
 mod steam_play;
 mod ui_sink;
@@ -59,6 +60,10 @@ fn run() -> i32 {
     // any helper or the session loads one. Best effort: startup never stops for it.
     let _ = core_dumps::disable();
 
+    // Cold-start timing is opt-in (MMCL_PROFILE_OUTPUT) and only ever written once the main
+    // window paints, so the helpers below never write a row.
+    mmcl_util::profiler::anchor();
+    mmcl_util::profiler::mark(mmcl_util::profiler::phase::MAIN_ENTRY);
     let cl = CommandLine::from_env();
 
     // 1. Protocol helpers. The Windows update helper is a copy of this executable in the temp
@@ -102,7 +107,13 @@ fn run() -> i32 {
     }
     let terminal_mode = cl.tui || !cl.likely_client() || cl.session.invalid;
     if terminal_mode {
-        startup_guard::attach_console();
+        startup_guard::attach_console_for(
+            cl.tui,
+            mmcl_core::mode::is_headless(&|k| std::env::var(k).ok()),
+        );
+    } else if !mmcl_core::mode::is_headless(&|k| std::env::var(k).ok()) {
+        // A GUI start: a failure before the window shows the "couldn't start" dialog.
+        startup_failure::allow();
     }
     let info = mmcl_core::build::info();
     mmcl_log::install_console(info.app_name, info.is_dev, cl.tui);
@@ -131,6 +142,7 @@ fn run() -> i32 {
 
 /// The session (core-config-i18n §6.2) for an argv that passed the pre-session checks.
 fn session(cl: &CommandLine) -> i32 {
+    mmcl_util::profiler::mark(mmcl_util::profiler::phase::SESSION_START);
     let args = cl.session.clone();
     if args.invalid {
         let msg = format!(
@@ -169,6 +181,13 @@ fn session(cl: &CommandLine) -> i32 {
         Err(e) => {
             let body = tf!("app.startup.failed", format!("{e:#}"));
             startup_guard::record(&format!("Engine start failed: {e:#}"));
+            if !(cl.tui || mode == GameMode::Server)
+                && startup_failure::show(&startup_failure::Failure::CouldNotStart {
+                    message: body.clone(),
+                })
+            {
+                return 1;
+            }
             startup_guard::show_native_dialog(
                 DialogLevel::Error,
                 mmcl_core::AppIdentity::current().display_name,
@@ -183,6 +202,7 @@ fn session(cl: &CommandLine) -> i32 {
     mmcl_i18n::init(mmcl_i18n::locale::resolve(
         &engine.config().locale_override(),
     ));
+    mmcl_util::profiler::mark(mmcl_util::profiler::phase::LOCALE_READY);
     mmcl_log::enable_config_backed_debug(engine.config().debug_logging());
     let log_file = engine
         .paths()
@@ -190,6 +210,7 @@ fn session(cl: &CommandLine) -> i32 {
     if let Err(e) = mmcl_log::init_file_sink(&log_file) {
         startup_guard::record(&format!("Session log unavailable: {e}"));
     }
+    mmcl_util::profiler::mark(mmcl_util::profiler::phase::LOGGER_READY);
     // A client's data and logs folders are owner-only on macOS and Linux; a server's are left
     // as its admin set them up.
     engine.paths().restrict_client_folders();

@@ -167,8 +167,66 @@ pub fn mmcjson_path(url: &str) -> Option<PathBuf> {
     is_mmcjson_file(&path).then_some(path)
 }
 
-/// Imports an opened `.mmcjson` file (`dispatchMmcjsonImport`): a success or failure toast,
-/// and Home is rebuilt when it is showing (never navigates away from another screen).
+/// The `.mmcjson` file a launch was opened with, from its argument (a `file:` URL, or a path
+/// that is read against `cwd` when it is relative): `None` when it names no `.mmcjson`.
+pub fn opened_mmcjson_file(arg: &str, cwd: &Path) -> Option<PathBuf> {
+    let arg = arg.trim();
+    if arg
+        .get(..5)
+        .is_some_and(|s| s.eq_ignore_ascii_case("file:"))
+    {
+        return mmcjson_path(arg);
+    }
+    let path = cwd.join(arg);
+    is_mmcjson_file(&path).then_some(path)
+}
+
+/// [`opened_mmcjson_file`] as the `file:` URL a second launch hands to the running launcher.
+pub fn opened_mmcjson_url(arg: &str, cwd: &Path) -> Option<String> {
+    let path = opened_mmcjson_file(arg, cwd)?;
+    url::Url::from_file_path(&path).ok().map(String::from)
+}
+
+/// The question shown before an opened `.mmcjson` is added (Java `askToAddMmcjson`): title,
+/// header naming the file, body and the confirm button.
+pub fn mmcjson_confirm_text(file_name: &str) -> (String, String, String, String) {
+    (
+        t!("dialog.mmcjson.confirm.title").into_owned(),
+        tf!("dialog.mmcjson.confirm.header", shown_file_name(file_name)),
+        t!("dialog.mmcjson.confirm.body").into_owned(),
+        t!("dialog.mmcjson.confirm.button").into_owned(),
+    )
+}
+
+/// The file name as the question shows it: the name comes from outside the launcher, so
+/// control and text-direction characters are dropped, white space runs become one space, and
+/// it is cut at 200 characters with an ellipsis (a single value's cap in the Java dialogs).
+pub fn shown_file_name(name: &str) -> String {
+    const CAP: usize = 200;
+    let hidden = |c: char| {
+        c.is_control()
+            || matches!(c, '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}')
+            || matches!(c, '\u{FEFF}' | '\u{FFF9}'..='\u{FFFB}')
+    };
+    let spaced: String = name
+        .chars()
+        .map(|c| if c.is_whitespace() { ' ' } else { c })
+        .filter(|c| !hidden(*c))
+        .collect();
+    let one = spaced.split_whitespace().collect::<Vec<_>>().join(" ");
+    if one.chars().count() <= CAP {
+        return one;
+    }
+    let mut cut: String = one.chars().take(CAP - 1).collect();
+    cut.truncate(cut.trim_end().len());
+    cut.push('\u{2026}');
+    cut
+}
+
+/// Imports an opened `.mmcjson` file (`dispatchMmcjsonImport`). The file came from outside the
+/// launcher (Finder, Explorer, a file manager, or a second launch), so nothing is added until
+/// the user agrees to a question naming it. Then a success or failure toast, and Home is
+/// rebuilt when it is showing (never navigates away from another screen).
 pub fn import_mmcjson(path: PathBuf, cx: &mut App) {
     let Some(engine) = services::try_engine(cx) else {
         return;
@@ -177,67 +235,61 @@ pub fn import_mmcjson(path: PathBuf, cx: &mut App) {
         .file_name()
         .map(|n| n.to_string_lossy().into_owned())
         .unwrap_or_default();
+    let owner = controller::main_window_handle(cx);
     cx.spawn(async move |cx| {
-        // A file opened from outside the launcher asks before the pack is added.
+        // Bring the launcher forward so the question is seen.
         cx.update(crate::shell::request_focus);
-        let q = crate::dialogs::Question::new(
-            t!("dialog.mmcjson.confirm.title"),
-            tf!(
-                "dialog.mmcjson.confirm.header",
-                mmcl_util::untrusted::single_line(&name, mmcl_util::untrusted::VALUE_CAP)
-            ),
-            t!("dialog.mmcjson.confirm.body"),
-            t!("dialog.mmcjson.confirm.button"),
-            t!("dialog.button.cancel"),
-        );
-        if crate::dialogs::ask(cx, &q, None).await != crate::dialogs::Answer::Primary {
+        let (title, header, body, add) = mmcjson_confirm_text(&name);
+        let answer = mmcl_ui_kit::dialogs::ask(
+            cx,
+            &title,
+            &header,
+            &body,
+            &add,
+            &t!("dialog.button.cancel"),
+            owner,
+        )
+        .await;
+        if answer != mmcl_ui_kit::Answer::Primary {
             tracing::info!("{}", tf!("log.menu.mmcjsonDeclined", name.as_str()));
             return;
         }
         let e = engine.clone();
         let task = engine.spawn(async move { e.import(ImportRequest::ManifestFile(path)).await });
-        report_mmcjson_import(task.await, name, cx);
+        match task.await {
+            Ok(Ok(_)) => {
+                notify::success(
+                    &t!("notification.uri.modpackAdded.title"),
+                    &t!("notification.uri.modpackAdded.body"),
+                );
+                cx.update(|cx| {
+                    if controller::current_screen(cx).is_some_and(|s| s.id(cx) == ScreenId::HOME) {
+                        controller::go_to(cx, ScreenRequest::new(ScreenId::HOME));
+                    }
+                });
+            }
+            Ok(Err(err)) => {
+                let message = err.message();
+                tracing::error!(
+                    "{}",
+                    tf!(
+                        "log.menu.mmcjsonImportFailed",
+                        name.as_str(),
+                        message.as_str()
+                    )
+                );
+                notify::error(&t!("notification.uri.modpackAddFailed.title"), &message);
+            }
+            Err(_) => {
+                tracing::error!("{}", tf!("log.menu.mmcjsonImportUnexpected", name.as_str()));
+                notify::error(
+                    &t!("notification.uri.modpackAddFailed.title"),
+                    &t!("notification.uri.modpackAddFailed.body"),
+                );
+            }
+        }
     })
     .detach();
-}
-
-fn report_mmcjson_import(
-    result: Result<mmcl_engine::EngineResult<mmcl_engine::ImportOutcome>, mmcl_engine::TaskAborted>,
-    name: String,
-    cx: &mut gpui::AsyncApp,
-) {
-    match result {
-        Ok(Ok(_)) => {
-            notify::success(
-                &t!("notification.uri.modpackAdded.title"),
-                &t!("notification.uri.modpackAdded.body"),
-            );
-            cx.update(|cx| {
-                if controller::current_screen(cx).is_some_and(|s| s.id(cx) == ScreenId::HOME) {
-                    controller::go_to(cx, ScreenRequest::new(ScreenId::HOME));
-                }
-            });
-        }
-        Ok(Err(err)) => {
-            let message = err.message();
-            tracing::error!(
-                "{}",
-                tf!(
-                    "log.menu.mmcjsonImportFailed",
-                    name.as_str(),
-                    message.as_str()
-                )
-            );
-            notify::error(&t!("notification.uri.modpackAddFailed.title"), &message);
-        }
-        Err(_) => {
-            tracing::error!("{}", tf!("log.menu.mmcjsonImportUnexpected", name.as_str()));
-            notify::error(
-                &t!("notification.uri.modpackAddFailed.title"),
-                &t!("notification.uri.modpackAddFailed.body"),
-            );
-        }
-    }
 }
 
 #[cfg(test)]
@@ -262,6 +314,50 @@ mod tests {
         };
         assert_eq!(mmcjson_path(other), None);
         assert!(!is_mmcjson_file(Path::new("mmcjson")));
+    }
+
+    #[test]
+    fn an_opened_mmcjson_is_confirmed_by_name_first() {
+        let (title, header, body, add) = mmcjson_confirm_text("Alto.mmcjson");
+        assert!(header.contains("Alto.mmcjson"), "{header}");
+        // A name from outside cannot reorder or break the question's text.
+        assert_eq!(shown_file_name("a\u{202E}nosj\n.mmcjson"), "anosj .mmcjson");
+        assert_eq!(
+            shown_file_name("\u{FEFF}Pack\t\t.mmcjson\u{2067}"),
+            "Pack .mmcjson"
+        );
+        let long = shown_file_name(&"x".repeat(500));
+        assert_eq!(long.chars().count(), 200);
+        assert!(long.ends_with('\u{2026}'));
+        for (text, key) in [
+            (title, "dialog.mmcjson.confirm.title"),
+            (body, "dialog.mmcjson.confirm.body"),
+            (add, "dialog.mmcjson.confirm.button"),
+        ] {
+            assert_ne!(text, key, "{key} has a text");
+        }
+        assert_ne!(t!("log.menu.mmcjsonDeclined"), "log.menu.mmcjsonDeclined");
+    }
+
+    #[test]
+    fn a_launch_argument_names_its_mmcjson_absolutely() {
+        let cwd = std::env::temp_dir();
+        let rel = opened_mmcjson_file("Pack.mmcjson", &cwd).expect("relative");
+        assert_eq!(rel, cwd.join("Pack.mmcjson"));
+        assert!(rel.is_absolute());
+        let abs = cwd.join("dir").join("My Pack.MMCJSON");
+        let shown = abs.to_string_lossy().into_owned();
+        assert_eq!(
+            opened_mmcjson_file(&shown, Path::new("ignored")),
+            Some(abs.clone())
+        );
+        // The forwarded URL names the same file and reads back through `mmcjson_path`.
+        let url = opened_mmcjson_url(&shown, &cwd).expect("a file URL");
+        assert!(url.starts_with("file:///"), "{url}");
+        assert_eq!(mmcjson_path(&url), Some(abs));
+        assert_eq!(opened_mmcjson_url(&url, &cwd), Some(url.clone()));
+        assert_eq!(opened_mmcjson_file("notes.txt", &cwd), None);
+        assert_eq!(opened_mmcjson_file("file:///tmp/notes.txt", &cwd), None);
     }
 
     #[test]

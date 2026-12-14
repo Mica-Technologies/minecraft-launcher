@@ -337,3 +337,59 @@ fn other_forms_are_not_steam_launches() {
     assert!(cl.session.steam);
     assert_eq!(cl.session.modpack_selection, "Pack");
 }
+
+#[test]
+fn heap_options_and_their_values_never_reach_the_positional_grammar() {
+    let cl = CommandLine::parse(&v(&["-s", "Pack", "--xms", "4g", "--XMX=8g"]));
+    assert!(!cl.session.invalid);
+    assert_eq!(cl.session.mode_action, ModeAction::Server);
+    assert_eq!(cl.session.modpack_selection, "Pack");
+    assert_eq!(
+        cl.raw.len(),
+        5,
+        "the raw argv keeps them for the heap override"
+    );
+
+    // The TUI takes the last bare token as the pack: never the heap value.
+    let tui = CommandLine::parse(&v(&["--cli", "Pack", "--xmx", "4g"]));
+    assert_eq!(tui.session.modpack_selection, "Pack");
+
+    // The value is taken whatever it looks like, as the heap override takes it.
+    let odd = CommandLine::parse(&v(&["--xmx", "-s"]));
+    assert_eq!(odd.session.mode_action, ModeAction::Infer);
+    // A trailing option without a value is dropped on its own.
+    let trailing = CommandLine::parse(&v(&["-c", "Pack", "--xms"]));
+    assert!(!trailing.session.invalid);
+    assert_eq!(trailing.session.modpack_selection, "Pack");
+
+    assert_eq!(
+        args::strip_rust_only_flags(&v(&["--gamepad", "--Xms=1g", "-c", "--xmx", "2g", "P"])),
+        v(&["-c", "P"])
+    );
+    assert!(args::is_heap_option("--xmxx").is_none());
+    assert!(args::is_heap_option("--xmx=").is_some());
+    assert!(args::usage_synopsis("mmcl").contains("--xmx <size>"));
+}
+
+#[test]
+fn a_double_clicked_mmcjson_is_opened_not_read_as_a_pack_name() {
+    for arg in [
+        r"C:\Users\me\Downloads\My Pack.mmcjson",
+        "/home/me/Pack.MMCJSON",
+        "file:///home/me/My%20Pack.mmcjson",
+    ] {
+        let a = parse(&[arg], NO_TUI);
+        assert_eq!(a.mode_action, ModeAction::Client, "{arg}");
+        assert_eq!(a.modpack_selection, "", "{arg}");
+        assert_eq!(a.pending_file.as_deref(), Some(arg), "{arg}");
+        assert!(!a.invalid);
+        assert_eq!(a.for_restart().pending_file, None, "opened once");
+    }
+    // Only as the one argument the OS passes; a pack name stays a pack name.
+    assert_eq!(parse(&["Pack"], NO_TUI).pending_file, None);
+    assert_eq!(parse(&[".mmcjson"], NO_TUI).pending_file, None);
+    assert_eq!(parse(&["-c", "a.mmcjson"], NO_TUI).pending_file, None);
+    // A deep link still wins.
+    assert_eq!(parse(&["mmcl://open"], NO_TUI).pending_file, None);
+    assert_eq!(args::opened_mmcjson(&v(&["x.mmcjson", "y"])), None);
+}

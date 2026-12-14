@@ -322,6 +322,10 @@ impl RenderOnce for PackCard {
         let body_id = mmcl_ui_kit::focus::child_id(&self.id, "body");
         let body = div()
             .id(body_id)
+            // A screen reader names the card by its pack and reads its status after it.
+            .role(gpui::Role::Button)
+            .aria_label(self.name.clone())
+            .aria_description(self.status.clone())
             .cursor_pointer()
             .flex()
             .flex_col()

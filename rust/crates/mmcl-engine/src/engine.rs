@@ -21,6 +21,7 @@ pub mod official_export;
 mod operations;
 mod optional_mods;
 pub mod scan_ack;
+pub(crate) mod servers;
 pub mod steam;
 
 pub use net_hooks::OfflineHttp;
@@ -404,6 +405,17 @@ impl Engine {
                     body,
                 )));
             }));
+        // A failed background fetch of the available list, or re-check of the installed packs,
+        // shows a warning instead of only reaching the log (Java `LauncherSession`).
+        let tx = i.events.clone();
+        i.packs
+            .set_background_error_listener(Some(Arc::new(move |message: &str, _err| {
+                let _ = tx.send(EngineEvent::Notification(Notification::new(
+                    NotificationKind::Warning,
+                    mmcl_i18n::t!("notification.session.backgroundTaskFailed.title"),
+                    message,
+                )));
+            })));
         let tx = i.events.clone();
         i.auth.accounts().add_listener(Arc::new(move || {
             let _ = tx.send(EngineEvent::AccountsChanged);
@@ -458,13 +470,17 @@ impl Engine {
         });
         // Initial pack load. Server mode waits for the revalidation (Java step 16), so a
         // headless start always launches the latest manifest.
-        let packs = i.packs.clone();
+        let me = self.clone();
         let server = self.mode() == GameMode::Server;
         i.handle.spawn(async move {
+            let packs = me.inner.packs.clone();
+            mmcl_util::profiler::mark(mmcl_util::profiler::phase::PACKS_LOAD_START);
             if server {
                 packs.fetch_installed(true).await;
             }
             packs.fetch_mod_pack_info().await;
+            mmcl_util::profiler::mark(mmcl_util::profiler::phase::PACKS_LOADED);
+            me.emit_packs_changed_after_revalidate().await;
         });
         // RGB and Discord read the launcher through the engine; RGB starts in the background.
         self.start_presence();
@@ -777,9 +793,22 @@ impl Engine {
     }
 
     /// Reloads the installed and available lists from their sources.
+    /// Returns once the network re-check of the installed packs has finished, so a newly
+    /// published version shows when it returns.
     pub async fn refresh_packs(&self) {
         self.inner.packs.fetch_mod_pack_info().await;
+        self.emit_packs_changed_after_revalidate().await;
+    }
+
+    /// Announces the pack lists now (cached manifests) and again once the background re-check
+    /// of the installed packs, if one runs, has finished: the cards are drawn from the cache
+    /// first, and nothing else would redraw them with the fresh manifests.
+    async fn emit_packs_changed_after_revalidate(&self) {
         self.emit(EngineEvent::PacksChanged);
+        if let Some(revalidate) = self.inner.packs.installed_revalidate() {
+            revalidate.await;
+            self.emit(EngineEvent::PacksChanged);
+        }
     }
 
     /// One installed pack.
@@ -882,6 +911,9 @@ impl Engine {
             pending_update,
             servers: pack.server_favorites().iter().map(to_server).collect(),
             default_server: pack.default_server().as_ref().map(to_server),
+            default_server_disabled: mmcl_modpack::sidecar::servers::is_default_server_disabled(
+                &pack.pack_root(),
+            ),
             account_override: self.inner.config.account_override_for_pack(&key),
             always_verify_on_launch: self.inner.config.always_verify_on_launch(&manifest_url),
             scan_frequency: self
@@ -2428,6 +2460,55 @@ mod tests {
         );
         let e = Engine::new(o).unwrap();
         (rt, e)
+    }
+
+    #[test]
+    fn a_failed_background_pack_fetch_becomes_a_warning() {
+        let d = tempfile::tempdir().unwrap();
+        let (_rt, e) = quiet_engine(d.path());
+        let mut rx = e.subscribe();
+        let listener = e
+            .inner
+            .packs
+            .background_error_listener()
+            .expect("the engine listens for background failures");
+        listener(
+            "The modpack list could not be loaded",
+            &mmcl_modpack::ModpackError::Manifest("x".into()),
+        );
+        match rx.try_recv() {
+            Ok(EngineEvent::Notification(n)) => {
+                assert_eq!(n.kind, NotificationKind::Warning);
+                assert_eq!(
+                    n.title,
+                    mmcl_i18n::t!("notification.session.backgroundTaskFailed.title")
+                );
+                assert_eq!(n.body, "The modpack list could not be loaded");
+            }
+            other => panic!("expected a notification, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn the_detail_window_hands_rgb_its_installed_pack() {
+        let d = tempfile::tempdir().unwrap();
+        let (_rt, e) = quiet_engine(d.path());
+        assert!(e.pack_ref_of(&PackId::new("nope")).is_none());
+        let e2 = e.clone();
+        let id = e
+            .block_on(e.spawn(async move { e2.create_pack("Glow", Some("fabric"), None).await }))
+            .unwrap()
+            .unwrap();
+        let r = e.pack_ref_of(&id).expect("installed");
+        assert_eq!(r.key, id.as_str());
+        assert!(r.friendly_name.starts_with("Glow"), "{}", r.friendly_name);
+        assert!(!r.vanilla);
+        // The launcher's default logo gives no pack colours.
+        assert_eq!(e.pack_color_seed(&id), None);
+        assert_eq!(e.pack_color_seed(&PackId::new("nope")), None);
+        // Without RGB running these do nothing (and never block the caller).
+        e.rgb_focus_pack(Some(&id));
+        e.rgb_focus_pack(None);
     }
 
     #[test]
