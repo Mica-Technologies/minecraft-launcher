@@ -78,6 +78,7 @@ pub fn attach_console() {
 /// Whether the terminal UI needs a console window of its own: it was asked for, this is not a
 /// headless session, and there is no console to draw in after attaching to the parent's (a
 /// `--cli` shortcut or a double-click on Windows).
+#[cfg_attr(not(windows), allow(dead_code))]
 pub fn needs_own_console(tui: bool, headless: bool, has_console: bool) -> bool {
     tui && !headless && !has_console
 }
