@@ -31,7 +31,8 @@ use crate::error::{LaunchError, Result};
 use crate::lerr;
 use crate::run::PackRun;
 
-/// `bin/minecraft.jar.verified`: the client jar was verified (and stripped when needed).
+/// `bin/minecraft.jar.verified`: the client jar was verified (and stripped when needed). It
+/// holds the ASCII SHA-1 hex of the jar as the launcher left it.
 pub const VERIFIED_MARKER: &str = "minecraft.jar.verified";
 
 type Cell<T> = Arc<OnceCell<Arc<T>>>;
@@ -352,10 +353,12 @@ pub async fn download_verify_libraries(
 /// The game jar (`downloads.client`, or `downloads.server` in server mode) at
 /// `bin/minecraft.jar`.
 ///
-/// With the `.verified` marker present the jar is trusted as Java does (B-7, kept), except
-/// that a FULL run re-checks the hash of a 1.6+ jar (those are never stripped, so the hash
-/// still applies). Without the marker the jar is verified, stripped of its signature before
-/// 1.6, and the marker written.
+/// The marker records the SHA-1 of the jar the launcher verified (after any stripping). Outside
+/// a FULL run its presence is enough, as for every file on a fast-path launch. A FULL run
+/// re-hashes the jar against it, and also re-checks a 1.6+ jar against Mojang's hash (those
+/// are never stripped, so that hash still applies). An empty marker (older launchers), a
+/// mismatch or a missing jar removes the marker. Without the marker the jar is verified,
+/// stripped of its signature before 1.6, and the marker written with the jar's SHA-1.
 pub async fn download_minecraft_app(
     run: &PackRun,
     lm: &LibraryManifest,
@@ -371,12 +374,34 @@ pub async fn download_minecraft_app(
     let marker = bin.join(VERIFIED_MARKER);
     let strip = crate::jar::is_strip_required_for(Some(&lm.mc_version));
     let mf = run.managed_at(spec(&dl.url, "", Some(&dl.sha1)), &jar);
+    if marker.is_file() {
+        let (j, m, full) = (
+            jar.clone(),
+            marker.clone(),
+            run.ctx.verify_mode == VerifyMode::Full,
+        );
+        if !blocking(move || jar_matches_marker(&j, &m, full)).await?
+            && fs::remove_file(&marker).is_err()
+            && marker.is_file()
+        {
+            return Err(lerr!(
+                "libraryManifest.error.verifiedMarkerStuck",
+                marker.display().to_string()
+            ));
+        }
+    }
     if marker.is_file() && jar.is_file() {
-        if run.ctx.verify_mode == VerifyMode::Full && !strip {
-            mf.update(&run.ctx, run.env.http.as_ref()).await?;
+        if run.ctx.verify_mode == VerifyMode::Full
+            && !strip
+            && mf.reverify(&run.ctx, run.env.http.as_ref()).await?
+        {
+            // Mojang's jar replaced the one the marker named.
+            write_marker(&jar, &marker).await?;
         }
     } else {
-        mf.update(&run.ctx, run.env.http.as_ref()).await?;
+        // No marker vouches for the jar on disk: check it afresh, not from this session's memory
+        // of an earlier check.
+        mf.reverify(&run.ctx, run.env.http.as_ref()).await?;
         if strip {
             let j = jar.clone();
             match blocking(move || crate::jar::strip_signing(&j)).await? {
@@ -388,15 +413,47 @@ pub async fn download_minecraft_app(
                 )),
             }
         }
-        if let Err(e) = fs::write(&marker, b"") {
-            mmcl_log::warn_silent(&tf!(
-                "log.libraryManifest.verifiedMarkerCreateFailedDetail",
-                e.to_string()
-            ));
-        }
+        write_marker(&jar, &marker).await?;
     }
     sink.submit_progress(&t!("libraryManifest.verifiedMinecraftApp"), 10.0);
     Ok(())
+}
+
+/// Writes the jar's SHA-1 (lowercase ASCII hex) into its `.verified` marker. A failure is
+/// logged, not fatal: without a marker the next launch verifies the jar again.
+async fn write_marker(jar: &Path, marker: &Path) -> Result<()> {
+    let j = jar.to_path_buf();
+    match blocking(move || mmcl_util::hash::file_sha1(&j)).await? {
+        Some(sha1) => {
+            if let Err(e) = fs::write(marker, sha1.to_ascii_lowercase()) {
+                mmcl_log::warn_silent(&tf!(
+                    "log.libraryManifest.verifiedMarkerCreateFailedDetail",
+                    e.to_string()
+                ));
+            }
+        }
+        None => mmcl_log::warn_silent(&t!("log.libraryManifest.verifiedMarkerCreateFailed")),
+    }
+    Ok(())
+}
+
+/// Whether `jar` is the one its `.verified` marker vouches for: outside a full verify the
+/// marker's presence is enough; a full verify compares the jar's SHA-1 with the one the marker
+/// records (trimmed, any case). `false` when the jar is missing, or on a full verify when the
+/// marker is empty, unreadable or names another hash.
+pub fn jar_matches_marker(jar: &Path, marker: &Path, full_verify: bool) -> bool {
+    if !jar.is_file() {
+        return false;
+    }
+    if !full_verify {
+        return true;
+    }
+    let Ok(recorded) = fs::read_to_string(marker) else {
+        return false;
+    };
+    let recorded = recorded.trim();
+    !recorded.is_empty()
+        && mmcl_util::hash::file_sha1(jar).is_some_and(|a| a.eq_ignore_ascii_case(recorded))
 }
 
 /// The vanilla main class (client.json `mainClass`, else `net.minecraft.client.main.Main`).
@@ -536,6 +593,50 @@ mod tests {
         assert!(Arc::ptr_eq(&lm, &again));
         // The version manifest was fetched once per process for this data folder.
         assert_eq!(fx.http.count(&format!("DL {VERSION_MANIFEST_URL}")), 1);
+    }
+
+    #[test]
+    fn the_marker_vouches_only_for_the_jar_it_names() {
+        let d = tempfile::tempdir().unwrap();
+        let (jar, marker) = (d.path().join("minecraft.jar"), d.path().join(VERIFIED_MARKER));
+        fs::write(&jar, b"client-jar").unwrap();
+        fs::write(&marker, "").unwrap();
+        assert!(jar_matches_marker(&jar, &marker, false));
+        assert!(!jar_matches_marker(&jar, &marker, true), "an empty marker");
+        fs::write(&marker, sha1(b"other")).unwrap();
+        assert!(!jar_matches_marker(&jar, &marker, true), "another jar's hash");
+        fs::write(&marker, format!(" {}\n", sha1(b"client-jar").to_uppercase())).unwrap();
+        assert!(jar_matches_marker(&jar, &marker, true));
+        fs::remove_file(&jar).unwrap();
+        assert!(!jar_matches_marker(&jar, &marker, false), "no jar");
+    }
+
+    #[tokio::test]
+    async fn a_full_verify_replaces_a_jar_the_marker_does_not_name() {
+        let fx = Fixture::new(mmcl_core::GameMode::Client);
+        setup(&fx);
+        let pack = fx.vanilla_pack("1.21.5");
+        let run = fx.run(&pack);
+        let lm = library_manifest(&run, "1.21.5").await.unwrap();
+        let sink: Arc<dyn ProgressSink> = Arc::new(mmcl_progress::NullSink);
+        download_minecraft_app(&run, &lm, &sink).await.unwrap();
+        let bin = pack.pack_root().join("bin");
+        let good = fs::read(bin.join("minecraft.jar")).unwrap();
+        assert_eq!(
+            fs::read_to_string(bin.join(VERIFIED_MARKER)).unwrap(),
+            sha1(&good)
+        );
+        // A different jar beside an empty (older launcher) marker.
+        for marker in [String::new(), sha1(b"planted")] {
+            fs::write(bin.join("minecraft.jar"), b"planted").unwrap();
+            fs::write(bin.join(VERIFIED_MARKER), &marker).unwrap();
+            download_minecraft_app(&run, &lm, &sink).await.unwrap();
+            assert_eq!(fs::read(bin.join("minecraft.jar")).unwrap(), good, "{marker:?}");
+            assert_eq!(
+                fs::read_to_string(bin.join(VERIFIED_MARKER)).unwrap(),
+                sha1(&good)
+            );
+        }
     }
 
     #[tokio::test]
