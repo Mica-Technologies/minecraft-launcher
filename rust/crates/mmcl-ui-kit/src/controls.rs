@@ -377,6 +377,9 @@ impl RenderOnce for AnnouncementBanner {
                 .opacity(0.8)
                 .hover(|s| s.opacity(1.0))
                 .child(Icon::Close.svg(18.0).text_color(fg))
+                // Named for screen readers as Java names the banner's close button.
+                .role(gpui::Role::Button)
+                .aria_label(t!("banner.dismiss").into_owned())
                 .launcher_tooltip(t!("tooltip.main.announcementClose"))
                 .on_activate(handler)
         });
