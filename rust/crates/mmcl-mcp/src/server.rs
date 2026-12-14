@@ -458,7 +458,7 @@ impl McpServer {
     }
 
     /// Called with the id of every session that ends (closed, evicted, idle or at stop).
-    pub fn set_on_session_ended(&self, hook: Option<Arc<dyn Fn(&str) + Send + Sync>>) {
+    pub fn set_on_session_ended(&self, hook: Option<crate::session::SessionEndedHook>) {
         self.core.sessions.set_on_ended(hook);
     }
 

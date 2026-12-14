@@ -147,15 +147,18 @@ pub struct SessionSnapshot {
     pub call_count: u64,
 }
 
+/// Called with the id of a session that ended.
+pub type SessionEndedHook = Arc<dyn Fn(&str) + Send + Sync>;
+
 /// The live sessions.
 #[derive(Default)]
 pub struct SessionRegistry {
     sessions: Mutex<IndexMap<String, Arc<Session>>>,
-    on_ended: Mutex<Option<Arc<dyn Fn(&str) + Send + Sync>>>,
+    on_ended: Mutex<Option<SessionEndedHook>>,
 }
 
 /// Calls the hook for each ended session id, outside the registry lock.
-fn notify(hook: &Option<Arc<dyn Fn(&str) + Send + Sync>>, ended: Vec<String>) {
+fn notify(hook: &Option<SessionEndedHook>, ended: Vec<String>) {
     if let Some(h) = hook {
         for id in ended {
             h(&id);
@@ -177,7 +180,7 @@ impl SessionRegistry {
     }
 
     /// Called with the id of every session that ends (closed, evicted, idle or cleared).
-    pub fn set_on_ended(&self, hook: Option<Arc<dyn Fn(&str) + Send + Sync>>) {
+    pub fn set_on_ended(&self, hook: Option<SessionEndedHook>) {
         *self.on_ended.lock() = hook;
     }
 
