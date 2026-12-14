@@ -58,7 +58,7 @@ public class ConfigConstants
      *
      * @since 3.0
      */
-    public static final int CONFIG_VERSION = 7;
+    public static final int CONFIG_VERSION = 8;
 
     /**
      * The default value for minimum RAM.
@@ -104,7 +104,7 @@ public class ConfigConstants
      *
      * @since 3.4
      */
-    public static final boolean DISCORD_INVITES_ENABLE_DEFAULT = true;
+    public static final boolean DISCORD_INVITES_ENABLE_DEFAULT = false;
 
     /**
      * The default value for resizable windows being enabled.
