@@ -1083,7 +1083,15 @@ public class MCLauncherSettingsGui extends MCLauncherAbstractGui
             java.io.File file = fileChooser.showOpenDialog( stage );
             if ( file != null ) {
                 SystemUtilities.spawnNewTask( () -> {
-                    boolean ok = ConfigManager.importConfig( file );
+                    // Nothing applies until the user has seen every change the file would make.
+                    com.micatechnologies.minecraft.launcher.config.SettingsTransfer.Plan plan =
+                            ConfigManager.planImport( file );
+                    boolean ok = plan != null && confirmSettingsImport( plan )
+                            && ConfigManager.applyImport( plan );
+                    if ( plan != null && !ok ) {
+                        // Declined, or nothing to change: leave the button as it was.
+                        return;
+                    }
                     GUIUtilities.JFXPlatformRun( () -> {
                         if ( ok ) {
                             importSettingsBtn.setText( LocalizationManager.get( "settings.importBtn.success" ) );
@@ -2906,6 +2914,47 @@ public class MCLauncherSettingsGui extends MCLauncherAbstractGui
         }
 
         return false;
+    }
+
+    /**
+     * Shows what a settings import would change and asks the user to apply it. Blocks until
+     * answered; call off the JavaFX thread.
+     *
+     * @param plan the import plan
+     *
+     * @return {@code true} when the user chose to apply it; {@code false} when declined, or
+     *         when the file changes nothing (the user is told so)
+     *
+     * @since 2026.12
+     */
+    private boolean confirmSettingsImport( com.micatechnologies.minecraft.launcher.config.SettingsTransfer.Plan plan )
+    {
+        String title = LocalizationManager.get( "settings.fileChooser.importTitle" );
+        StringBuilder body = new StringBuilder();
+        for ( var change : plan.changes() ) {
+            body.append( LocalizationManager.format( "dialog.settings.import.change", change.key(),
+                    com.micatechnologies.minecraft.launcher.utilities.UntrustedText.value( change.from() ),
+                    com.micatechnologies.minecraft.launcher.utilities.UntrustedText.value( change.to() ) ) )
+                .append( '\n' );
+        }
+        if ( !plan.skipped().isEmpty() ) {
+            body.append( '\n' ).append( LocalizationManager.format( "dialog.settings.import.skipped",
+                                                                     plan.skipped().size() ) );
+        }
+        if ( !plan.changesAnything() ) {
+            GUIUtilities.showQuestionMessageMultiline( title,
+                                                       LocalizationManager.get( "dialog.settings.import.nothing" ),
+                                                       body.toString().strip(),
+                                                       LocalizationManager.get( "dialog.button.ok" ),
+                                                       LocalizationManager.get( "dialog.button.cancel" ), stage );
+            return false;
+        }
+        return GUIUtilities.showQuestionMessageMultiline( title,
+                                                          LocalizationManager.get( "dialog.settings.import.header" ),
+                                                          body.toString().strip(),
+                                                          LocalizationManager.get( "dialog.settings.import.apply" ),
+                                                          LocalizationManager.get( "dialog.button.cancel" ),
+                                                          stage ) == 1;
     }
 
     /**

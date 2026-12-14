@@ -973,8 +973,9 @@ public class ConfigManager
     // ====================================================================
 
     /**
-     * Exports the current launcher configuration to the specified file
-     * as pretty-printed JSON.
+     * Exports the launcher's plain preferences to the specified file as pretty-printed JSON.
+     * Only {@link SettingsTransfer#TRANSFERABLE_KEYS} are written, so the file carries no
+     * token, key or account.
      *
      * @return true if export succeeded
      * @since 3.0
@@ -987,7 +988,7 @@ public class ConfigManager
             // Serialize a monitor-held deep-copy snapshot, not the live object:
             // typed setters mutate it under their own class monitors, so handing
             // the live JsonObject to Gson can throw ConcurrentModificationException.
-            FileUtilities.writeFromJson( ConfigStore.snapshot(), destination );
+            FileUtilities.writeFromJson( SettingsTransfer.exportable( ConfigStore.snapshot() ), destination );
             return true;
         }
         catch ( Exception e ) {
@@ -998,23 +999,44 @@ public class ConfigManager
     }
 
     /**
-     * Imports launcher configuration from the specified file, replacing
-     * the current config. The imported config is migrated to the
-     * current schema version after loading.
+     * Reads a settings file and works out what importing it would change, without changing
+     * anything. Only {@link SettingsTransfer#TRANSFERABLE_KEYS} are considered.
      *
-     * @return true if import succeeded
-     * @since 3.0
+     * @param source the settings file
+     *
+     * @return the plan, or {@code null} when the file cannot be read as a JSON object
+     *
+     * @since 2026.12
      */
-    public synchronized static boolean importConfig( File source ) {
+    public synchronized static SettingsTransfer.Plan planImport( File source ) {
         try {
             JsonObject imported = FileUtilities.readAsJsonObject( source );
-            // Plumb the swapped-in JSON through ConfigStore so the
-            // store's view of the live config stays in sync with this
-            // class's cached configObject reference — otherwise the
-            // debounced write would still flush the pre-import object.
-            ConfigStore.setJson( imported );
-            configObject = imported;
-            migrateConfigIfNeeded();
+            return SettingsTransfer.plan( ConfigStore.snapshot(), imported );
+        }
+        catch ( Exception e ) {
+            Logger.logErrorSilent( LocalizationManager.format( "log.configManager.importFailed",
+                                                               e.getMessage() ) );
+            return null;
+        }
+    }
+
+    /**
+     * Applies an import the user confirmed. Only the plan's transferable values are written;
+     * every other setting is left as it is.
+     *
+     * @param plan the plan from {@link #planImport}
+     *
+     * @return true if the import was applied
+     * @since 2026.12
+     */
+    public synchronized static boolean applyImport( SettingsTransfer.Plan plan ) {
+        if ( plan == null ) {
+            return false;
+        }
+        try {
+            synchronized ( ConfigStore.class ) {
+                SettingsTransfer.apply( ConfigStore.ensureLoaded(), plan );
+            }
             writeConfigurationToDisk();
             return true;
         }
