@@ -42,6 +42,7 @@ pub(crate) fn loader_version_of(v: &LoaderVersionView) -> Option<LoaderVersion> 
 /// The preview view of a fetched Modrinth project.
 pub(crate) fn project_view(slug: &str, p: &ProjectSummary) -> ModrinthProjectView {
     let v = p.latest_version.as_ref();
+    let mrpack = v.and_then(mmcl_modpack::import::modrinth::mrpack_file);
     let or_project = |from_version: Option<&Vec<String>>, project: &Vec<String>| {
         from_version
             .filter(|l| !l.is_empty())
@@ -66,6 +67,8 @@ pub(crate) fn project_view(slug: &str, p: &ProjectSummary) -> ModrinthProjectVie
         mrpack_url: v
             .and_then(mmcl_modpack::import::modrinth::mrpack_url)
             .map(str::to_string),
+        mrpack_sha512: mrpack.and_then(|f| f.sha512.clone()),
+        mrpack_sha1: mrpack.and_then(|f| f.sha1.clone()),
     }
 }
 
@@ -162,6 +165,7 @@ impl Engine {
         let r = mmcl_modpack::import::mrpack::import_and_install_mrpack(
             &self.inner.packs,
             dl,
+            &project.mrpack_hashes(),
             slug,
             project.icon_url.as_deref(),
         )

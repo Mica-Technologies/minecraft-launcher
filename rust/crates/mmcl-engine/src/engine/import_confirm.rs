@@ -183,6 +183,7 @@ impl Engine {
             &self.inner.paths,
             http.as_ref(),
             dl,
+            &project.mrpack_hashes(),
             slug,
             project.icon_url.as_deref(),
         )

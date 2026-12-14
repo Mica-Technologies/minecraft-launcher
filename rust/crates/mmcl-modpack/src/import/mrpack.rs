@@ -20,6 +20,7 @@ use mmcl_manifest::pack::{BUNDLED_BACKGROUND_URL, BUNDLED_LOGO_URL};
 use serde_json::{Map, Value};
 
 use super::contents::{ContentFile, ContentKind, Contents, host_of};
+use super::modrinth::{PublishedHashes, check_api_file, verify_download};
 use super::{alnum, register, sanitize_file_part, write_imported_manifest};
 use crate::error::{ModpackError, Result};
 use crate::http::PackHttp;
@@ -760,6 +761,7 @@ pub async fn prepare_mrpack(
     paths: &DataPaths,
     http: &dyn PackHttp,
     download_url: &str,
+    hashes: &PublishedHashes,
     slug: Option<&str>,
     icon_url: Option<&str>,
 ) -> Result<PreparedMrpack> {
@@ -768,6 +770,8 @@ pub async fn prepare_mrpack(
             t!("mrpackImporter.error.noUrl").into_owned(),
         ));
     }
+    // Only from Modrinth's file host, and only with the digest the API published for it.
+    check_api_file(download_url, hashes).map_err(ModpackError::Import)?;
     mmcl_log::std(&tf!(
         "log.mrpackImporter.starting",
         slug.unwrap_or(""),
@@ -783,6 +787,15 @@ pub async fn prepare_mrpack(
             "mrpackImporter.error.downloadFailed",
             e.to_string()
         )));
+    }
+    let (file, url, want) = (tmp.clone(), download_url.to_string(), hashes.clone());
+    let checked = crate::managed::blocking(move || verify_download(&file, &url, &want))
+        .await
+        .unwrap_or_else(|e| Err(e.to_string()));
+    if let Err(why) = checked {
+        let _ = fs::remove_file(&tmp);
+        mmcl_log::warn_silent(&why);
+        return Err(ModpackError::Import(why));
     }
     prepare_inner(paths, http, tmp, true, slug, icon_url).await
 }
@@ -879,15 +892,17 @@ pub async fn import_mrpack_file(
     finish_mrpack(paths, prepared).await
 }
 
-/// Downloads a `.mrpack` (HTTPS, capped) and imports it (no install).
+/// Downloads a `.mrpack` (from Modrinth's file host, capped, checked against `hashes`) and
+/// imports it (no install).
 pub async fn import_mrpack(
     paths: &DataPaths,
     http: &dyn PackHttp,
     download_url: &str,
+    hashes: &PublishedHashes,
     slug: Option<&str>,
     icon_url: Option<&str>,
 ) -> Result<MrpackResult> {
-    let prepared = prepare_mrpack(paths, http, download_url, slug, icon_url).await?;
+    let prepared = prepare_mrpack(paths, http, download_url, hashes, slug, icon_url).await?;
     finish_mrpack(paths, prepared).await
 }
 
@@ -895,12 +910,20 @@ pub async fn import_mrpack(
 pub async fn import_and_install_mrpack(
     manager: &Arc<ModPackManager>,
     download_url: &str,
+    hashes: &PublishedHashes,
     slug: Option<&str>,
     icon_url: Option<&str>,
 ) -> Result<MrpackResult> {
     let http = manager.fetcher().http().clone();
-    let prepared =
-        prepare_mrpack(manager.paths(), http.as_ref(), download_url, slug, icon_url).await?;
+    let prepared = prepare_mrpack(
+        manager.paths(),
+        http.as_ref(),
+        download_url,
+        hashes,
+        slug,
+        icon_url,
+    )
+    .await?;
     install_prepared_mrpack(manager, prepared).await
 }
 
@@ -1078,6 +1101,66 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_modrinth_download_must_come_from_its_file_host_and_match_the_api_hash() {
+        let d = tempfile::tempdir().unwrap();
+        let paths = DataPaths::at_root(d.path().join("root"), mmcl_core::GameMode::Client);
+        let bytes =
+            crate::import::test_support::zip_bytes(&[("modrinth.index.json", INDEX.as_bytes())]);
+        let http = FakeHttp::new();
+        let good = PublishedHashes {
+            sha512: None,
+            sha1: Some(mmcl_util::hash::sha1_hex(&bytes)),
+        };
+        let elsewhere = "https://files.example/fab.mrpack";
+        http.body(elsewhere, bytes.clone());
+        assert!(
+            prepare_mrpack(&paths, http.as_ref(), elsewhere, &good, None, None)
+                .await
+                .is_err(),
+            "only Modrinth's file host"
+        );
+        let url = "https://cdn.modrinth.com/data/x/fab.mrpack";
+        http.body(url, bytes.clone());
+        let none = PublishedHashes::default();
+        assert!(
+            prepare_mrpack(&paths, http.as_ref(), url, &none, None, None)
+                .await
+                .is_err(),
+            "no published digest"
+        );
+        let wrong = PublishedHashes {
+            sha512: Some("00".repeat(64)),
+            sha1: good.sha1.clone(),
+        };
+        let e = prepare_mrpack(&paths, http.as_ref(), url, &wrong, None, None)
+            .await
+            .unwrap_err();
+        assert!(e.to_string().contains(url), "{e}");
+        assert!(
+            prepare_mrpack(&paths, http.as_ref(), url, &good, None, None)
+                .await
+                .is_ok()
+        );
+    }
+
+    #[test]
+    fn only_the_modrinth_file_host_is_accepted() {
+        use super::super::modrinth::is_file_host_url;
+        assert!(is_file_host_url("https://cdn.modrinth.com/data/a/b.jar"));
+        assert!(is_file_host_url("https://CDN.modrinth.com/x"));
+        for bad in [
+            "http://cdn.modrinth.com/x",
+            "https://cdn.modrinth.com.evil.example/x",
+            "https://user@cdn.modrinth.com/x",
+            "https://cdn.modrinth.com:8443/x",
+            "https://evil.example/cdn.modrinth.com/x",
+            "not a url",
+        ] {
+            assert!(!is_file_host_url(bad), "{bad}");
+        }
+    }
+
+    #[tokio::test]
     async fn a_prepared_import_writes_nothing_until_it_is_finished() {
         let d = tempfile::tempdir().unwrap();
         let paths = DataPaths::at_root(d.path().join("root"), mmcl_core::GameMode::Client);
@@ -1089,8 +1172,12 @@ mod tests {
         ]);
         let http = FakeHttp::new();
         let url = "https://cdn.modrinth.com/data/x/fab.mrpack";
+        let hashes = PublishedHashes {
+            sha512: None,
+            sha1: Some(mmcl_util::hash::sha1_hex(&bytes)),
+        };
         http.body(url, bytes);
-        let p = prepare_mrpack(&paths, http.as_ref(), url, Some("fab"), None)
+        let p = prepare_mrpack(&paths, http.as_ref(), url, &hashes, Some("fab"), None)
             .await
             .unwrap();
         assert_eq!(p.pack_name(), "Fab Pack");
@@ -1127,7 +1214,7 @@ mod tests {
         p.discard();
         assert!(!archive.exists(), "a discarded download is deleted");
 
-        let p = prepare_mrpack(&paths, http.as_ref(), url, Some("fab"), None)
+        let p = prepare_mrpack(&paths, http.as_ref(), url, &hashes, Some("fab"), None)
             .await
             .unwrap();
         let archive = p.archive().to_path_buf();

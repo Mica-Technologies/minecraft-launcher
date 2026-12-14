@@ -10,6 +10,7 @@ use std::rc::Rc;
 
 use gpui::{App, Global, Task, Window};
 use mmcl_engine::PackId;
+use mmcl_modpack::import::modrinth::PublishedHashes;
 
 /// One problem the pack audit found (already localized).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -35,12 +36,22 @@ pub struct ModUpdate {
     pub current_version: Option<String>,
     pub latest_version: Option<String>,
     pub latest_download_url: Option<String>,
+    /// The digests Modrinth published for that download.
+    pub latest_hashes: PublishedHashes,
+}
+
+/// The download an update applies: the URL and the digests it must match.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UpdateDownload {
+    pub url: String,
+    pub hashes: PublishedHashes,
 }
 
 type ProblemsFn = Rc<dyn Fn(&PackId, &Path) -> Vec<ProblemView>>;
 type WebsiteFn = Rc<dyn Fn(&PackId) -> Option<String>>;
 type CheckFn = Rc<dyn Fn(PathBuf, &mut App) -> Task<Result<Vec<ModUpdate>, String>>>;
-type ApplyFn = Rc<dyn Fn(PathBuf, String, String, &mut App) -> Task<Result<String, String>>>;
+type ApplyFn =
+    Rc<dyn Fn(PathBuf, String, UpdateDownload, &mut App) -> Task<Result<String, String>>>;
 type AddModFn = Rc<dyn Fn(PackId, PathBuf, &mut Window, &mut App)>;
 
 /// The hook table.
@@ -77,10 +88,10 @@ pub fn set_mod_update_checker(
     cx.default_global::<DetailHooks>().check_updates = Some(Rc::new(f));
 }
 
-/// Applies one update: `(mods_dir, old_jar_name, download_url)` -> the new jar name.
+/// Applies one update: `(mods_dir, old_jar_name, download)` -> the new jar name.
 pub fn set_mod_updater(
     cx: &mut App,
-    f: impl Fn(PathBuf, String, String, &mut App) -> Task<Result<String, String>> + 'static,
+    f: impl Fn(PathBuf, String, UpdateDownload, &mut App) -> Task<Result<String, String>> + 'static,
 ) {
     cx.default_global::<DetailHooks>().apply_update = Some(Rc::new(f));
 }
@@ -96,19 +107,36 @@ pub fn set_add_mod_handler(
 }
 
 /// The name an updated jar gets: the URL-decoded last path segment of the download URL, or the
-/// old name when that is blank or not a `.jar`.
+/// old name when that is blank, not a `.jar`, or not a plain file name (a separator, a drive
+/// or stream colon, a control character, or a name Windows reserves for a device).
 pub fn updated_jar_name(old: &str, download_url: &str) -> String {
     let path = download_url.split(['?', '#']).next().unwrap_or("");
     let last = path.rsplit('/').next().unwrap_or("");
     let decoded = percent_decode(last);
     if decoded.trim().is_empty()
         || !decoded.to_lowercase().ends_with(".jar")
-        || decoded.contains(['/', '\\'])
+        || decoded.contains(['/', '\\', ':'])
+        || decoded.chars().any(char::is_control)
+        || is_reserved_device_name(&decoded)
     {
         old.to_string()
     } else {
         decoded
     }
+}
+
+/// Whether a file name's stem is a Windows device name (`CON`, `NUL`, `COM1`, ...).
+fn is_reserved_device_name(name: &str) -> bool {
+    let stem = name
+        .split('.')
+        .next()
+        .unwrap_or("")
+        .trim_end()
+        .to_ascii_uppercase();
+    matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL")
+        || ((stem.starts_with("COM") || stem.starts_with("LPT"))
+            && stem.len() == 4
+            && stem.as_bytes()[3].is_ascii_digit())
 }
 
 fn percent_decode(s: &str) -> String {
@@ -169,6 +197,19 @@ mod tests {
             updated_jar_name("old.jar", "https://cdn.example/..%2Fevil.jar"),
             "old.jar",
             "a decoded slash never escapes mods/"
+        );
+        for bad in [
+            "https://cdn.example/C%3Aevil.jar",
+            "https://cdn.example/a.jar%3Astream.jar",
+            "https://cdn.example/CON.jar",
+            "https://cdn.example/com1.jar",
+            "https://cdn.example/a%0Ab.jar",
+        ] {
+            assert_eq!(updated_jar_name("old.jar", bad), "old.jar", "{bad}");
+        }
+        assert_eq!(
+            updated_jar_name("old.jar", "https://cdn.example/console.jar"),
+            "console.jar"
         );
     }
 }

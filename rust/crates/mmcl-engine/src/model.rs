@@ -139,6 +139,20 @@ pub struct ModrinthProjectView {
     pub loaders: Vec<String>,
     /// The `.mrpack` download; `None` when the version has none (install then fails).
     pub mrpack_url: Option<String>,
+    /// The SHA-512 the Modrinth API published for that download.
+    pub mrpack_sha512: Option<String>,
+    /// The SHA-1 the Modrinth API published for that download.
+    pub mrpack_sha1: Option<String>,
+}
+
+impl ModrinthProjectView {
+    /// The digests the download is checked against.
+    pub fn mrpack_hashes(&self) -> mmcl_modpack::import::modrinth::PublishedHashes {
+        mmcl_modpack::import::modrinth::PublishedHashes {
+            sha512: self.mrpack_sha512.clone(),
+            sha1: self.mrpack_sha1.clone(),
+        }
+    }
 }
 
 /// The official-launcher export pre-checks of a pack ([`crate::Engine::official_export_status`]).

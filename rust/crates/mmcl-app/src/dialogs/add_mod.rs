@@ -87,7 +87,8 @@ pub enum AddError {
 }
 
 /// Resolves the newest compatible file of `project_id` and downloads it into `mods_dir`
-/// (through a temp file, so a failed download leaves nothing behind). Returns the file name.
+/// (from Modrinth's file host only, through a temp file that must match the digest Modrinth
+/// published, so a failed or wrong download leaves nothing behind). Returns the file name.
 async fn add_mod(
     engine: Engine,
     project_id: String,
@@ -100,24 +101,25 @@ async fn add_mod(
         .await
         .filter(|f| !f.url.trim().is_empty())
         .ok_or(AddError::NoCompatible)?;
-    if !file.url.trim().to_ascii_lowercase().starts_with("https://") {
-        return Err(AddError::Failed(tf!(
-            "managedFile.error.nonHttps",
-            file.url.as_str()
-        )));
-    }
+    let hashes = mmcl_modpack::import::modrinth::PublishedHashes {
+        sha512: file.sha512.clone(),
+        sha1: file.sha1.clone(),
+    };
+    mmcl_modpack::import::modrinth::check_api_file(&file.url, &hashes).map_err(AddError::Failed)?;
     let name = target_file_name(file.filename.as_deref(), &file.url)
         .ok_or_else(|| AddError::Failed(file.url.clone()))?;
     tokio::fs::create_dir_all(&mods_dir)
         .await
         .map_err(|e| AddError::Failed(e.to_string()))?;
     let tmp = temp_file(&mods_dir, &name);
-    if let Err(e) =
-        mmcl_net::download_file_url(&file.url, &tmp, &mmcl_net::DownloadOpts::new()).await
-    {
-        let _ = tokio::fs::remove_file(&tmp).await;
-        return Err(AddError::Failed(e.to_string()));
-    }
+    mmcl_modpack::import::modrinth::download_api_file(
+        &file.url,
+        &tmp,
+        &hashes,
+        mmcl_modpack::import::modrinth::MAX_MOD_FILE_BYTES,
+    )
+    .await
+    .map_err(AddError::Failed)?;
     if let Err(e) = tokio::fs::rename(&tmp, mods_dir.join(&name)).await {
         let _ = tokio::fs::remove_file(&tmp).await;
         return Err(AddError::Failed(e.to_string()));

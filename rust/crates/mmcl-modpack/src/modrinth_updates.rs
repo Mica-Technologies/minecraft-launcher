@@ -32,6 +32,8 @@ pub struct ModUpdate {
     pub current_version: Option<String>,
     pub latest_version: Option<String>,
     pub latest_download_url: Option<String>,
+    /// The digests the API published for that download (checked before it replaces the jar).
+    pub latest_hashes: crate::import::modrinth::PublishedHashes,
     pub project_name: Option<String>,
 }
 
@@ -42,6 +44,7 @@ impl ModUpdate {
             current_version: None,
             latest_version: None,
             latest_download_url: None,
+            latest_hashes: Default::default(),
             project_name: None,
         }
     }
@@ -133,6 +136,9 @@ async fn check_one(http: &dyn PackHttp, jar: &Path) -> ModUpdate {
         current_version: current_number,
         latest_version: opt_string(&latest, "version_number"),
         latest_download_url: primary_file_url(&latest),
+        latest_hashes: crate::import::modrinth::primary_file(&latest)
+            .map(|f| f.hashes())
+            .unwrap_or_default(),
         project_name: name,
     }
 }

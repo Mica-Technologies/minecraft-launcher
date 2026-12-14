@@ -53,6 +53,7 @@ pub fn update_views(
             current_version: u.current_version,
             latest_version: u.latest_version,
             latest_download_url: u.latest_download_url,
+            latest_hashes: u.latest_hashes,
         })
         .collect();
     out.sort_by_key(|u| u.file_name.to_lowercase());
@@ -64,18 +65,24 @@ pub fn update_temp_file(mods_dir: &Path, new_name: &str) -> PathBuf {
     mods_dir.join(format!(".{new_name}.update.tmp"))
 }
 
-/// Downloads `url` over the old jar: into a temp file, moved over `<new name>`, then the old
-/// jar removed when the version bump renamed it. The old jar stays on any failure.
-async fn apply_update(mods_dir: PathBuf, old: String, url: String) -> Result<String, String> {
-    if !url.trim().to_ascii_lowercase().starts_with("https://") {
-        return Err(tf!("managedFile.error.nonHttps", url.as_str()));
-    }
+/// Downloads the update over the old jar: from Modrinth's file host only, capped, into a temp
+/// file that must match the digest Modrinth published, then moved over `<new name>` and the
+/// old jar removed when the version bump renamed it. The old jar stays on any failure.
+async fn apply_update(
+    mods_dir: PathBuf,
+    old: String,
+    download: hooks::UpdateDownload,
+) -> Result<String, String> {
+    let url = download.url;
     let new_name = hooks::updated_jar_name(&old, &url);
     let tmp = update_temp_file(&mods_dir, &new_name);
-    if let Err(e) = mmcl_net::download_file_url(&url, &tmp, &mmcl_net::DownloadOpts::new()).await {
-        let _ = tokio::fs::remove_file(&tmp).await;
-        return Err(e.to_string());
-    }
+    mmcl_modpack::import::modrinth::download_api_file(
+        &url,
+        &tmp,
+        &download.hashes,
+        mmcl_modpack::import::modrinth::MAX_MOD_FILE_BYTES,
+    )
+    .await?;
     let dest = mods_dir.join(&new_name);
     if let Err(e) = tokio::fs::rename(&tmp, &dest).await {
         let _ = tokio::fs::remove_file(&tmp).await;
@@ -125,8 +132,8 @@ pub fn install(cx: &mut App, engine: &Engine) {
         );
     });
     let e = engine.clone();
-    hooks::set_mod_updater(cx, move |mods_dir, old, url, cx| {
-        let task = e.spawn(apply_update(mods_dir, old, url));
+    hooks::set_mod_updater(cx, move |mods_dir, old, download, cx| {
+        let task = e.spawn(apply_update(mods_dir, old, download));
         cx.spawn(async move |_| {
             task.await
                 .unwrap_or_else(|_| Err(t!("detailModal.mods.checkFailed").into_owned()))

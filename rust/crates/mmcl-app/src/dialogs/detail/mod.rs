@@ -1592,7 +1592,11 @@ impl DetailModal {
         };
         self.mod_rows.insert(old.clone(), ModRowState::Updating);
         cx.notify();
-        let task = f(root.join("mods"), old.clone(), url, cx);
+        let download = hooks::UpdateDownload {
+            url,
+            hashes: u.latest_hashes.clone(),
+        };
+        let task = f(root.join("mods"), old.clone(), download, cx);
         cx.spawn(async move |this, cx| {
             let result = task.await;
             let _ = this.update(cx, |v, cx| {

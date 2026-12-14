@@ -12,7 +12,7 @@ use std::path::Path;
 use md5::Md5;
 use mmcl_i18n::tf;
 use sha1::{Digest, Sha1};
-use sha2::Sha256;
+use sha2::{Sha256, Sha512};
 
 /// Read buffer for file hashing.
 pub const HASH_BUFFER_BYTES: usize = 256 * 1024;
@@ -91,6 +91,11 @@ pub fn try_file_hash(path: &Path, algo: HashAlgorithm) -> io::Result<String> {
         HashAlgorithm::Sha256 => digest_reader::<Sha256>(f),
         HashAlgorithm::Md5 => digest_reader::<Md5>(f),
     }
+}
+
+/// The SHA-512 of a file's contents (the digest Modrinth publishes for its files).
+pub fn try_file_sha512(path: &Path) -> io::Result<String> {
+    digest_reader::<Sha512>(File::open(path)?)
 }
 
 /// The digest of a file's contents; on an I/O error, logs it and returns `None`.
@@ -174,6 +179,16 @@ mod tests {
     }
 
     // ---- HashUtilitiesHexTest ----
+
+    #[test]
+    fn sha512_of_a_file_matches_the_known_vector() {
+        let d = tempfile::tempdir().unwrap();
+        assert_eq!(
+            try_file_sha512(&write_file(d.path(), "abc", "abc")).unwrap(),
+            "ddaf35a193617abacc417349ae20413112e6fa4e89a97ea20a9eeee64b55d39a\
+             2192992a274fc1a836ba3c23a3feebbd454d4423643ce80e2a9ac94fa54ca49f"
+        );
+    }
 
     #[test]
     fn bytes_to_hex_is_lower_case_two_chars_per_byte_with_leading_zeros() {

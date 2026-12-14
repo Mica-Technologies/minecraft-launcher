@@ -10,6 +10,111 @@ use mmcl_i18n::tf;
 use crate::http::PackHttp;
 use crate::modrinth_updates::{API_BASE, fetch_object, opt_string};
 
+/// The host Modrinth serves project files from. A file the Modrinth API names is downloaded
+/// only from there.
+pub const FILE_HOST: &str = "cdn.modrinth.com";
+
+/// Whether `url` is an https URL on [`FILE_HOST`] (no user info, default port).
+pub fn is_file_host_url(url: &str) -> bool {
+    url::Url::parse(url.trim()).is_ok_and(|u| {
+        u.scheme() == "https"
+            && u.username().is_empty()
+            && u.password().is_none()
+            && u.port().is_none()
+            && u.host_str()
+                .is_some_and(|h| h.eq_ignore_ascii_case(FILE_HOST))
+    })
+}
+
+/// The digests the Modrinth API publishes for a file.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct PublishedHashes {
+    pub sha512: Option<String>,
+    pub sha1: Option<String>,
+}
+
+impl PublishedHashes {
+    fn pick(h: &Option<String>) -> Option<&str> {
+        h.as_deref().map(str::trim).filter(|v| !v.is_empty())
+    }
+}
+
+/// Refuses a download the Modrinth API named unless it is on [`FILE_HOST`] and the API
+/// published a digest for it. `Err` is the localized reason.
+pub fn check_api_file(url: &str, hashes: &PublishedHashes) -> Result<(), String> {
+    if !is_file_host_url(url) {
+        return Err(tf!("modrinth.error.notFileHost", url.trim(), FILE_HOST));
+    }
+    if PublishedHashes::pick(&hashes.sha512).is_none()
+        && PublishedHashes::pick(&hashes.sha1).is_none()
+    {
+        return Err(tf!("modrinth.error.noHash", url.trim()));
+    }
+    Ok(())
+}
+
+/// Checks a downloaded file against the digest the Modrinth API published for it: the SHA-512,
+/// else the SHA-1. `Err` (the localized reason) on a mismatch, when nothing was published, or
+/// when the file cannot be read. Blocking.
+pub fn verify_download(
+    path: &std::path::Path,
+    url: &str,
+    hashes: &PublishedHashes,
+) -> Result<(), String> {
+    let read_err =
+        |e: std::io::Error| tf!("modrinth.error.hashMismatch", url.trim(), e.to_string());
+    let (got, want) = if let Some(want) = PublishedHashes::pick(&hashes.sha512) {
+        (
+            mmcl_util::hash::try_file_sha512(path).map_err(read_err)?,
+            want,
+        )
+    } else if let Some(want) = PublishedHashes::pick(&hashes.sha1) {
+        (
+            mmcl_util::hash::try_file_hash(path, mmcl_util::hash::HashAlgorithm::Sha1)
+                .map_err(read_err)?,
+            want,
+        )
+    } else {
+        return Err(tf!("modrinth.error.noHash", url.trim()));
+    };
+    if mmcl_util::hash::constant_time_hex_eq(&got, want) {
+        Ok(())
+    } else {
+        Err(tf!(
+            "modrinth.error.hashMismatch",
+            url.trim(),
+            want.to_ascii_lowercase()
+        ))
+    }
+}
+
+/// The largest mod file downloaded from the Modrinth API's links.
+pub const MAX_MOD_FILE_BYTES: u64 = 512 * 1024 * 1024;
+
+/// Downloads a file the Modrinth API named into `dest`: refused unless [`check_api_file`]
+/// passes, capped at `max_bytes`, then checked by [`verify_download`]. On any failure
+/// `dest` is removed and the localized reason returned.
+pub async fn download_api_file(
+    url: &str,
+    dest: &std::path::Path,
+    hashes: &PublishedHashes,
+    max_bytes: u64,
+) -> Result<(), String> {
+    check_api_file(url, hashes)?;
+    if let Err(e) = mmcl_net::download_file_bounded(url, dest, max_bytes).await {
+        let _ = tokio::fs::remove_file(dest).await;
+        return Err(e.to_string());
+    }
+    let (file, u, want) = (dest.to_path_buf(), url.to_string(), hashes.clone());
+    let checked = crate::managed::blocking(move || verify_download(&file, &u, &want))
+        .await
+        .unwrap_or_else(|e| Err(e.to_string()));
+    if checked.is_err() {
+        let _ = tokio::fs::remove_file(dest).await;
+    }
+    checked
+}
+
 /// One file of a version.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct FileRef {
@@ -281,19 +386,69 @@ pub async fn fetch_project(
     })
 }
 
-/// The `.mrpack` download URL of a project's version (primary file).
-pub fn mrpack_url(v: &VersionSummary) -> Option<&str> {
+/// The `.mrpack` file of a project's version (primary file, else the first).
+pub fn mrpack_file(v: &VersionSummary) -> Option<&FileRef> {
     v.files
         .iter()
         .find(|f| f.primary)
         .or_else(|| v.files.first())
-        .map(|f| f.url.as_str())
+}
+
+/// The `.mrpack` download URL of a project's version (primary file).
+pub fn mrpack_url(v: &VersionSummary) -> Option<&str> {
+    mrpack_file(v).map(|f| f.url.as_str())
+}
+
+impl FileRef {
+    /// The digests the API published for this file.
+    pub fn hashes(&self) -> PublishedHashes {
+        PublishedHashes {
+            sha512: self.sha512.clone(),
+            sha1: self.sha1.clone(),
+        }
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::http::fake::FakeHttp;
+
+    #[test]
+    fn a_download_must_match_the_digest_modrinth_published() {
+        let d = tempfile::tempdir().unwrap();
+        let f = d.path().join("m.jar");
+        std::fs::write(&f, b"abc").unwrap();
+        let url = "https://cdn.modrinth.com/data/a/m.jar";
+        let sha512 = "ddaf35a193617abacc417349ae20413112e6fa4e89a97ea20a9eeee64b55d39a\
+                      2192992a274fc1a836ba3c23a3feebbd454d4423643ce80e2a9ac94fa54ca49f";
+        let sha1 = "a9993e364706816aba3e25717850c26c9cd0d89d";
+        let both = PublishedHashes {
+            sha512: Some(sha512.to_ascii_uppercase()),
+            sha1: Some("0".repeat(40)),
+        };
+        assert_eq!(
+            verify_download(&f, url, &both),
+            Ok(()),
+            "SHA-512 wins, any case"
+        );
+        let only_sha1 = PublishedHashes {
+            sha512: Some(" ".into()),
+            sha1: Some(sha1.into()),
+        };
+        assert_eq!(verify_download(&f, url, &only_sha1), Ok(()));
+        let wrong = PublishedHashes {
+            sha512: Some("0".repeat(128)),
+            sha1: Some(sha1.into()),
+        };
+        assert!(verify_download(&f, url, &wrong).is_err());
+        assert!(verify_download(&f, url, &PublishedHashes::default()).is_err());
+        assert!(verify_download(&d.path().join("missing"), url, &only_sha1).is_err());
+
+        assert_eq!(check_api_file(url, &only_sha1), Ok(()));
+        assert!(check_api_file(url, &PublishedHashes::default()).is_err());
+        assert!(check_api_file("https://cdn.example/m.jar", &only_sha1).is_err());
+    }
 
     #[test]
     fn search_url_shape() {
