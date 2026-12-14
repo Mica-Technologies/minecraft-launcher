@@ -618,12 +618,20 @@ static DWORD repairInstall( BOOL *found )
     swprintf_s( note, 256, L"Repair: msiexec %s (%s)", params, perMachine ? L"per-machine" : L"per-user" );
     startupLog( note );
 
+    /* The full path in System32, so the program found is always Windows' own msiexec. */
+    wchar_t msiexec[ MAX_PATH ];
+    UINT sysLen = GetSystemDirectoryW( msiexec, MAX_PATH );
+    if ( sysLen == 0 || sysLen >= MAX_PATH - 14 ) {
+        return ERROR_PATH_NOT_FOUND;
+    }
+    wcscat_s( msiexec, MAX_PATH, L"\\msiexec.exe" );
+
     SHELLEXECUTEINFOW sei;
     ZeroMemory( &sei, sizeof sei );
     sei.cbSize = sizeof sei;
     sei.fMask = SEE_MASK_NOCLOSEPROCESS | SEE_MASK_NOASYNC;
     sei.lpVerb = perMachine ? L"runas" : L"open";
-    sei.lpFile = L"msiexec.exe";
+    sei.lpFile = msiexec;
     sei.lpParameters = params;
     sei.nShow = SW_SHOWNORMAL;
     if ( !ShellExecuteExW( &sei ) || sei.hProcess == NULL ) {
