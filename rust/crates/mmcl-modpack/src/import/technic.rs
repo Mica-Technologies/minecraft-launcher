@@ -210,6 +210,16 @@ pub fn build_manifest(
     Value::Object(m)
 }
 
+/// What importing this Technic server ZIP would install (for the confirmation): the files
+/// [`import_zip`] extracts. Reads only.
+pub fn zip_contents(zip_file: &Path) -> Result<super::contents::Contents> {
+    super::contents::of_zip(zip_file, |n| {
+        (!(is_top_level_jar(n) || is_launch_script(n)) && crate::pack_path::is_pack_writable(n))
+            .then(|| n.to_string())
+    })
+    .map_err(|e| ModpackError::Import(tf!("importer.error.readZipFailed", e.to_string())))
+}
+
 /// Imports and installs a Technic server ZIP. Returns the manifest `file:` URL.
 pub async fn import_zip(manager: &Arc<ModPackManager>, zip_file: &Path) -> Result<String> {
     if !zip_file.is_file() {
@@ -384,6 +394,12 @@ mod tests {
                 ("launch.sh", b"java -Xmx2G -jar forge-universal.jar nogui"),
             ],
         );
+        // The confirmation lists what the import extracts.
+        let c = crate::import::zip::zip_contents(&z).unwrap();
+        let mut listed: Vec<String> = c.files.iter().map(|f| f.path.clone()).collect();
+        listed.sort();
+        assert_eq!(listed, ["config/c.cfg", "mods/a.jar", "mods/sub/b.jar"]);
+        assert!(c.files.iter().all(|f| f.from_archive) && c.hosts.is_empty());
         let url = crate::import::zip::import_zip(&m, &z).await.unwrap();
         let root = m.paths().pack_install_dir("Tekkit");
         assert!(root.join("mods/a.jar").is_file());

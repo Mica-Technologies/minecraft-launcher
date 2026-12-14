@@ -13,6 +13,7 @@ use std::sync::Arc;
 use mmcl_i18n::{t, tf};
 use serde_json::Value;
 
+use super::contents::Contents;
 use super::{alnum, register, sanitize_file_part, write_imported_manifest};
 use crate::error::{ModpackError, Result};
 use crate::export::{EXPORT_FORMAT_V2, MANIFEST_FILENAME, MARKER_FILENAME};
@@ -31,6 +32,43 @@ fn read_entry<R: Read + std::io::Seek>(
             .read_to_string(&mut s)
             .map(|_| s),
     )
+}
+
+/// What importing this ZIP would install (for the confirmation): a Mica export's extracted
+/// files and its manifest's downloads, or a Technic server ZIP's files. Reads only.
+pub fn zip_contents(zip_file: &Path) -> Result<Contents> {
+    let read_err = |e: &dyn std::fmt::Display| {
+        ModpackError::Import(tf!("importer.error.readZipFailed", e.to_string()))
+    };
+    let mut zip = ::zip::ZipArchive::new(File::open(zip_file).map_err(|e| read_err(&e))?)
+        .map_err(|e| read_err(&e))?;
+    if zip.by_name(MARKER_FILENAME).is_err() {
+        if super::technic::looks_like_technic_server_zip(&mut zip) {
+            drop(zip);
+            return super::technic::zip_contents(zip_file);
+        }
+        return Err(ModpackError::Import(tf!(
+            "zipImporter.error.notMicaExport",
+            MARKER_FILENAME
+        )));
+    }
+    let mut c = Contents::default();
+    if let Some(Ok(body)) = read_entry(&mut zip, MANIFEST_FILENAME)
+        && let Ok(pm) = mmcl_manifest::PackManifest::parse(&body)
+    {
+        c = super::contents::of_manifest(&pm);
+    }
+    drop(zip);
+    c.extend(
+        super::contents::of_zip(zip_file, |n| {
+            (n != MARKER_FILENAME
+                && n != MANIFEST_FILENAME
+                && crate::pack_path::is_pack_writable(n))
+            .then(|| n.to_string())
+        })
+        .map_err(|e| read_err(&e))?,
+    );
+    Ok(c)
 }
 
 /// Imports and installs a Mica export (or Technic server) ZIP. Returns the manifest `file:` URL.
@@ -153,8 +191,13 @@ mod tests {
                 (MANIFEST_FILENAME, body.as_bytes()),
                 ("config/a.cfg", b"a"),
                 ("saves/W/", b""),
+                ("bin/minecraft.jar", b"x"),
             ],
         );
+        let c = zip_contents(&z).unwrap();
+        let mut listed: Vec<String> = c.files.iter().map(|f| f.path.clone()).collect();
+        listed.sort();
+        assert_eq!(listed, ["config/a.cfg"]);
         let url = import_zip(&m, &z).await.unwrap();
         let root = m.paths().pack_install_dir("RoundTrip");
         assert_eq!(fs::read(root.join("config/a.cfg")).unwrap(), b"a");

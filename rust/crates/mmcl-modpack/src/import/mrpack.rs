@@ -19,6 +19,7 @@ use mmcl_i18n::{t, tf};
 use mmcl_manifest::pack::{BUNDLED_BACKGROUND_URL, BUNDLED_LOGO_URL};
 use serde_json::{Map, Value};
 
+use super::contents::{ContentFile, ContentKind, Contents, host_of};
 use super::{alnum, register, sanitize_file_part, write_imported_manifest};
 use crate::error::{ModpackError, Result};
 use crate::http::PackHttp;
@@ -225,47 +226,139 @@ fn entry(
     Value::Object(n)
 }
 
-/// The file lists of the manifest, by path prefix. Server-unsupported files are kept (the
-/// launcher is a client) and files without a SHA-1 are skipped.
+/// An index path in the form it is classified by: `/` separators, without leading `./` or `/`.
+pub fn normalize_index_path(path: &str) -> String {
+    let mut p = path.replace('\\', "/");
+    loop {
+        if let Some(r) = p.strip_prefix("./") {
+            p = r.to_string();
+        } else if let Some(r) = p.strip_prefix('/') {
+            p = r.to_string();
+        } else {
+            return p;
+        }
+    }
+}
+
+/// Where an index file with this path is installed: the manifest list (by its folder) and the
+/// path below that folder. `config/`, `resourcepacks/` and `shaderpacks/` keep their sub-folders,
+/// and so does `mods/`; any other path is installed as a mod under its file name. The import
+/// confirmation lists files by this same rule.
+pub fn index_target(path: &str) -> (ContentKind, String) {
+    let p = normalize_index_path(path);
+    for (prefix, kind) in [
+        ("config/", ContentKind::Config),
+        ("resourcepacks/", ContentKind::ResourcePack),
+        ("shaderpacks/", ContentKind::ShaderPack),
+        ("mods/", ContentKind::Mod),
+    ] {
+        if let Some(r) = strip_prefix_ci(&p, prefix) {
+            return (kind, r.to_string());
+        }
+    }
+    (ContentKind::Mod, file_name_of(&p).to_string())
+}
+
+/// The pack folder of a manifest list.
+fn list_folder(kind: ContentKind) -> &'static str {
+    match kind {
+        ContentKind::Config => "config",
+        ContentKind::ResourcePack => "resourcepacks",
+        ContentKind::ShaderPack => "shaderpacks",
+        ContentKind::Mod | ContentKind::Other => "mods",
+    }
+}
+
+/// Whether the importer installs this index file at all: it has a path, a download and a
+/// SHA-1, and is not marked unsupported on the client.
+pub fn is_installed(f: &IndexFile) -> bool {
+    f.path.is_some()
+        && !f.downloads.is_empty()
+        && !f
+            .env_client
+            .as_deref()
+            .is_some_and(|c| c.eq_ignore_ascii_case("unsupported"))
+        && f.sha1.as_deref().is_some_and(|h| !h.trim().is_empty())
+}
+
+/// What the index installs: every file [`is_installed`] accepts, at the pack path
+/// [`index_target`] gives it, and the hosts the files download from.
+pub fn index_contents(index: &ModrinthIndex) -> Contents {
+    let mut c = Contents::default();
+    let mut hosts = std::collections::BTreeSet::new();
+    for f in index.files.iter().filter(|f| is_installed(f)) {
+        let (kind, rel) = index_target(f.path.as_deref().unwrap_or_default());
+        let mut file = ContentFile::new(
+            &format!("{}/{rel}", list_folder(kind)),
+            u64::try_from(f.file_size).unwrap_or(0),
+            false,
+        );
+        file.kind = kind;
+        c.files.push(file);
+        hosts.insert(host_of(&f.downloads[0]));
+    }
+    c.hosts = hosts.into_iter().collect();
+    c
+}
+
+/// The override files [`extract_overrides`] places, by their path in the pack folder.
+pub fn override_contents<R: Read + Seek>(zip: &mut ::zip::ZipArchive<R>) -> Vec<ContentFile> {
+    let mut out = Vec::new();
+    for i in 0..zip.len() {
+        let Ok(e) = zip.by_index_raw(i) else {
+            continue;
+        };
+        // Matched as [`extract_overrides`] matches it: by the raw entry name.
+        let name = e.name();
+        if name.ends_with('/') || crate::ziputil::is_launcher_state_file(name) {
+            continue;
+        }
+        let rest = ["overrides/", "client-overrides/"]
+            .iter()
+            .find_map(|p| name.strip_prefix(p));
+        if let Some(rest) = rest.filter(|r| crate::pack_path::is_pack_writable(r)) {
+            out.push(ContentFile::new(rest, e.size(), true));
+        }
+    }
+    out
+}
+
+/// The file lists of the manifest, by [`index_target`]. Server-unsupported files are kept (the
+/// launcher is a client) and the files [`is_installed`] refuses are skipped.
 pub fn build_file_lists(index: &ModrinthIndex) -> [Vec<Value>; 4] {
     let (mut mods, mut configs, mut rps, mut shaders) =
         (Vec::new(), Vec::new(), Vec::new(), Vec::new());
     for f in &index.files {
-        let (Some(path), Some(url)) = (f.path.as_deref(), f.downloads.first()) else {
-            continue;
-        };
-        if f.env_client
-            .as_deref()
-            .is_some_and(|c| c.eq_ignore_ascii_case("unsupported"))
-        {
+        if !is_installed(f) {
+            if f.path.is_some()
+                && !f.downloads.is_empty()
+                && f.sha1.as_deref().is_none_or(|h| h.trim().is_empty())
+            {
+                mmcl_log::warn_silent(&tf!(
+                    "log.mrpackImporter.skipNoSha1",
+                    normalize_index_path(f.path.as_deref().unwrap_or_default())
+                ));
+            }
             continue;
         }
-        let path = path.replace('\\', "/");
-        let Some(sha1) = f.sha1.as_deref().filter(|h| !h.trim().is_empty()) else {
-            mmcl_log::warn_silent(&tf!("log.mrpackImporter.skipNoSha1", &path));
-            continue;
-        };
+        let path = normalize_index_path(f.path.as_deref().unwrap_or_default());
         let server = f
             .env_server
             .as_deref()
             .is_some_and(|s| s.eq_ignore_ascii_case("required"));
         // The entry's `local` keeps any sub-folder below the list's folder.
-        let (list, rel) = if let Some(r) = strip_prefix_ci(&path, "config/") {
-            (&mut configs, r)
-        } else if let Some(r) = strip_prefix_ci(&path, "resourcepacks/") {
-            (&mut rps, r)
-        } else if let Some(r) = strip_prefix_ci(&path, "shaderpacks/") {
-            (&mut shaders, r)
-        } else if let Some(r) = strip_prefix_ci(&path, "mods/") {
-            (&mut mods, r)
-        } else {
-            (&mut mods, file_name_of(&path))
+        let (kind, rel) = index_target(&path);
+        let list = match kind {
+            ContentKind::Config => &mut configs,
+            ContentKind::ResourcePack => &mut rps,
+            ContentKind::ShaderPack => &mut shaders,
+            ContentKind::Mod | ContentKind::Other => &mut mods,
         };
         list.push(entry(
             file_name_of(&path),
-            url,
-            rel,
-            Some(sha1),
+            &f.downloads[0],
+            &rel,
+            f.sha1.as_deref(),
             true,
             server,
         ));
@@ -492,6 +585,8 @@ pub struct PreparedMrpack {
     mrpack: PathBuf,
     /// The archive is a download of ours and is deleted with this value.
     owned: bool,
+    /// The override files the archive carries, as [`override_contents`] lists them.
+    overrides: Vec<ContentFile>,
 }
 
 impl PreparedMrpack {
@@ -509,7 +604,6 @@ impl PreparedMrpack {
         normalize_imported_version(self.index.version_id.as_deref())
     }
 
-    /// The `.mrpack` on disk.
     /// The file name under `imported-manifests/` this import's manifest is written to.
     pub fn manifest_file_name(&self) -> String {
         format!(
@@ -519,6 +613,15 @@ impl PreparedMrpack {
         )
     }
 
+    /// Everything finishing this import installs: the index's downloads, then the archive's
+    /// override files, with the download hosts.
+    pub fn contents(&self) -> Contents {
+        let mut c = index_contents(&self.index);
+        c.files.extend(self.overrides.iter().cloned());
+        c
+    }
+
+    /// The `.mrpack` on disk.
     pub fn archive(&self) -> &Path {
         &self.mrpack
     }
@@ -572,6 +675,7 @@ async fn prepare_inner(
         slug: slug.map(str::to_string),
         mrpack,
         owned,
+        overrides: Vec::new(),
     };
     let fail = |e: &dyn std::fmt::Display| {
         ModpackError::Import(tf!("mrpackImporter.error.readIndexFailed", e.to_string()))
@@ -587,6 +691,8 @@ async fn prepare_inner(
             .take(mmcl_net::MANIFEST_MAX_BYTES)
             .read_to_string(&mut s)
             .map_err(|e| fail(&e))?;
+        drop(f);
+        prepared.overrides = override_contents(&mut zip);
         s
     };
     let index = ModrinthIndex::parse(&text)
@@ -978,6 +1084,8 @@ mod tests {
         let bytes = crate::import::test_support::zip_bytes(&[
             ("modrinth.index.json", INDEX.as_bytes()),
             ("overrides/config/extra.cfg", b"cfg"),
+            ("overrides/mods/bundled.jar", b"jar"),
+            ("overrides/bin/minecraft.jar", b"mc"),
         ]);
         let http = FakeHttp::new();
         let url = "https://cdn.modrinth.com/data/x/fab.mrpack";
@@ -991,6 +1099,26 @@ mod tests {
         assert_eq!(p.loader_type, "fabric");
         assert_eq!(p.loader_version, "0.16.10");
         assert_eq!(p.index.files.len(), 7);
+        // The confirmation lists what finishing installs, by the importer's own rules.
+        let c = p.contents();
+        let listed: Vec<(&str, bool)> = c
+            .files
+            .iter()
+            .map(|f| (f.path.as_str(), f.from_archive))
+            .collect();
+        assert_eq!(
+            listed,
+            [
+                ("mods/sodium.jar", false),
+                ("config/sub/a.toml", false),
+                ("resourcepacks/rp.zip", false),
+                ("shaderpacks/sh.zip", false),
+                ("mods/thing.jar", false),
+                ("config/extra.cfg", true),
+                ("mods/bundled.jar", true),
+            ]
+        );
+        assert_eq!(c.hosts, ["cdn", "cdn.modrinth.com"]);
         let archive = p.archive().to_path_buf();
         assert!(archive.is_file());
         let root = paths.pack_install_dir("FabPack");

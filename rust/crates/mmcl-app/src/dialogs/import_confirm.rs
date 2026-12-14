@@ -48,6 +48,8 @@ pub struct Shown {
     pub subtitle: String,
     /// The totals line; `None` when the file list is not known yet.
     pub totals: Option<String>,
+    /// `Downloads from: hosts`; `None` when nothing is downloaded or the list is not known.
+    pub hosts: Option<String>,
     /// One row per mod; `None` when the file list is not known yet.
     pub rows: Option<Vec<String>>,
 }
@@ -65,6 +67,11 @@ impl Shown {
                 p.loader_version.as_deref(),
             ),
             totals: details.then(|| totals_text(&p.totals)),
+            hosts: details
+                .then(|| {
+                    mmcl_ui::screens::home_browse::browse_logic::import_confirm_hosts(&p.hosts)
+                })
+                .flatten(),
             rows: details.then(|| mod_rows(p.mods())),
         }
     }
@@ -75,6 +82,7 @@ impl Shown {
             title: title_text(Some(&c.name), ""),
             subtitle: subtitle_text(c.version.as_deref(), None, None, None),
             totals: None,
+            hosts: None,
             rows: None,
         }
     }
@@ -153,21 +161,11 @@ pub fn totals_text(c: &ImportTotals) -> String {
     text
 }
 
-/// One row per mod: `[size]  name` (size left out when unknown); a server-only file (one the
-/// launcher skips) says so.
+/// One row per mod the import installs (see
+/// [`mmcl_ui::screens::home_browse::browse_logic::import_confirm_row`]).
 pub fn mod_rows<'a>(mods: impl Iterator<Item = &'a ImportFileView>) -> Vec<String> {
-    mods.map(|f| {
-        let row = match format_bytes(f.size) {
-            Some(size) => format!("[{size}]  {}", f.file_name),
-            None => f.file_name.clone(),
-        };
-        if f.client_supported {
-            row
-        } else {
-            tf!("importConfirm.row.serverOnly", row)
-        }
-    })
-    .collect()
+    mods.map(mmcl_ui::screens::home_browse::browse_logic::import_confirm_row)
+        .collect()
 }
 
 type Reply = Rc<RefCell<Option<oneshot::Sender<bool>>>>;
@@ -251,6 +249,7 @@ impl Render for ImportConfirmView {
                                 .child(totals),
                         )
                     })
+                    .when_some(shown.hosts.clone(), |el, hosts| el.child(hint(hosts, cx)))
                     .child(
                         div()
                             .id("import-mod-list")
@@ -357,13 +356,13 @@ mod tests {
     use super::*;
     use mmcl_engine::{ImportFileCategory, ImportPreviewSource, ImportToken};
 
-    fn f(path: &str, size: u64, client: bool) -> ImportFileView {
+    fn f(path: &str, size: u64, from_archive: bool) -> ImportFileView {
         ImportFileView {
             path: path.into(),
             file_name: path.rsplit(['/', '\\']).next().unwrap_or(path).into(),
             size,
             category: ImportFileCategory::of_path(path),
-            client_supported: client,
+            from_archive,
         }
     }
 
@@ -381,6 +380,7 @@ mod tests {
             icon_url: None,
             totals: ImportTotals::of(&files),
             files,
+            hosts: vec!["cdn.modrinth.com".into(), "github.com".into()],
             source_label: "fabulously-optimized".into(),
         }
     }
@@ -411,13 +411,13 @@ mod tests {
     }
 
     #[test]
-    fn rows_list_mods_with_size_and_mark_server_only_files() {
+    fn rows_list_mods_with_size_and_mark_files_from_the_archive() {
         let p = preview(
             vec![
-                f("mods/a.jar", 0, true),
-                f("config/x.toml", 10, true),
-                f("mods/b.jar", 1536, true),
-                f("mods/server.jar", 0, false),
+                f("mods/a.jar", 0, false),
+                f("config/x.toml", 10, false),
+                f("mods/b.jar", 1536, false),
+                f("mods/bundled.jar", 0, true),
             ],
             true,
         );
@@ -430,7 +430,11 @@ mod tests {
             "{}",
             rows[1]
         );
-        assert_eq!(rows[2], tf!("importConfirm.row.serverOnly", "server.jar"));
+        assert_eq!(rows[2], tf!("importConfirm.row.fromArchive", "bundled.jar"));
+        assert_eq!(
+            shown.hosts.as_deref(),
+            Some(tf!("importConfirm.hosts", "cdn.modrinth.com, github.com").as_str())
+        );
         assert_eq!(
             shown.totals.as_deref(),
             Some(totals_text(&p.totals).as_str())

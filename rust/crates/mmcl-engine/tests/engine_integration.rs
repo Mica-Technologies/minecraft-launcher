@@ -744,11 +744,15 @@ fn an_import_waits_for_its_confirmation() {
     assert_eq!(preview.loader_type.as_deref(), Some("fabric"));
     assert_eq!(preview.loader_version.as_deref(), Some("0.16.10"));
     assert_eq!(preview.summary.as_deref(), Some("A pack to confirm"));
-    assert_eq!(preview.totals.mods, 2);
-    assert_eq!(preview.totals.configs, 1);
-    assert_eq!(preview.totals.total_bytes, 2063);
-    assert_eq!(preview.mods().count(), 2);
-    assert_eq!(preview.files[2].category, ImportFileCategory::Config);
+    // What finishing installs: the client files of the index, then the overrides.
+    assert_eq!(preview.totals.mods, 1);
+    assert_eq!(preview.totals.configs, 2);
+    assert_eq!(preview.totals.total_bytes, 2054);
+    assert_eq!(preview.mods().count(), 1);
+    assert_eq!(preview.files[1].category, ImportFileCategory::Config);
+    assert_eq!(preview.files[2].path, "config/extra.cfg");
+    assert!(preview.files[2].from_archive && !preview.files[0].from_archive);
+    assert_eq!(preview.hosts, ["cdn.modrinth.com"]);
     // Nothing is in the library yet.
     assert!(h.engine.installed_modpacks().is_empty());
     assert_eq!(h.engine.prepared_imports(), [preview.token]);
@@ -785,6 +789,25 @@ fn an_import_waits_for_its_confirmation() {
         .unwrap();
     assert!(!preview.has_details);
     assert_eq!(preview.source_label, "x.zip");
+    assert!(h.engine.discard_import(preview.token));
+
+    // A manifest file lists its downloads and their hosts before anything is installed.
+    let mm = dir.path().join("p.mmcjson");
+    std::fs::write(
+        &mm,
+        r#"{"packName":"Listed","packMods":[{"name":"A","remote":"https://Files.Example/a.jar","local":"a.jar"}]}"#,
+    )
+    .unwrap();
+    let preview = h
+        .run(move |e| {
+            Box::pin(async move { e.prepare_import(ImportRequest::ManifestFile(mm)).await })
+        })
+        .unwrap();
+    assert!(preview.has_details);
+    assert_eq!(preview.pack_name.as_deref(), Some("Listed"));
+    assert_eq!(preview.files.len(), 1);
+    assert_eq!(preview.files[0].path, "mods/a.jar");
+    assert_eq!(preview.hosts, ["files.example"]);
     assert!(h.engine.discard_import(preview.token));
     assert!(
         h.run(move |e| Box::pin(async move {

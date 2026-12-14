@@ -16,6 +16,7 @@
 //! bytes actually read ([`crate::ziputil::extract_bounded`]).
 
 pub mod classifier;
+pub mod contents;
 pub mod mmcjson;
 pub mod modrinth;
 pub mod mrpack;

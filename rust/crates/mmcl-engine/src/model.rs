@@ -649,18 +649,19 @@ impl ImportFileCategory {
     }
 }
 
-/// One file of a prepared import (a `modrinth.index.json` entry).
+/// One file a prepared import installs: a download, or a file copied out of the imported
+/// archive or folder.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct ImportFileView {
-    /// The pack-relative path (`mods/sodium.jar`).
+    /// Where it is installed, relative to the pack folder (`mods/sodium.jar`).
     pub path: String,
-    /// The file name (`sodium.jar`), what Java's dialog listed.
+    /// The name it is installed under (`sodium.jar`).
     pub file_name: String,
-    /// Download size in bytes (0 when the index has none).
+    /// Size in bytes (0 when unknown).
     pub size: u64,
     pub category: ImportFileCategory,
-    /// `false` for files marked client-unsupported (server-only); the launcher skips them.
-    pub client_supported: bool,
+    /// `true` for a file copied out of the imported archive or folder rather than downloaded.
+    pub from_archive: bool,
 }
 
 /// The totals line of the import-confirm dialog: counts per category and the summed size of
@@ -706,8 +707,8 @@ impl ImportTotals {
 pub struct ImportPreview {
     pub token: ImportToken,
     pub source: ImportPreviewSource,
-    /// `true` when the fields below were read from the archive itself (Modrinth, `.mrpack`);
-    /// `false` for sources read only on confirm (the dialog then shows the source alone).
+    /// `true` when the file list below was read (every source but one that could not be read
+    /// before confirming: the dialog then shows the source alone).
     pub has_details: bool,
     /// The pack name (`None`: show `dialog.importConfirm.fallbackName`).
     pub pack_name: Option<String>,
@@ -721,9 +722,12 @@ pub struct ImportPreview {
     pub summary: Option<String>,
     /// The Modrinth project icon.
     pub icon_url: Option<String>,
-    /// Every file of the index, in index order (filter by `category` for the mod list).
+    /// Every file the import installs: the downloads in index or manifest order, then the
+    /// files copied out of the archive or folder (filter by `category` for the mod list).
     pub files: Vec<ImportFileView>,
     pub totals: ImportTotals,
+    /// The hosts the downloads come from, lower case and sorted.
+    pub hosts: Vec<String>,
     /// What the dialog names when there is no pack name: the file, folder or URL.
     pub source_label: String,
 }

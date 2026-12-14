@@ -164,6 +164,17 @@ pub fn copy_tree_skip_bin(src: &Path, dest: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
+/// What importing this instance folder would copy into the pack (for the confirmation).
+/// Reads only; an instance without a game folder lists nothing.
+pub fn instance_contents(instance_dir: &Path) -> super::contents::Contents {
+    [".minecraft", "minecraft"]
+        .iter()
+        .map(|n| instance_dir.join(n))
+        .find(|p| p.is_dir())
+        .map(|mc| super::contents::of_folder(&mc))
+        .unwrap_or_default()
+}
+
 /// Imports and installs an instance folder. Returns the manifest `file:` URL.
 pub async fn import_instance(manager: &Arc<ModPackManager>, instance_dir: &Path) -> Result<String> {
     if !instance_dir.is_dir() {
@@ -271,6 +282,10 @@ mod tests {
             r#"{"components":[{"uid":"net.minecraft","version":"1.20.1"},{"uid":"net.fabricmc.fabric-loader","version":"0.16.0"}]}"#,
         )
         .unwrap();
+        let c = instance_contents(&inst);
+        let mut listed: Vec<String> = c.files.iter().map(|f| f.path.clone()).collect();
+        listed.sort();
+        assert_eq!(listed, ["mods/a.jar"], "what the import copies");
         let url = import_instance(&m, &inst).await.unwrap();
         let p = m.installed_by_url(&url).unwrap();
         assert!(p.manifest().pack_imported_skip_sync);

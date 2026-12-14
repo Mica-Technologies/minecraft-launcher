@@ -499,6 +499,33 @@ pub fn import_confirm_totals(t: &mmcl_engine::ImportTotals) -> String {
     text
 }
 
+/// One row of the import confirmation's mod list: `[size]  name` (the size left out when
+/// unknown). A mod placed in a sub-folder of `mods` shows its path below `mods`, and a file
+/// copied out of the imported archive or folder (not downloaded) says so.
+pub fn import_confirm_row(f: &mmcl_engine::ImportFileView) -> String {
+    let name = f
+        .path
+        .strip_prefix("mods/")
+        .filter(|rest| *rest != f.file_name)
+        .unwrap_or(&f.file_name);
+    let row = if f.size > 0 {
+        let size = mmcl_util::units::bytes(i64::try_from(f.size).unwrap_or(i64::MAX));
+        format!("[{size}]  {name}")
+    } else {
+        name.to_string()
+    };
+    if f.from_archive {
+        tf!("importConfirm.row.fromArchive", row)
+    } else {
+        row
+    }
+}
+
+/// The import confirmation's `Downloads from: hosts` line; `None` when nothing is downloaded.
+pub fn import_confirm_hosts(hosts: &[String]) -> Option<String> {
+    (!hosts.is_empty()).then(|| tf!("importConfirm.hosts", hosts.join(", ")))
+}
+
 /// The fallback import confirmation (no dialog hook installed): the header (pack name or
 /// `dialog.importConfirm.fallbackName`) and the body: subtitle, summary, totals, the mod rows
 /// (`[size]  name`, at most [`CONFIRM_MOD_ROWS`]) and the note. A source read only on confirm
@@ -509,7 +536,7 @@ pub fn import_confirm_text(p: &mmcl_engine::ImportPreview) -> (String, String) {
         .clone()
         .filter(|n| !n.trim().is_empty())
         .unwrap_or_else(|| {
-            if p.has_details || p.source_label.trim().is_empty() {
+            if p.source_label.trim().is_empty() {
                 t!("dialog.importConfirm.fallbackName").into_owned()
             } else {
                 p.source_label.clone()
@@ -529,18 +556,11 @@ pub fn import_confirm_text(p: &mmcl_engine::ImportPreview) -> (String, String) {
     }
     lines.push(String::new());
     lines.push(import_confirm_totals(&p.totals));
+    if let Some(hosts) = import_confirm_hosts(&p.hosts) {
+        lines.push(hosts);
+    }
     lines.push(String::new());
-    let mods: Vec<String> = p
-        .mods()
-        .map(|f| {
-            if f.size > 0 {
-                let size = mmcl_util::units::bytes(i64::try_from(f.size).unwrap_or(i64::MAX));
-                format!("[{size}]  {}", f.file_name)
-            } else {
-                f.file_name.clone()
-            }
-        })
-        .collect();
+    let mods: Vec<String> = p.mods().map(import_confirm_row).collect();
     if mods.is_empty() {
         lines.push(t!("importConfirm.empty").into_owned());
     } else {
@@ -636,7 +656,7 @@ mod tests {
             file_name: path.rsplit('/').next().unwrap().into(),
             size,
             category: ImportFileCategory::of_path(path),
-            client_supported: true,
+            from_archive: false,
         }
     }
 
@@ -654,6 +674,7 @@ mod tests {
             icon_url: None,
             totals: ImportTotals::of(&files),
             files,
+            hosts: vec!["cdn.modrinth.com".into()],
             source_label: "pack".into(),
         }
     }
@@ -676,6 +697,7 @@ mod tests {
         );
         let (header, body) = import_confirm_text(&p);
         assert_eq!(header, "Pack");
+        assert!(body.contains(&tf!("importConfirm.hosts", "cdn.modrinth.com")));
         assert!(body.contains("]  a.jar"), "{body}");
         assert!(body.lines().any(|l| l == "b.jar"), "{body}");
         assert!(!body.contains("x.toml"), "only mods are listed");
@@ -689,6 +711,18 @@ mod tests {
                 .1
                 .contains(t!("importConfirm.empty").as_ref())
         );
+    }
+
+    #[test]
+    fn rows_name_where_a_file_goes_and_whether_it_comes_from_the_archive() {
+        let mut bundled = file("mods/extra/b.jar", 0);
+        bundled.from_archive = true;
+        assert_eq!(import_confirm_row(&file("mods/a.jar", 0)), "a.jar");
+        assert_eq!(
+            import_confirm_row(&bundled),
+            tf!("importConfirm.row.fromArchive", "extra/b.jar")
+        );
+        assert_eq!(import_confirm_hosts(&[]), None);
     }
 
     #[test]
@@ -709,6 +743,7 @@ mod tests {
         assert_eq!(header, "pack.zip");
         assert_eq!(body, t!("importConfirm.unavailable"));
         deferred.has_details = true;
+        deferred.source_label = String::new();
         assert_eq!(
             import_confirm_text(&deferred).0,
             t!("dialog.importConfirm.fallbackName")

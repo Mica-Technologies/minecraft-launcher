@@ -161,6 +161,7 @@ mod tests {
             icon_url: None,
             files: Vec::new(),
             totals: ImportTotals::default(),
+            hosts: Vec::new(),
             source_label: "fabulously-optimized".into(),
         }
     }

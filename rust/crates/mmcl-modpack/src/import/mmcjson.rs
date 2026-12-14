@@ -66,6 +66,16 @@ pub fn stage(paths: &DataPaths, file: &Path) -> Result<PathBuf> {
     Ok(path)
 }
 
+/// The pack manifest in this `.mmcjson` file, for the confirmation (see
+/// [`super::contents::of_manifest`]). Reads only; `None` when it does not read or parse (the
+/// import itself then reports why).
+pub fn read_mmcjson(file: &Path) -> Option<mmcl_manifest::PackManifest> {
+    fs::read(file)
+        .ok()
+        .filter(|b| b.len() as u64 <= mmcl_net::MANIFEST_MAX_BYTES)
+        .and_then(|b| mmcl_manifest::PackManifest::parse(&String::from_utf8_lossy(&b)).ok())
+}
+
 /// Imports and installs a `.mmcjson` file. Returns its `file:` URL.
 pub async fn import_mmcjson_file(manager: &Arc<ModPackManager>, file: &Path) -> Result<String> {
     let path = stage(manager.paths(), file)?;
