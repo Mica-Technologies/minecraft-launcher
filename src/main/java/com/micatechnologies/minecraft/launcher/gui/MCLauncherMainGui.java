@@ -1267,7 +1267,11 @@ public class MCLauncherMainGui extends MCLauncherAbstractGui
                 // progress GUI that fetchModPackInfo() opens — these methods do their
                 // own logging when the window is null, which is what we want for a
                 // background refresh on the main menu.
-                GameModPackManager.fetchInstalledModPacks( null );
+                // Wait for the network re-check of installed packs (this runs off the FX
+                // thread). Without waiting, the cards below were rebuilt from the cached
+                // manifests before the re-check finished and never again, so a newly
+                // published pack version only showed after a launcher restart.
+                GameModPackManager.fetchInstalledModPacks( null, true );
                 if ( !NetworkUtilities.isOffline() ) {
                     GameModPackManager.fetchAvailableModPacks( null );
                 }
