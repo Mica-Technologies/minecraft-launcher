@@ -181,6 +181,11 @@ pub async fn open_loader(env: &LaunchEnv, pack: &Arc<GameModPack>) -> Result<Arc
         .map(str::trim)
         .filter(|h| !h.is_empty() && *h != "-1")
         .map(str::to_string);
+    // Loader code runs with the user's rights. Without a hash to check it against, it is taken
+    // only from the loaders' own official download hosts.
+    if hash.is_none() && !url.is_empty() && !is_official_loader_url(&url) {
+        return Err(crate::lerr!("modpack.error.loaderNeedsHash", url));
+    }
     let run = PackRun::new(env.clone(), pack.clone(), CancelToken::new());
     Ok(match kind {
         LoaderKind::Forge | LoaderKind::NeoForge => {
@@ -193,6 +198,37 @@ pub async fn open_loader(env: &LaunchEnv, pack: &Arc<GameModPack>) -> Result<Arc
             Arc::new(cleanroom::CleanroomLoader::open(&run, &url, hash.as_deref()).await?)
         }
     })
+}
+
+/// Hosts that serve mod loaders themselves.
+const OFFICIAL_LOADER_HOSTS: [&str; 4] = [
+    "maven.minecraftforge.net",
+    "maven.neoforged.net",
+    "meta.fabricmc.net",
+    "maven.fabricmc.net",
+];
+
+/// Whether a loader installer or profile URL is on a loader's own download site, over https
+/// (no user info, default port): Forge, NeoForge and Fabric's hosts and Cleanroom's GitHub
+/// releases.
+pub fn is_official_loader_url(url: &str) -> bool {
+    let Ok(u) = url::Url::parse(url) else {
+        return false;
+    };
+    if u.scheme() != "https"
+        || !u.username().is_empty()
+        || u.password().is_some()
+        || u.port().is_some_and(|p| p != 443)
+    {
+        return false;
+    }
+    let Some(host) = u.host_str().map(str::to_ascii_lowercase) else {
+        return false;
+    };
+    OFFICIAL_LOADER_HOSTS.contains(&host.as_str())
+        || (host == "github.com"
+            && u.path()
+                .starts_with("/CleanroomMC/Cleanroom/releases/download/"))
 }
 
 /// The [`ModLoaderFactory`] of this crate.
@@ -238,6 +274,37 @@ pub async fn loader_of(
         Some(h) => Ok(Some(h.0.clone())),
         // A loader built by another factory: rebuild one of ours (not memoised).
         None => Ok(Some(open_loader(env, pack).await?)),
+    }
+}
+
+#[cfg(test)]
+mod official_host_tests {
+    use super::is_official_loader_url as ok;
+
+    #[test]
+    fn unhashed_loaders_come_only_from_their_own_sites() {
+        for good in [
+            "https://maven.minecraftforge.net/net/minecraftforge/forge/1.12.2-14.23.5.2860/forge-1.12.2-14.23.5.2860-installer.jar",
+            "https://MAVEN.NEOFORGED.NET/releases/net/neoforged/neoforge/21.1.1/neoforge-21.1.1-installer.jar",
+            "https://meta.fabricmc.net/v2/versions/loader/1.21/0.16.0/profile/json",
+            "https://maven.fabricmc.net:443/x.jar",
+            "https://github.com/CleanroomMC/Cleanroom/releases/download/0.2.4/cleanroom-0.2.4-installer.jar",
+        ] {
+            assert!(ok(good), "{good}");
+        }
+        for bad in [
+            "http://maven.minecraftforge.net/x.jar",
+            "https://maven.minecraftforge.net.example.com/x.jar",
+            "https://user@maven.minecraftforge.net/x.jar",
+            "https://maven.minecraftforge.net:8443/x.jar",
+            "https://github.com/someone/Cleanroom/releases/download/x.jar",
+            "https://github.com/CleanroomMC/Cleanroom/archive/x.jar",
+            "https://packs.example.com/forge-installer.jar",
+            "file:///C:/forge.jar",
+            "not a url",
+        ] {
+            assert!(!ok(bad), "{bad}");
+        }
     }
 }
 

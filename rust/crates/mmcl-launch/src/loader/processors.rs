@@ -153,13 +153,15 @@ struct Declared {
 }
 
 impl Declared {
+    /// Checks a processor jar or classpath entry against the installer profile's SHA-1. One
+    /// the profile gives no SHA-1 for is never run (every real installer declares them all).
     fn verify(&mut self, libs: &Path, rel: &str) -> Result<()> {
-        let Some(Some(sha)) = self.hashes.get(rel) else {
-            return Ok(());
-        };
         if self.verified.contains(rel) {
             return Ok(());
         }
+        let Some(Some(sha)) = self.hashes.get(rel) else {
+            return Err(lerr!("forge.error.processorNoHash", rel));
+        };
         if !sha1_matches(&join_rel(libs, rel), sha) {
             return Err(lerr!("forge.error.processorHashFailed", rel));
         }
@@ -670,8 +672,13 @@ mod tests {
         decl.hashes.insert("a/d.jar".into(), None);
         decl.verify(libs, "a/b.jar").unwrap();
         assert!(decl.verified.contains("a/b.jar"));
-        decl.verify(libs, "a/d.jar").unwrap();
-        decl.verify(libs, "undeclared.jar").unwrap();
+        // Without a declared SHA-1 a processor jar is never run.
+        for unhashed in ["a/d.jar", "undeclared.jar"] {
+            assert_eq!(
+                decl.verify(libs, unhashed).unwrap_err().key(),
+                "forge.error.processorNoHash"
+            );
+        }
         assert_eq!(
             decl.verify(libs, "a/c.jar").unwrap_err().key(),
             "forge.error.processorHashFailed"
