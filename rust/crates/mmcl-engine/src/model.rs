@@ -273,6 +273,8 @@ pub struct PackDetails {
     pub pending_update: Option<PendingUpdateView>,
     pub servers: Vec<ServerView>,
     pub default_server: Option<ServerView>,
+    /// The player switched off joining `default_server` on launch (`disableDefaultServer`).
+    pub default_server_disabled: bool,
     /// The account UUID this pack launches as (its override), if set.
     pub account_override: Option<String>,
     pub always_verify_on_launch: bool,

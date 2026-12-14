@@ -758,20 +758,29 @@ pub fn server_address(s: &ServerView) -> String {
     }
 }
 
-/// The servers to list: the saved favourites, then the pack default when it is not already one
-/// of them. `true` marks the pack default.
-pub fn server_rows(details: &PackDetails) -> Vec<(ServerView, bool)> {
-    let mut rows: Vec<(ServerView, bool)> = details
-        .servers
-        .iter()
-        .cloned()
-        .map(|s| (s, false))
-        .collect();
-    if let Some(d) = &details.default_server {
-        rows.retain(|(s, _)| server_address(s) != server_address(d));
-        rows.insert(0, (d.clone(), true));
-    }
-    rows
+/// One row of the Servers section.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ServerRow {
+    pub server: ServerView,
+    /// The pack's default server (auto-join switch, no Remove); otherwise a saved server.
+    pub is_default: bool,
+}
+
+/// The servers to list, as Java lists them: the pack's default server first, then every saved
+/// server in stored order. A saved server with the default's address stays listed, so it can
+/// still be removed.
+pub fn server_rows(default: Option<&ServerView>, saved: &[ServerView]) -> Vec<ServerRow> {
+    default
+        .map(|d| ServerRow {
+            server: d.clone(),
+            is_default: true,
+        })
+        .into_iter()
+        .chain(saved.iter().map(|s| ServerRow {
+            server: s.clone(),
+            is_default: false,
+        }))
+        .collect()
 }
 
 fn gcd(a: u64, b: u64) -> u64 {
@@ -843,6 +852,7 @@ pub(crate) mod tests {
             pending_update: None,
             servers: vec![],
             default_server: None,
+            default_server_disabled: false,
             account_override: None,
             always_verify_on_launch: false,
             scan_frequency: None,
@@ -1298,19 +1308,27 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn servers_put_the_pack_default_first_without_duplicates() {
+    fn servers_put_the_pack_default_first_and_keep_every_saved_one() {
         let s = |n: &str, h: &str, p: Option<i32>| ServerView {
             name: n.into(),
             host: h.into(),
             port: p,
         };
-        let mut d = details();
-        d.servers = vec![s("A", "a.example", None), s("B", "b.example", Some(25570))];
-        d.default_server = Some(s("Default", "a.example", Some(25565)));
-        let rows = server_rows(&d);
+        let saved = vec![s("A", "a.example", None), s("B", "b.example", Some(25570))];
+        let default = s("Default", "a.example", Some(25565));
+        let rows = server_rows(Some(&default), &saved);
+        assert_eq!(rows.len(), 3);
+        assert!(rows[0].is_default);
+        assert_eq!(rows[0].server, default);
+        // A saved server at the default's address is still listed (and removable).
+        assert!(!rows[1].is_default);
+        assert_eq!(rows[1].server, saved[0]);
+        assert_eq!(server_address(&rows[2].server), "b.example:25570");
+
+        let rows = server_rows(None, &saved);
         assert_eq!(rows.len(), 2);
-        assert!(rows[0].1);
-        assert_eq!(server_address(&rows[1].0), "b.example:25570");
+        assert!(rows.iter().all(|r| !r.is_default));
+        assert!(server_rows(None, &[]).is_empty());
     }
 
     #[test]

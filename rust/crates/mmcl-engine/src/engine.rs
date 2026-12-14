@@ -20,6 +20,7 @@ pub mod net_hooks;
 pub mod official_export;
 mod operations;
 mod optional_mods;
+pub(crate) mod servers;
 pub mod steam;
 
 pub use net_hooks::OfflineHttp;
@@ -871,6 +872,9 @@ impl Engine {
             pending_update,
             servers: pack.server_favorites().iter().map(to_server).collect(),
             default_server: pack.default_server().as_ref().map(to_server),
+            default_server_disabled: mmcl_modpack::sidecar::servers::is_default_server_disabled(
+                &pack.pack_root(),
+            ),
             account_override: self.inner.config.account_override_for_pack(&key),
             always_verify_on_launch: self.inner.config.always_verify_on_launch(&manifest_url),
             scan_frequency: self

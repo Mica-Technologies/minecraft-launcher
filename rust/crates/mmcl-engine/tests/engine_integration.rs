@@ -956,3 +956,56 @@ fn optional_mods_are_switched_in_the_players_config_and_survive_mod_edits() {
         .unwrap();
     assert_eq!(e.optional_mods(&id).unwrap().mods.len(), 3);
 }
+
+#[test]
+fn saved_servers_and_the_auto_join_switch_are_stored_beside_the_pack() {
+    let h = harness(GameMode::Client);
+    let id = create(&h, "Server Pack");
+    let e = h.engine.clone();
+    let root = e
+        .pack_folder(&id, mmcl_engine::PackFolder::Root)
+        .expect("installed");
+
+    let alto = mmcl_engine::parse_server("Alto", "alto.example:8585").unwrap();
+    let beta = mmcl_engine::parse_server("", "beta.example").unwrap();
+    assert_eq!(e.add_server_favorite(&id, &alto).unwrap(), [alto.clone()]);
+    assert_eq!(
+        e.add_server_favorite(&id, &beta).unwrap(),
+        [alto.clone(), beta.clone()]
+    );
+    let text = std::fs::read_to_string(root.join("server-favorites.json")).unwrap();
+    assert_eq!(
+        text,
+        r#"{"favorites":[{"name":"Alto","host":"alto.example","port":8585},{"name":"beta.example","host":"beta.example","port":25565}]}"#
+    );
+
+    e.set_default_server_auto_join(&id, false).unwrap();
+    let i = id.clone();
+    let details = h
+        .run(move |e| Box::pin(async move { e.pack_details(&i).await }))
+        .unwrap();
+    assert!(details.default_server_disabled);
+    assert_eq!(details.servers, [alto.clone(), beta.clone()]);
+
+    // Removing keeps the switch, and an unknown server changes nothing.
+    assert_eq!(
+        e.remove_server_favorite(&id, &alto).unwrap(),
+        [beta.clone()]
+    );
+    assert_eq!(
+        e.remove_server_favorite(&id, &alto).unwrap(),
+        [beta.clone()]
+    );
+    let text = std::fs::read_to_string(root.join("server-favorites.json")).unwrap();
+    assert!(text.contains(r#""disableDefaultServer":true"#), "{text}");
+
+    e.set_default_server_auto_join(&id, true).unwrap();
+    let text = std::fs::read_to_string(root.join("server-favorites.json")).unwrap();
+    assert!(!text.contains("disableDefaultServer"), "{text}");
+
+    let unknown = PackId::new("nope");
+    assert!(matches!(
+        e.add_server_favorite(&unknown, &beta),
+        Err(EngineError::PackNotInstalled(_))
+    ));
+}
