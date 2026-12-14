@@ -8,6 +8,7 @@
 <?import javafx.scene.layout.GridPane?>
 <?import javafx.scene.layout.RowConstraints?>
 <?import javafx.scene.layout.StackPane?>
+<?import javafx.scene.layout.VBox?>
 
 <!--
   ~ Copyright (c) 2021 Mica Technologies
@@ -42,10 +43,13 @@
         <RowConstraints vgrow="ALWAYS" />
     </rowConstraints>
 
-    <!-- Announcement banner -->
-    <Label fx:id="announcement" alignment="CENTER" maxHeight="1.7976931348623157E308" maxWidth="1.7976931348623157E308" minHeight="0.0" styleClass="banner-announcement" text="--" wrapText="true">
-        <graphic><SVGPath styleClass="bannerIcon"><content><LauncherIcons fx:constant="ANNOUNCEMENT"/></content></SVGPath></graphic>
-    </Label>
+    <!-- Announcement banner. The VBox stacks the end-of-life banner (EndOfLifeBanner, added
+         in code) above it. -->
+    <VBox fx:id="bannerStack" maxWidth="1.7976931348623157E308" minHeight="0.0">
+        <Label fx:id="announcement" alignment="CENTER" maxHeight="1.7976931348623157E308" maxWidth="1.7976931348623157E308" minHeight="0.0" styleClass="banner-announcement" text="--" wrapText="true">
+            <graphic><SVGPath styleClass="bannerIcon"><content><LauncherIcons fx:constant="ANNOUNCEMENT"/></content></SVGPath></graphic>
+        </Label>
+    </VBox>
 
     <StackPane fx:id="signInHost" GridPane.rowIndex="1">
         <padding>

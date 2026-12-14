@@ -14,6 +14,7 @@
 <?import javafx.scene.layout.HBox?>
 <?import javafx.scene.layout.Pane?>
 <?import javafx.scene.layout.RowConstraints?>
+<?import javafx.scene.layout.VBox?>
 
 <!--
   ~ Copyright (c) 2026 Mica Technologies
@@ -57,12 +58,15 @@
         <RowConstraints minHeight="52.0" prefHeight="52.0" maxHeight="52.0"/>
     </rowConstraints>
 
-    <!-- Row 1: Announcement banner (below the navbar) -->
-    <Label fx:id="announcement" alignment="CENTER" maxHeight="1.7976931348623157E308"
-           maxWidth="1.7976931348623157E308" minHeight="0.0" styleClass="banner-announcement"
-           text="--" textAlignment="CENTER" wrapText="true" GridPane.rowIndex="1">
-        <graphic><SVGPath styleClass="bannerIcon"><content><LauncherIcons fx:constant="ANNOUNCEMENT"/></content></SVGPath></graphic>
-    </Label>
+    <!-- Row 1: Announcement banner (below the navbar). The VBox stacks the end-of-life
+         banner (EndOfLifeBanner, added in code) above it. -->
+    <VBox fx:id="bannerStack" maxWidth="1.7976931348623157E308" minHeight="0.0" GridPane.rowIndex="1">
+        <Label fx:id="announcement" alignment="CENTER" maxHeight="1.7976931348623157E308"
+               maxWidth="1.7976931348623157E308" minHeight="0.0" styleClass="banner-announcement"
+               text="--" textAlignment="CENTER" wrapText="true">
+            <graphic><SVGPath styleClass="bannerIcon"><content><LauncherIcons fx:constant="ANNOUNCEMENT"/></content></SVGPath></graphic>
+        </Label>
+    </VBox>
 
     <!-- Row 0: Top navbar — brand + help only. The search/type/status/sort filters
          moved to their own row (Row 2) so they no longer reach the horizontal centre,
