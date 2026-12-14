@@ -203,7 +203,18 @@ fn build_webview(
     let on_navigation = move |url: String| -> bool {
         match nav_watcher.decide(&url) {
             NavDecision::Allow => true,
-            NavDecision::Block => false,
+            NavDecision::Block => {
+                if !nav_watcher.is_done() {
+                    tracing::info!(
+                        "{}",
+                        mmcl_i18n::tf!(
+                            "signInHelper.log.navigationBlocked",
+                            crate::capture::host_for_log(&url).as_str()
+                        )
+                    );
+                }
+                false
+            }
             NavDecision::Capture(captured) => {
                 let _ = nav_proxy.send_event(HelperEvent::Redirect(captured));
                 false
@@ -245,6 +256,8 @@ fn build_webview(
         .with_on_page_load_handler(on_page_load)
         .with_initialization_script(page::READY_SCRIPT)
         .with_ipc_handler(on_ipc)
+        // Nothing is saved from the sign-in page.
+        .with_download_started_handler(|_url, _path| false)
         .with_new_window_req_handler(|_url, _features| {
             // Help and legal links would open a second, unmanaged window; the flow stays in one.
             tracing::debug!("{}", mmcl_i18n::t!("signInHelper.log.popupBlocked"));

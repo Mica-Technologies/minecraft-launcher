@@ -6,6 +6,10 @@
 //! Delivery paths: argv at cold start (queued until the main screen shows), the
 //! single-instance IPC payload, and GPUI's `on_open_urls` (macOS).
 
+use std::cell::RefCell;
+use std::collections::VecDeque;
+use std::time::{Duration, Instant};
+
 use gpui::{App, AsyncApp};
 use mmcl_engine::{Engine, PackId, PackSummary};
 use mmcl_i18n::{t, tf};
@@ -13,6 +17,81 @@ use mmcl_ui::Question;
 use mmcl_ui_kit::dialogs::Answer;
 use mmcl_ui_kit::notify;
 use mmcl_util::deeplink::{self, DeepLink, InstallUrlVerdict};
+
+/// An identical link arriving again within this time is ignored.
+pub const DUPLICATE_WINDOW: Duration = Duration::from_secs(10);
+/// After a link is taken, any other link within this time is ignored, so a burst of links
+/// brings at most one question.
+pub const MIN_GAP: Duration = Duration::from_secs(3);
+/// How many recent links are remembered for [`DUPLICATE_WINDOW`].
+const REMEMBERED_LINKS: usize = 16;
+
+/// Which links are taken: identical links are dropped within [`DUPLICATE_WINDOW`], any link
+/// within [`MIN_GAP`] of the last one taken, and a link that would ask while another link's
+/// question is still open.
+#[derive(Debug, Default)]
+pub struct LinkGate {
+    recent: VecDeque<(String, Instant)>,
+    last_taken: Option<Instant>,
+    asking: bool,
+}
+
+impl LinkGate {
+    /// Whether `uri`, arriving at `now`, is taken; a taken link is remembered.
+    pub fn admit(&mut self, uri: &str, now: Instant) -> bool {
+        self.recent
+            .retain(|(_, at)| now.saturating_duration_since(*at) < DUPLICATE_WINDOW);
+        let duplicate = self.recent.iter().any(|(u, _)| u == uri);
+        let too_soon = self
+            .last_taken
+            .is_some_and(|at| now.saturating_duration_since(at) < MIN_GAP);
+        if duplicate || too_soon {
+            return false;
+        }
+        self.last_taken = Some(now);
+        self.recent.push_back((uri.to_string(), now));
+        while self.recent.len() > REMEMBERED_LINKS {
+            self.recent.pop_front();
+        }
+        true
+    }
+
+    /// Claims the one deep-link question; `false` while another is open.
+    pub fn begin_question(&mut self) -> bool {
+        !std::mem::replace(&mut self.asking, true)
+    }
+
+    /// Releases the deep-link question.
+    pub fn end_question(&mut self) {
+        self.asking = false;
+    }
+}
+
+thread_local! {
+    // Links are handled on the GUI thread only.
+    static GATE: RefCell<LinkGate> = RefCell::new(LinkGate::default());
+}
+
+/// The open deep-link question; dropping it lets the next link ask again, on every path out.
+struct QuestionSlot;
+
+impl QuestionSlot {
+    /// The slot, or `None` (logged, nothing focused) while another link's question is open.
+    fn take(action: &str) -> Option<QuestionSlot> {
+        if GATE.with(|g| g.borrow_mut().begin_question()) {
+            Some(QuestionSlot)
+        } else {
+            tracing::info!("{}", tf!("log.uriHandler.linkIgnored", action));
+            None
+        }
+    }
+}
+
+impl Drop for QuestionSlot {
+    fn drop(&mut self) {
+        GATE.with(|g| g.borrow_mut().end_question());
+    }
+}
 
 /// Handles one launcher URI (steps 1 to 6 of `handle`), then runs the action on the GUI.
 pub fn handle(uri: &str, engine: &Engine, cx: &mut App) {
@@ -32,6 +111,10 @@ pub fn handle(uri: &str, engine: &Engine, cx: &mut App) {
             return;
         }
     };
+    if !GATE.with(|g| g.borrow_mut().admit(uri.trim(), Instant::now())) {
+        tracing::info!("{}", tf!("log.uriHandler.linkIgnored", link.action()));
+        return;
+    }
     let params = deeplink::parse_raw(uri)
         .map(|r| {
             let mut keys: Vec<String> = r.params.into_keys().collect();
@@ -80,12 +163,14 @@ pub fn find_by_url(url: &str, installed: &[PackSummary]) -> Option<PackSummary> 
         .cloned()
 }
 
+/// The name a question shows for `p`, cleaned of controls and direction characters.
 fn display_name(p: &PackSummary) -> String {
-    if p.friendly_name.trim().is_empty() {
-        p.name.clone()
+    let name = if p.friendly_name.trim().is_empty() {
+        &p.name
     } else {
-        p.friendly_name.clone()
-    }
+        &p.friendly_name
+    };
+    mmcl_util::untrusted::value(name)
 }
 
 async fn add(url: String, engine: Engine, cx: &mut AsyncApp) {
@@ -211,6 +296,9 @@ pub fn join_launch_header(name: &str, url: &str) -> String {
 
 /// Asks before starting a pack from a join link, naming the host its manifest comes from.
 async fn confirm_join_launch(name: &str, url: &str, cx: &mut AsyncApp) -> bool {
+    let Some(_slot) = QuestionSlot::take("join") else {
+        return false;
+    };
     cx.update(mmcl_ui::shell::request_focus);
     let q = Question::new(
         t!("dialog.uri.confirmLaunch.title"),
@@ -218,7 +306,8 @@ async fn confirm_join_launch(name: &str, url: &str, cx: &mut AsyncApp) -> bool {
         t!("dialog.uri.confirmLaunch.body"),
         t!("dialog.uri.confirmLaunch.button.launch"),
         t!("dialog.button.cancel"),
-    );
+    )
+    .enter_cancels();
     let ok = mmcl_ui::dialogs::ask(cx, &q, None).await == Answer::Primary;
     if !ok {
         tracing::info!("{}", tf!("log.uriHandler.userDeclinedLaunch", name));
@@ -353,6 +442,9 @@ async fn confirm_launch(name: &str, cx: &mut AsyncApp) -> bool {
     } else {
         name.to_string()
     };
+    let Some(_slot) = QuestionSlot::take("play") else {
+        return false;
+    };
     cx.update(mmcl_ui::shell::request_focus);
     let q = Question::new(
         t!("dialog.uri.confirmLaunch.title"),
@@ -360,7 +452,8 @@ async fn confirm_launch(name: &str, cx: &mut AsyncApp) -> bool {
         t!("dialog.uri.confirmLaunch.body"),
         t!("dialog.uri.confirmLaunch.button.launch"),
         t!("dialog.button.cancel"),
-    );
+    )
+    .enter_cancels();
     let ok = mmcl_ui::dialogs::ask(cx, &q, None).await == Answer::Primary;
     if !ok {
         tracing::info!(
@@ -385,6 +478,14 @@ async fn confirm_install_url(url: &str, header_key: &str, cx: &mut AsyncApp) -> 
             false
         }
         InstallUrlVerdict::RequireConfirmation => {
+            let action = if header_key.ends_with("headerJoin") {
+                "join"
+            } else {
+                "add"
+            };
+            let Some(_slot) = QuestionSlot::take(action) else {
+                return false;
+            };
             cx.update(mmcl_ui::shell::request_focus);
             let q = Question::new(
                 t!("dialog.uri.confirmInstall.title"),
@@ -395,7 +496,8 @@ async fn confirm_install_url(url: &str, header_key: &str, cx: &mut AsyncApp) -> 
                 ),
                 t!("dialog.uri.confirmInstall.button.install"),
                 t!("dialog.button.cancel"),
-            );
+            )
+            .enter_cancels();
             let ok = mmcl_ui::dialogs::ask(cx, &q, None).await == Answer::Primary;
             if !ok {
                 tracing::info!("{}", tf!("log.uriHandler.userDeclinedInstall", url));
@@ -413,6 +515,55 @@ mod tests {
         let mut p = crate::server::tests_support::pack(name, friendly, false);
         p.manifest_url = url.map(str::to_string);
         p
+    }
+
+    #[test]
+    fn a_burst_of_links_brings_one() {
+        let mut gate = LinkGate::default();
+        let t0 = Instant::now();
+        let taken = (0..10)
+            .filter(|i| gate.admit("mmcl://play?name=Pack", t0 + Duration::from_millis(100 * i)))
+            .count();
+        assert_eq!(taken, 1);
+        // Different links in the same burst are coalesced too.
+        let mut gate = LinkGate::default();
+        let taken = (0..10)
+            .filter(|i| {
+                gate.admit(
+                    &format!("mmcl://play?name=P{i}"),
+                    t0 + Duration::from_millis(50 * i),
+                )
+            })
+            .count();
+        assert_eq!(taken, 1);
+    }
+
+    #[test]
+    fn an_identical_link_waits_out_the_duplicate_window() {
+        let mut gate = LinkGate::default();
+        let t0 = Instant::now();
+        let link = "mmcl://join?vanilla=1.20.1";
+        assert!(gate.admit(link, t0));
+        assert!(!gate.admit(link, t0 + MIN_GAP + Duration::from_secs(1)));
+        assert!(gate.admit("mmcl://open", t0 + MIN_GAP + Duration::from_secs(1)));
+        assert!(gate.admit(link, t0 + DUPLICATE_WINDOW + Duration::from_secs(1)));
+    }
+
+    #[test]
+    fn only_one_link_question_is_open_at_a_time() {
+        let mut gate = LinkGate::default();
+        assert!(gate.begin_question());
+        assert!(!gate.begin_question());
+        gate.end_question();
+        assert!(gate.begin_question());
+        gate.end_question();
+        // The slot is released on every way out of the question.
+        {
+            let slot = QuestionSlot::take("play");
+            assert!(slot.is_some());
+            assert!(QuestionSlot::take("play").is_none());
+        }
+        assert!(QuestionSlot::take("play").is_some());
     }
 
     #[test]

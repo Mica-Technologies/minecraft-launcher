@@ -52,6 +52,9 @@ pub enum ConfigError {
     /// `--redirect-prefix` is not an `https` address with a host.
     #[error("the redirect prefix is not an https address: {0}")]
     InvalidRedirectPrefix(String),
+    /// `--url` or `--redirect-prefix` is not on Microsoft's sign-in hosts.
+    #[error("the address is not one of Microsoft's sign-in addresses: {0}")]
+    HostNotAllowed(String),
 }
 
 impl ConfigError {
@@ -61,6 +64,7 @@ impl ConfigError {
             ConfigError::MissingUrl => "signInHelper.log.missingUrl",
             ConfigError::InvalidUrl(_) => "signInHelper.log.invalidUrl",
             ConfigError::InvalidRedirectPrefix(_) => "signInHelper.log.invalidPrefix",
+            ConfigError::HostNotAllowed(_) => "signInHelper.log.hostNotAllowed",
         }
     }
 
@@ -68,7 +72,9 @@ impl ConfigError {
     pub fn localized(&self) -> String {
         match self {
             ConfigError::MissingUrl => mmcl_i18n::t!(self.message_key()).into_owned(),
-            ConfigError::InvalidUrl(v) | ConfigError::InvalidRedirectPrefix(v) => {
+            ConfigError::InvalidUrl(v)
+            | ConfigError::InvalidRedirectPrefix(v)
+            | ConfigError::HostNotAllowed(v) => {
                 mmcl_i18n::tf!(self.message_key(), v.as_str())
             }
         }
@@ -103,10 +109,16 @@ impl HelperConfig {
         if !is_https_url(&login_url) {
             return Err(ConfigError::InvalidUrl(login_url));
         }
+        if !crate::capture::is_sign_in_address(&login_url) {
+            return Err(ConfigError::HostNotAllowed(login_url));
+        }
         let redirect_prefix =
             non_blank(&args.redirect_prefix).unwrap_or_else(|| DEFAULT_REDIRECT_PREFIX.to_string());
         if !is_https_url(&redirect_prefix) {
             return Err(ConfigError::InvalidRedirectPrefix(redirect_prefix));
+        }
+        if !crate::capture::is_sign_in_address(&redirect_prefix) {
+            return Err(ConfigError::HostNotAllowed(redirect_prefix));
         }
         Ok(HelperConfig {
             login_url,
@@ -201,10 +213,28 @@ mod tests {
     }
 
     #[test]
+    fn only_microsofts_sign_in_addresses_are_opened_or_awaited() {
+        assert_eq!(
+            HelperConfig::from_args(&args(Some("https://evil.example/oauth20_authorize.srf"))),
+            Err(ConfigError::HostNotAllowed(
+                "https://evil.example/oauth20_authorize.srf".into()
+            ))
+        );
+        let mut a = args(Some(LOGIN));
+        a.redirect_prefix = Some("https://example.test/done".into());
+        assert_eq!(
+            HelperConfig::from_args(&a),
+            Err(ConfigError::HostNotAllowed(
+                "https://example.test/done".into()
+            ))
+        );
+    }
+
+    #[test]
     fn parent_values_override_the_defaults_and_blanks_do_not() {
         let a = MsaSigninArgs {
             login_url: Some(format!("  {LOGIN} ")),
-            redirect_prefix: Some("https://example.test/done".into()),
+            redirect_prefix: Some("https://login.live.com/done".into()),
             title: Some("Add an account".into()),
             user_agent: Some("  ".into()),
             locale: Some("de-DE".into()),
@@ -212,7 +242,7 @@ mod tests {
         };
         let cfg = HelperConfig::from_args(&a).unwrap();
         assert_eq!(cfg.login_url, LOGIN);
-        assert_eq!(cfg.redirect_prefix, "https://example.test/done");
+        assert_eq!(cfg.redirect_prefix, "https://login.live.com/done");
         assert_eq!(cfg.title.as_deref(), Some("Add an account"));
         assert_eq!(cfg.window_title(), "Add an account");
         assert_eq!(cfg.user_agent, DEFAULT_USER_AGENT);
@@ -243,6 +273,7 @@ mod tests {
             ConfigError::MissingUrl,
             ConfigError::InvalidUrl("x".into()),
             ConfigError::InvalidRedirectPrefix("y".into()),
+            ConfigError::HostNotAllowed("z".into()),
         ] {
             assert!(
                 mmcl_i18n::english(e.message_key()).is_some(),

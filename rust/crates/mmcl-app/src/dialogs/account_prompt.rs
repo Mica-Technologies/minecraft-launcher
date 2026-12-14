@@ -119,7 +119,10 @@ pub fn question_for(prompt: &AccountPrompt) -> Option<Question> {
         )),
         AccountPrompt::SignInAgain { account_name } => Some(Question::new(
             t!("launch.account.needsSignIn.title"),
-            tf!("launch.account.needsSignIn.header", account_name.as_str()),
+            tf!(
+                "launch.account.needsSignIn.header",
+                mmcl_util::untrusted::value(account_name).as_str()
+            ),
             t!("launch.account.needsSignIn.body"),
             t!("settings.accounts.signInAgain"),
             t!("dialog.button.cancel"),

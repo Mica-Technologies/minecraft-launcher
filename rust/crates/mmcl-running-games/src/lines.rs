@@ -15,6 +15,31 @@ use gpui::SharedString;
 
 use crate::trim;
 
+/// The longest row the view keeps, in bytes; a longer line is cut on a char boundary and ends
+/// with `…`. The session's log file keeps the whole line. Rows are laid out whole, so this
+/// also bounds the text shaping a row costs.
+pub const MAX_ROW_BYTES: usize = 8 * 1024;
+/// The most text the view keeps, in bytes, whatever the line cap (unlimited included).
+pub const MAX_VIEW_BYTES: usize = 8 * 1024 * 1024;
+/// Where a view over [`MAX_VIEW_BYTES`] is cut back to, so a busy game does not trim on
+/// every batch.
+pub const TRIMMED_VIEW_BYTES: usize = MAX_VIEW_BYTES / 4 * 3;
+
+/// `line` cut to [`MAX_ROW_BYTES`] (an ellipsis marks the cut).
+pub fn fit_row(line: SharedString) -> SharedString {
+    if line.len() <= MAX_ROW_BYTES {
+        return line;
+    }
+    let mut end = MAX_ROW_BYTES - '\u{2026}'.len_utf8();
+    while !line.is_char_boundary(end) {
+        end -= 1;
+    }
+    let mut cut = String::with_capacity(end + 3);
+    cut.push_str(&line[..end]);
+    cut.push('\u{2026}');
+    cut.into()
+}
+
 /// Splits on `'\n'`. A final `'\n'` ends the last line (no trailing empty line); a `'\r'` right
 /// before a `'\n'` (or at the very end) is dropped. `None` and `""` give no lines.
 pub fn split_lines(text: Option<&str>) -> Vec<String> {
@@ -189,6 +214,8 @@ pub enum SelectMode {
 #[derive(Debug, Default, Clone)]
 pub struct LogLines {
     lines: VecDeque<SharedString>,
+    /// The bytes of every line held.
+    bytes: usize,
     current: Option<Match>,
     selection: BTreeSet<usize>,
     anchor: Option<usize>,
@@ -232,31 +259,76 @@ impl LogLines {
         self.selection.iter().copied().collect()
     }
 
-    /// Replaces every line with the lines of `text`; clears the match and the selection.
+    /// The bytes of text held.
+    pub fn byte_len(&self) -> usize {
+        self.bytes
+    }
+
+    /// Replaces every line with the lines of `text` (each cut to [`MAX_ROW_BYTES`], and only
+    /// the end kept past [`MAX_VIEW_BYTES`]); clears the match and the selection.
     pub fn set_text(&mut self, text: &str) {
         self.current = None;
         self.clear_selection();
-        self.lines = split_lines(Some(text))
-            .into_iter()
-            .map(SharedString::from)
-            .collect();
+        self.lines.clear();
+        self.bytes = 0;
+        for line in split_lines(Some(text)) {
+            self.push(line.into());
+        }
+        self.drop_front(self.over_byte_cap());
     }
 
-    /// Appends lines, then trims the front past the cap's slack ([`trim::display_lines_to_drop`]).
-    /// The match and the selection move with their lines (and go when their line is dropped).
-    /// Returns how many lines were dropped.
+    fn push(&mut self, line: SharedString) {
+        let line = fit_row(line);
+        self.bytes += line.len();
+        self.lines.push_back(line);
+    }
+
+    /// How many front lines to drop to bring the view back under [`TRIMMED_VIEW_BYTES`] once
+    /// it is past [`MAX_VIEW_BYTES`]; 0 while it is within the cap.
+    fn over_byte_cap(&self) -> usize {
+        if self.bytes <= MAX_VIEW_BYTES {
+            return 0;
+        }
+        let mut left = self.bytes;
+        let mut n = 0;
+        for line in &self.lines {
+            if left <= TRIMMED_VIEW_BYTES {
+                break;
+            }
+            left -= line.len();
+            n += 1;
+        }
+        n
+    }
+
+    /// Appends lines (each cut to [`MAX_ROW_BYTES`]), then trims the front past the cap's slack
+    /// ([`trim::display_lines_to_drop`]) and past [`MAX_VIEW_BYTES`]. The match and the
+    /// selection move with their lines (and go when their line is dropped). Returns how many
+    /// lines were dropped from the front of the lines held plus the ones added.
     pub fn append<I, S>(&mut self, added: I, max_lines: i32) -> usize
     where
         I: IntoIterator<Item = S>,
         S: Into<SharedString>,
     {
-        self.lines.extend(added.into_iter().map(Into::into));
+        for line in added {
+            self.push(line.into());
+        }
         let count = i32::try_from(self.lines.len()).unwrap_or(i32::MAX);
-        let dropped = usize::try_from(trim::display_lines_to_drop(count, max_lines)).unwrap_or(0);
+        let by_count = usize::try_from(trim::display_lines_to_drop(count, max_lines)).unwrap_or(0);
+        let dropped = self.drop_front(by_count);
+        dropped + self.drop_front(self.over_byte_cap())
+    }
+
+    /// Drops up to `n` lines from the front, moving the match and the selection with their
+    /// lines. Returns how many were dropped.
+    fn drop_front(&mut self, n: usize) -> usize {
+        let dropped = n.min(self.lines.len());
         if dropped == 0 {
             return 0;
         }
-        self.lines.drain(..dropped.min(self.lines.len()));
+        for line in self.lines.drain(..dropped) {
+            self.bytes -= line.len();
+        }
         self.current = self
             .current
             .and_then(|m| m.line.checked_sub(dropped).map(|line| Match { line, ..m }));
@@ -557,6 +629,61 @@ mod tests {
         assert!(log.append(lots, 100) > 0);
         assert_eq!(log.current_match(), None);
         assert!(log.selected_rows().is_empty());
+    }
+
+    #[test]
+    fn long_lines_are_cut_to_the_row_cap() {
+        let mut log = LogLines::new();
+        let long = "é".repeat(MAX_ROW_BYTES);
+        log.append([long, "short".to_string()], 10_000);
+        let row = log.line(0).unwrap();
+        assert!(row.len() <= MAX_ROW_BYTES, "{}", row.len());
+        assert!(row.ends_with('\u{2026}'));
+        assert_eq!(log.line(1).map(|s| s.as_ref()), Some("short"));
+        assert_eq!(log.byte_len(), row.len() + 5);
+        assert_eq!(fit_row("ok".into()).as_ref(), "ok");
+    }
+
+    #[test]
+    fn the_view_stays_under_its_byte_cap_whatever_the_line_cap() {
+        for max_lines in [10_000, 0] {
+            let mut log = LogLines::new();
+            let mut held = 0usize;
+            for _ in 0..50 {
+                // A game printing 1 MiB lines.
+                let before = log.len();
+                let dropped = log.append(["x".repeat(1024 * 1024)], max_lines);
+                held = held + 1 - dropped;
+                assert_eq!(log.len(), held);
+                assert!(log.len() <= before + 1);
+                assert!(log.byte_len() <= MAX_VIEW_BYTES, "{}", log.byte_len());
+            }
+            // Many ordinary lines in one batch, past the byte cap: the newest stay.
+            let batch: Vec<String> = (0..200_000).map(|i| format!("{i:0>60}")).collect();
+            log.append(batch, max_lines);
+            assert!(log.byte_len() <= MAX_VIEW_BYTES);
+            assert_eq!(
+                log.line(log.len() - 1).map(|s| s.to_string()),
+                Some(format!("{:0>60}", 199_999))
+            );
+            let total: usize = (0..log.len()).map(|i| log.line(i).unwrap().len()).sum();
+            assert_eq!(total, log.byte_len());
+        }
+    }
+
+    #[test]
+    fn set_text_keeps_the_end_within_the_caps() {
+        let mut log = LogLines::new();
+        let text: String = (0..20_000).map(|i| format!("{i:0>1000}\n")).collect();
+        log.set_text(&text);
+        assert!(log.byte_len() <= MAX_VIEW_BYTES);
+        assert_eq!(
+            log.line(log.len() - 1).map(|s| s.to_string()),
+            Some(format!("{:0>1000}", 19_999))
+        );
+        log.set_text(&"y".repeat(MAX_ROW_BYTES * 3));
+        assert_eq!(log.len(), 1);
+        assert!(log.byte_len() <= MAX_ROW_BYTES);
     }
 
     #[test]

@@ -18,7 +18,10 @@ mod device_code;
 mod wam;
 mod webview;
 
-pub use callback::{BROWSER_USER_AGENT, Callback, login_url, login_url_for, parse_callback};
+pub use callback::{
+    BROWSER_USER_AGENT, Callback, login_url, login_url_for, login_url_with_state, new_state,
+    parse_callback,
+};
 pub use device_code::{DeviceCodeFlow, DeviceCodePrompt, PromptCallback};
 pub use wam::{
     WAM_AUTHORITY, WAM_PROVIDER_ID, WamFlow, WamPrompt, WamRequestSpec, WamToken,
@@ -42,9 +45,13 @@ pub enum SignInError {
     /// The user closed the window, cancelled or declined on Microsoft's page.
     #[error("sign-in was cancelled")]
     Cancelled,
-    /// Microsoft's page reported an error (its `error_description`).
+    /// Microsoft's page reported an error (its `error_description`, for the log only: the
+    /// message shown is fixed).
     #[error("Microsoft did not complete the sign-in")]
     Denied(String),
+    /// The redirect's `state` was not the one this sign-in sent: the code is not used.
+    #[error("the sign-in result did not belong to this sign-in")]
+    StateMismatch,
     /// The device code expired before it was used.
     #[error("the device code expired")]
     DeviceCodeExpired,
@@ -80,6 +87,7 @@ impl SignInError {
         match self {
             SignInError::Cancelled => "Cancelled",
             SignInError::Denied(_) => "Denied",
+            SignInError::StateMismatch => "StateMismatch",
             SignInError::DeviceCodeExpired => "DeviceCodeExpired",
             SignInError::DeviceCodeDeclined => "DeviceCodeDeclined",
             SignInError::HelperUnavailable => "HelperUnavailable",
@@ -94,7 +102,7 @@ impl SignInError {
     pub fn l10n_key(&self) -> &'static str {
         match self {
             SignInError::Cancelled => "signIn.error.cancelled",
-            SignInError::Denied(_) => "signIn.error.denied",
+            SignInError::Denied(_) | SignInError::StateMismatch => "signIn.error.denied",
             SignInError::DeviceCodeExpired => "signIn.error.deviceCodeExpired",
             SignInError::DeviceCodeDeclined => "signIn.error.deviceCodeDeclined",
             SignInError::HelperUnavailable => "signIn.error.helperUnavailable",
@@ -111,9 +119,7 @@ impl SignInError {
     /// The localized message.
     pub fn message(&self) -> String {
         match self {
-            SignInError::Denied(d) | SignInError::WamFailed(d) => {
-                mmcl_i18n::tf!(self.l10n_key(), d.as_str())
-            }
+            SignInError::WamFailed(d) => mmcl_i18n::tf!(self.l10n_key(), d.as_str()),
             _ => mmcl_i18n::t!(self.l10n_key()).into_owned(),
         }
     }

@@ -11,7 +11,7 @@ use gpui::{AnyWindowHandle, App, AsyncApp};
 use mmcl_ui_kit::dialogs as kit;
 
 pub use mmcl_ui_kit::dialogs::{
-    Answer, ButtonRole, DialogButton, DialogLevel, DialogSpec, sanitize_multiline,
+    Answer, ButtonRole, DialogButton, DialogLevel, DialogSpec, EnterKey, sanitize_multiline,
     sanitize_single_line,
 };
 
@@ -28,6 +28,8 @@ pub struct Question {
     pub primary: String,
     /// Second button (when it reads "Cancel" it is the cancel button).
     pub secondary: String,
+    /// What Enter does.
+    pub enter: EnterKey,
 }
 
 impl Question {
@@ -45,7 +47,15 @@ impl Question {
             body: body.into(),
             primary: primary.into(),
             secondary: secondary.into(),
+            enter: EnterKey::FirstButton,
         }
+    }
+
+    /// Enter cancels this question instead of choosing the first button: for a question that
+    /// something outside the launcher (a link) raised.
+    pub fn enter_cancels(mut self) -> Self {
+        self.enter = EnterKey::Cancel;
+        self
     }
 }
 
@@ -61,7 +71,7 @@ fn owner(cx: &AsyncApp, owner: Option<AnyWindowHandle>) -> Option<AnyWindowHandl
 /// `showQuestionMessage`.
 pub async fn ask(cx: &AsyncApp, q: &Question, window: Option<AnyWindowHandle>) -> Answer {
     let window = owner(cx, window);
-    kit::ask(
+    kit::ask_with(
         cx,
         &q.title,
         &q.header,
@@ -69,6 +79,7 @@ pub async fn ask(cx: &AsyncApp, q: &Question, window: Option<AnyWindowHandle>) -
         &q.primary,
         &q.secondary,
         window,
+        q.enter,
     )
     .await
 }
@@ -76,7 +87,7 @@ pub async fn ask(cx: &AsyncApp, q: &Question, window: Option<AnyWindowHandle>) -
 /// `showQuestionMessageMultiline`.
 pub async fn ask_multiline(cx: &AsyncApp, q: &Question, window: Option<AnyWindowHandle>) -> Answer {
     let window = owner(cx, window);
-    kit::ask_multiline(
+    kit::ask_multiline_with(
         cx,
         &q.title,
         &q.header,
@@ -84,6 +95,7 @@ pub async fn ask_multiline(cx: &AsyncApp, q: &Question, window: Option<AnyWindow
         &q.primary,
         &q.secondary,
         window,
+        q.enter,
     )
     .await
 }

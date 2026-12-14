@@ -313,10 +313,12 @@ pub fn summarize_arguments(arguments: &[(String, String)]) -> String {
     lines.join("\n")
 }
 
-/// The Java dialog sanitizer: base redaction, line breaks to spaces, whitespace runs squeezed,
-/// trimmed, cut to [`MAX_BODY_CHARS`].
+/// The Java dialog sanitizer: controls, direction overrides and invisible format characters
+/// removed, base redaction, line breaks to spaces, whitespace runs squeezed, trimmed, cut to
+/// [`MAX_BODY_CHARS`].
 pub fn sanitize_single_line(s: &str) -> String {
-    let redacted = mmcl_log::redact(s);
+    let cleaned = mmcl_util::untrusted::display_line(s, usize::MAX);
+    let redacted = mmcl_log::redact(&cleaned);
     let squeezed = redacted.split_whitespace().collect::<Vec<_>>().join(" ");
     if squeezed.chars().count() > MAX_BODY_CHARS {
         let mut out: String = squeezed.chars().take(MAX_BODY_CHARS - 1).collect();
@@ -380,6 +382,10 @@ mod tests {
     fn sanitizer_redacts_squeezes_and_bounds() {
         let s = sanitize_single_line("a\r\n\n  b\t--accessToken abc.def");
         assert_eq!(s, "a b --accessToken [REDACTED]");
+        assert_eq!(
+            sanitize_single_line("tool\u{202e}gpj.exe\u{2066}x"),
+            "toolgpj.exex"
+        );
         let long = sanitize_single_line(&"z ".repeat(1000));
         assert_eq!(long.chars().count(), MAX_BODY_CHARS);
         assert!(long.ends_with('\u{2026}'));

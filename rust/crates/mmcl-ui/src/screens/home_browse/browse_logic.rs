@@ -476,7 +476,11 @@ pub const CONFIRM_MOD_ROWS: usize = 40;
 
 /// The import-confirm subtitle (`Version · Minecraft · loader`, each when known).
 pub fn import_confirm_subtitle(p: &mmcl_engine::ImportPreview) -> String {
-    let known = |v: &Option<String>| v.clone().filter(|v| !v.trim().is_empty());
+    let known = |v: &Option<String>| {
+        v.as_deref()
+            .map(mmcl_util::untrusted::value)
+            .filter(|v| !v.is_empty())
+    };
     let mut parts = Vec::new();
     if let Some(v) = known(&p.pack_version) {
         parts.push(tf!("importConfirm.meta.version", v));
@@ -551,7 +555,7 @@ pub fn import_confirm_archive_summary(p: &mmcl_engine::ImportPreview) -> Option<
 /// unknown). A mod shows its path below `mods`, any other file its path in the pack folder,
 /// and a file copied out of the imported archive or folder (not downloaded) says so.
 pub fn import_confirm_row(f: &mmcl_engine::ImportFileView) -> String {
-    let name = f.path.strip_prefix("mods/").unwrap_or(&f.path);
+    let name = mmcl_util::untrusted::value(f.path.strip_prefix("mods/").unwrap_or(&f.path));
     let row = if f.size > 0 {
         let size = mmcl_util::units::bytes(i64::try_from(f.size).unwrap_or(i64::MAX));
         format!("[{size}]  {name}")
@@ -577,13 +581,15 @@ pub fn import_confirm_hosts(hosts: &[String]) -> Option<String> {
 pub fn import_confirm_text(p: &mmcl_engine::ImportPreview) -> (String, String) {
     let header = p
         .pack_name
-        .clone()
-        .filter(|n| !n.trim().is_empty())
+        .as_deref()
+        .map(mmcl_util::untrusted::value)
+        .filter(|n| !n.is_empty())
         .unwrap_or_else(|| {
-            if p.source_label.trim().is_empty() {
+            let label = mmcl_util::untrusted::value(&p.source_label);
+            if label.is_empty() {
                 t!("dialog.importConfirm.fallbackName").into_owned()
             } else {
-                p.source_label.clone()
+                label
             }
         });
     let mut lines = Vec::new();

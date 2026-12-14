@@ -180,9 +180,7 @@ impl EngineError {
                 AuthOutcome::XboxRestricted(x) => vec![x.to_string()],
                 _ => Vec::new(),
             },
-            EngineError::SignIn(SignInError::Denied(d) | SignInError::WamFailed(d)) => {
-                vec![d.clone()]
-            }
+            EngineError::SignIn(SignInError::WamFailed(d)) => vec![d.clone()],
             EngineError::Modpack(e) => e.args(),
             EngineError::Runtime(e) => e.l10n_args(),
             EngineError::Config(e) => vec![e.to_string()],

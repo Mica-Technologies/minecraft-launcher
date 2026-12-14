@@ -11,8 +11,10 @@
 //! - In a window whose root is gpui-component's `Root` the dialog is an in-window, themed
 //!   gpui-component `Dialog` (solid launcher surface, Esc = the cancel role). Any other window
 //!   falls back to the platform prompt (`window.prompt`), which is native and unthemed.
-//! - Caller text is sanitized ([`sanitize_single_line`] / [`sanitize_multiline`]): redacted,
-//!   whitespace-normalised and length-capped.
+//! - Caller text is sanitized ([`sanitize_single_line`] / [`sanitize_multiline`]): controls,
+//!   direction overrides and invisible format characters removed, redacted,
+//!   whitespace-normalised and length-capped. Titles and headers of every dialog are cleaned
+//!   the same way and kept on one line ([`with_clean_title_and_header`]).
 
 use crate::rtl::Direction as _;
 use std::cell::RefCell;
@@ -34,6 +36,7 @@ use mmcl_i18n::{t, tf};
 use crate::scale::{scaled_px, u};
 use crate::sys;
 use crate::theme::{ThemeExt, TypeStyleExt, hsla};
+use mmcl_util::untrusted;
 
 /// Single-line content cap (characters).
 pub const MAX_SINGLE_LINE: usize = 600;
@@ -140,7 +143,7 @@ pub fn sanitize_single_line(s: &str) -> String {
     if s.is_empty() {
         return String::new();
     }
-    let redacted = sys::redact(s);
+    let redacted = sys::redact(&untrusted::display_line(s, usize::MAX));
     let one_line = redacted.split_whitespace().collect::<Vec<_>>().join(" ");
     cap(one_line, MAX_SINGLE_LINE)
 }
@@ -152,7 +155,7 @@ pub fn sanitize_multiline(s: &str) -> String {
     if s.is_empty() {
         return String::new();
     }
-    let redacted = sys::redact(s);
+    let redacted = sys::redact(&untrusted::display_multi_line(s, usize::MAX));
     let normalized = redacted.replace("\r\n", "\n").replace('\r', "\n");
     let trimmed_lines = normalized
         .split('\n')
@@ -330,16 +333,49 @@ fn styled_button(id: usize, button: &DialogButton) -> Button {
     }
 }
 
+/// What the Enter key does in a dialog.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum EnterKey {
+    /// Enter chooses the first button (the usual default).
+    #[default]
+    FirstButton,
+    /// Enter cancels: for a question raised from outside the launcher (a link), where a key
+    /// pressed for another window must never confirm it.
+    Cancel,
+}
+
+/// The button index Enter answers with: the first button, or with [`EnterKey::Cancel`] the
+/// cancel button (`None`, a plain close, when there is none).
+pub fn enter_answer(buttons: &[DialogButton], enter: EnterKey) -> Option<usize> {
+    match enter {
+        EnterKey::FirstButton => (!buttons.is_empty()).then_some(0),
+        EnterKey::Cancel => buttons.iter().position(|b| b.role == ButtonRole::Cancel),
+    }
+}
+
+/// The order the platform prompt lists the buttons in, as indexes into `buttons`. The prompt
+/// makes its first button the default, so with [`EnterKey::Cancel`] the cancel buttons go
+/// first.
+pub fn native_order(buttons: &[DialogButton], enter: EnterKey) -> Vec<usize> {
+    let mut order: Vec<usize> = (0..buttons.len()).collect();
+    if enter == EnterKey::Cancel {
+        order.sort_by_key(|&i| buttons[i].role != ButtonRole::Cancel);
+    }
+    order
+}
+
 fn present_component(
     window: &mut Window,
     cx: &mut App,
     spec: DialogSpec,
+    enter: EnterKey,
     slot: Reply<Option<usize>>,
 ) {
     let cancel = spec
         .buttons
         .iter()
         .position(|b| b.role == ButtonRole::Cancel);
+    let enter_answer = enter_answer(&spec.buttons, enter);
     window.open_dialog(cx, move |dialog: Dialog, _window, cx| {
         let footer = div().flex().dir_row().justify_end().gap(u(8.0)).children(
             spec.buttons.iter().enumerate().map(|(i, b)| {
@@ -352,12 +388,12 @@ fn present_component(
         );
         let on_close = slot.clone();
         let on_enter = slot.clone();
-        let has_buttons = !spec.buttons.is_empty();
         dialog
-            // Enter (the `Confirm` action) chooses the first button; Esc closes (cancel role).
+            // Enter (the `Confirm` action) chooses the first button, or cancels when the
+            // question asks for that; Esc closes (cancel role).
             .on_ok(move |_, _, _| {
-                if has_buttons {
-                    reply(&on_enter, Some(0));
+                if let Some(i) = enter_answer {
+                    reply(&on_enter, Some(i));
                 }
                 true
             })
@@ -383,10 +419,17 @@ fn present_component(
     });
 }
 
-fn present_native(window: &mut Window, cx: &mut App, spec: DialogSpec, slot: Reply<Option<usize>>) {
-    let answers: Vec<PromptButton> = spec
-        .buttons
+fn present_native(
+    window: &mut Window,
+    cx: &mut App,
+    spec: DialogSpec,
+    enter: EnterKey,
+    slot: Reply<Option<usize>>,
+) {
+    let order = native_order(&spec.buttons, enter);
+    let answers: Vec<PromptButton> = order
         .iter()
+        .map(|&i| &spec.buttons[i])
         .map(|b| match b.role {
             ButtonRole::Cancel => PromptButton::Cancel(b.label.clone()),
             ButtonRole::Primary => PromptButton::Ok(b.label.clone()),
@@ -403,10 +446,35 @@ fn present_native(window: &mut Window, cx: &mut App, spec: DialogSpec, slot: Rep
         cx,
     );
     cx.spawn(async move |_| {
-        let index = rx.await.ok();
+        let index = rx.await.ok().and_then(|shown| order.get(shown).copied());
         reply(&slot, index);
     })
     .detach();
+}
+
+/// A dialog title: one line, controls and direction overrides removed, at most
+/// [`untrusted::TITLE_CAP`] characters.
+pub fn clean_title(title: &str) -> String {
+    untrusted::display_line(title, untrusted::TITLE_CAP)
+}
+
+/// A dialog header: one line, controls and direction overrides removed, at most
+/// [`untrusted::HEADER_CAP`] characters.
+pub fn clean_header(header: &str) -> String {
+    untrusted::display_line(header, untrusted::HEADER_CAP)
+}
+
+/// `spec` with its title and header cleaned ([`clean_title`], [`clean_header`]); a header
+/// left empty is dropped. Every dialog goes through this, so a pack name or a link's text in a
+/// title or header cannot start new lines, reorder the text around it or run on without end.
+pub fn with_clean_title_and_header(mut spec: DialogSpec) -> DialogSpec {
+    spec.title = clean_title(&spec.title).into();
+    spec.header = spec
+        .header
+        .map(|h| clean_header(&h))
+        .filter(|h| !h.is_empty())
+        .map(Into::into);
+    spec
 }
 
 /// Shows any dialog; the clicked button's index, or `None` when closed/cancelled by Esc.
@@ -416,11 +484,22 @@ pub async fn show(
     spec: DialogSpec,
     owner: Option<AnyWindowHandle>,
 ) -> Option<usize> {
+    show_with(cx, spec, owner, EnterKey::FirstButton).await
+}
+
+/// [`show`] with a choice of what Enter does.
+pub async fn show_with(
+    cx: &AsyncApp,
+    spec: DialogSpec,
+    owner: Option<AnyWindowHandle>,
+    enter: EnterKey,
+) -> Option<usize> {
+    let spec = with_clean_title_and_header(spec);
     run(cx, owner, None, move |window, cx, slot| {
         if has_component_root(window) {
-            present_component(window, cx, spec, slot);
+            present_component(window, cx, spec, enter, slot);
         } else {
-            present_native(window, cx, spec, slot);
+            present_native(window, cx, spec, enter, slot);
         }
     })
     .await
@@ -436,15 +515,40 @@ pub async fn ask(
     b2: &str,
     owner: Option<AnyWindowHandle>,
 ) -> Answer {
+    ask_with(
+        cx,
+        title,
+        header,
+        body,
+        b1,
+        b2,
+        owner,
+        EnterKey::FirstButton,
+    )
+    .await
+}
+
+/// [`ask`] with a choice of what Enter does.
+#[allow(clippy::too_many_arguments)]
+pub async fn ask_with(
+    cx: &AsyncApp,
+    title: &str,
+    header: &str,
+    body: &str,
+    b1: &str,
+    b2: &str,
+    owner: Option<AnyWindowHandle>,
+    enter: EnterKey,
+) -> Answer {
     ask_inner(
         cx,
         title,
         header,
         sanitize_single_line(body),
         false,
-        b1,
-        b2,
+        (b1, b2),
         owner,
+        enter,
     )
     .await
 }
@@ -459,15 +563,40 @@ pub async fn ask_multiline(
     b2: &str,
     owner: Option<AnyWindowHandle>,
 ) -> Answer {
+    ask_multiline_with(
+        cx,
+        title,
+        header,
+        body,
+        b1,
+        b2,
+        owner,
+        EnterKey::FirstButton,
+    )
+    .await
+}
+
+/// [`ask_multiline`] with a choice of what Enter does.
+#[allow(clippy::too_many_arguments)]
+pub async fn ask_multiline_with(
+    cx: &AsyncApp,
+    title: &str,
+    header: &str,
+    body: &str,
+    b1: &str,
+    b2: &str,
+    owner: Option<AnyWindowHandle>,
+    enter: EnterKey,
+) -> Answer {
     ask_inner(
         cx,
         title,
         header,
         sanitize_multiline(body),
         true,
-        b1,
-        b2,
+        (b1, b2),
         owner,
+        enter,
     )
     .await
 }
@@ -479,9 +608,9 @@ async fn ask_inner(
     header: &str,
     body: String,
     multiline: bool,
-    b1: &str,
-    b2: &str,
+    (b1, b2): (&str, &str),
     owner: Option<AnyWindowHandle>,
+    enter: EnterKey,
 ) -> Answer {
     let buttons = question_buttons(b1, b2);
     let spec = DialogSpec {
@@ -492,7 +621,7 @@ async fn ask_inner(
         multiline,
         buttons: buttons.clone(),
     };
-    answer_for(&buttons, show(cx, spec, owner).await)
+    answer_for(&buttons, show_with(cx, spec, owner, enter).await)
 }
 
 fn alert_spec(level: DialogLevel, body: String, multiline: bool) -> DialogSpec {
@@ -601,9 +730,9 @@ pub async fn input(
     initial: &str,
     owner: Option<AnyWindowHandle>,
 ) -> Option<String> {
-    let title: SharedString = title.to_string().into();
-    let header: SharedString = header.to_string().into();
-    let label: SharedString = label.to_string().into();
+    let title: SharedString = clean_title(title).into();
+    let header: SharedString = clean_header(header).into();
+    let label: SharedString = clean_header(label).into();
     let initial = initial.to_string();
     run(cx, owner, None, move |window, cx, slot| {
         if !has_component_root(window) {
@@ -704,9 +833,13 @@ pub async fn choose(
     items: Vec<SharedString>,
     owner: Option<AnyWindowHandle>,
 ) -> Option<usize> {
-    let title: SharedString = title.to_string().into();
-    let header: SharedString = header.to_string().into();
-    let label: SharedString = label.to_string().into();
+    let title: SharedString = clean_title(title).into();
+    let header: SharedString = clean_header(header).into();
+    let label: SharedString = clean_header(label).into();
+    let items: Vec<SharedString> = items
+        .iter()
+        .map(|i| untrusted::display_line(i, untrusted::HEADER_CAP).into())
+        .collect();
     let items = Rc::new(items);
     run(cx, owner, None, move |window, cx, slot| {
         if !has_component_root(window) {
@@ -821,6 +954,44 @@ mod tests {
     }
 
     #[test]
+    fn titles_and_headers_are_cleaned_onto_one_line() {
+        let spec = with_clean_title_and_header(DialogSpec {
+            level: DialogLevel::Question,
+            title: "Launch\n\u{202e}gpj.exe".into(),
+            header: Some(format!("a\n\n\u{202E}b{}", "h".repeat(500)).into()),
+            body: "body".into(),
+            multiline: false,
+            buttons: Vec::new(),
+        });
+        assert_eq!(spec.title.as_ref(), "Launch gpj.exe");
+        let header = spec.header.unwrap();
+        assert!(header.starts_with("a b"), "{header}");
+        assert!(!header.contains(['\n', '\u{202e}']));
+        assert_eq!(header.chars().count(), untrusted::HEADER_CAP);
+        let empty = with_clean_title_and_header(DialogSpec {
+            level: DialogLevel::Info,
+            title: "x".repeat(500).into(),
+            header: Some("\u{2066}\u{7}".into()),
+            body: "".into(),
+            multiline: false,
+            buttons: Vec::new(),
+        });
+        assert_eq!(empty.header, None);
+        assert_eq!(empty.title.chars().count(), untrusted::TITLE_CAP);
+        // A translation's own direction marks stay.
+        assert_eq!(
+            clean_header("\u{200f}مرحبا \u{200e}1.20"),
+            "\u{200f}مرحبا \u{200e}1.20"
+        );
+    }
+
+    #[test]
+    fn bodies_lose_controls_and_overrides() {
+        assert_eq!(sanitize_single_line("a\u{202e}b\u{1b}c"), "abc");
+        assert_eq!(sanitize_multiline("a\u{2067}\nb\u{feff}"), "a\nb");
+    }
+
+    #[test]
     fn single_line_redacts() {
         assert_eq!(
             sanitize_single_line("failed: --accessToken abc.def\nretry"),
@@ -852,6 +1023,29 @@ mod tests {
         assert_eq!(three[1].role, ButtonRole::Secondary);
         assert_eq!(three[2].role, ButtonRole::Cancel);
         assert_eq!(three[2].label.as_ref(), t!("dialog.button.cancel"));
+    }
+
+    #[test]
+    fn enter_can_be_made_to_cancel() {
+        let two = question_buttons("Launch", "Cancel");
+        assert_eq!(enter_answer(&two, EnterKey::FirstButton), Some(0));
+        assert_eq!(enter_answer(&two, EnterKey::Cancel), Some(1));
+        assert_eq!(
+            answer_for(&two, enter_answer(&two, EnterKey::Cancel)),
+            Answer::Closed
+        );
+        let three = question_buttons("A", "B");
+        assert_eq!(enter_answer(&three, EnterKey::Cancel), Some(2));
+        assert_eq!(enter_answer(&[], EnterKey::FirstButton), None);
+        let ok_only = [DialogButton::new("OK".to_string(), ButtonRole::Primary)];
+        assert_eq!(enter_answer(&ok_only, EnterKey::Cancel), None);
+    }
+
+    #[test]
+    fn the_platform_prompt_lists_cancel_first_when_enter_cancels() {
+        let three = question_buttons("A", "B");
+        assert_eq!(native_order(&three, EnterKey::FirstButton), [0, 1, 2]);
+        assert_eq!(native_order(&three, EnterKey::Cancel), [2, 0, 1]);
     }
 
     #[test]

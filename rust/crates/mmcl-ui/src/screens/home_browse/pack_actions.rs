@@ -86,7 +86,10 @@ pub fn confirm_and_uninstall_modpack(
     cx.spawn(async move |cx| {
         let q = Question::new(
             t!("dialog.uninstall.modpack.title"),
-            tf!("dialog.uninstall.modpack.header", name.as_str()),
+            tf!(
+                "dialog.uninstall.modpack.header",
+                mmcl_util::untrusted::value(&name).as_str()
+            ),
             t!("dialog.uninstall.modpack.body"),
             t!("dialog.uninstall.button.deleteFiles"),
             t!("dialog.uninstall.button.keepFiles"),
@@ -189,7 +192,10 @@ pub fn uninstall_vanilla(cx: &mut App, id: &str, status: StatusSink, done: Done)
     cx.spawn(async move |cx| {
         let q = Question::new(
             t!("dialog.uninstall.vanilla.title"),
-            tf!("dialog.uninstall.vanilla.header", id.as_str()),
+            tf!(
+                "dialog.uninstall.vanilla.header",
+                mmcl_util::untrusted::value(&id).as_str()
+            ),
             t!("dialog.uninstall.modpack.body"),
             t!("dialog.uninstall.button.deleteFiles"),
             t!("dialog.uninstall.button.keepFiles"),
@@ -577,7 +583,10 @@ pub fn official_export(cx: &mut App, pack: &PackSummary) {
         };
         let q = Question::new(
             t!("officialExport.confirm.title"),
-            tf!("officialExport.confirm.header", name.as_str()),
+            tf!(
+                "officialExport.confirm.header",
+                mmcl_util::untrusted::value(&name).as_str()
+            ),
             tf!(
                 "officialExport.confirm.body",
                 name.as_str(),
@@ -594,7 +603,10 @@ pub fn official_export(cx: &mut App, pack: &PackSummary) {
         if !pack.is_vanilla && !status.loader_installed {
             let q = Question::new(
                 t!("officialExport.installLoader.title"),
-                tf!("officialExport.installLoader.header", loader.as_str()),
+                tf!(
+                    "officialExport.installLoader.header",
+                    mmcl_util::untrusted::value(&loader).as_str()
+                ),
                 tf!(
                     "officialExport.installLoader.body",
                     loader.as_str(),
@@ -680,7 +692,10 @@ pub fn official_remove(cx: &mut App, pack: &PackSummary, root: Option<PathBuf>) 
             .unwrap_or_default();
         let q = Question::new(
             t!("officialExport.remove.confirm.title"),
-            tf!("officialExport.remove.confirm.header", name.as_str()),
+            tf!(
+                "officialExport.remove.confirm.header",
+                mmcl_util::untrusted::value(&name).as_str()
+            ),
             tf!("officialExport.remove.confirm.body", name.as_str(), dir),
             t!("officialExport.remove.confirm.button.remove"),
             cancel(),
