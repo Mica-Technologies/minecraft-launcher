@@ -633,6 +633,13 @@ impl BrowseScreen {
             if dialogs::ask_multiline(cx, &q, None).await != Answer::Primary {
                 return;
             }
+            // A project without a `.mrpack` says so before anything is downloaded.
+            if let PreviewResult::Found(p) = &result
+                && let Some((title, body)) = browse_logic::modrinth_archive_problem(p)
+            {
+                notify::error(&t!(title), &t!(body));
+                return;
+            }
             // The placeholder card shows each step (Java's order): the download and read of
             // the archive (`prepare`, nothing installed yet), the import-confirm dialog with the
             // file list, then adding the pack to the library (`commit`).

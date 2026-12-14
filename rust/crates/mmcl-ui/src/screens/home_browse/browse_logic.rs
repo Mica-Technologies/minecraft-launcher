@@ -410,6 +410,26 @@ pub fn empty_state(search: &str, type_label: &str, status_label: &str) -> (Icon,
     }
 }
 
+/// Why a previewed Modrinth project cannot be imported before anything is downloaded, as the
+/// error toast's title and body keys (Java `runModrinthImportFlow`): no file at all
+/// (`fileUnavailable`), or a file that is not a `.mrpack` (`archiveMissing`). `None` when its
+/// file is a `.mrpack`.
+pub fn modrinth_archive_problem(
+    p: &mmcl_engine::ModrinthProjectView,
+) -> Option<(&'static str, &'static str)> {
+    match p.mrpack_url.as_deref().map(str::trim) {
+        None | Some("") => Some((
+            "notification.import.modrinth.fileUnavailable.title",
+            "notification.import.modrinth.fileUnavailable.body",
+        )),
+        Some(u) if !u.to_ascii_lowercase().ends_with(".mrpack") => Some((
+            "notification.import.modrinth.archiveMissing.title",
+            "notification.import.modrinth.archiveMissing.body",
+        )),
+        Some(_) => None,
+    }
+}
+
 /// The Modrinth project preview (`buildModrinthPreview`): the title (or
 /// `preview.modrinth.unnamedProject`) and the dialog body: title, description, source + slug,
 /// version, Minecraft versions, loaders, URL.
@@ -736,6 +756,36 @@ mod tests {
         assert!(body.contains(&*tf!("preview.modrinth.minecraftLabel", "1.21, 1.21.1")));
         assert!(body.contains(&*tf!("preview.modrinth.loaderLabel", "fabric")));
         assert!(body.ends_with(&*tf!("preview.urlLabel", "https://modrinth.com/modpack/fo")));
+
+        let with = |url: Option<&str>| mmcl_engine::ModrinthProjectView {
+            mrpack_url: url.map(str::to_string),
+            ..Default::default()
+        };
+        let unavailable = (
+            "notification.import.modrinth.fileUnavailable.title",
+            "notification.import.modrinth.fileUnavailable.body",
+        );
+        let not_mrpack = (
+            "notification.import.modrinth.archiveMissing.title",
+            "notification.import.modrinth.archiveMissing.body",
+        );
+        assert_eq!(modrinth_archive_problem(&with(None)), Some(unavailable));
+        assert_eq!(
+            modrinth_archive_problem(&with(Some(" "))),
+            Some(unavailable)
+        );
+        assert_eq!(
+            modrinth_archive_problem(&with(Some("https://cdn/x.zip"))),
+            Some(not_mrpack)
+        );
+        assert_eq!(
+            modrinth_archive_problem(&with(Some("https://cdn/x.MRPACK"))),
+            None
+        );
+        for (title, body) in [unavailable, not_mrpack] {
+            assert_ne!(t!(title), title);
+            assert_ne!(t!(body), body);
+        }
 
         let bare = mmcl_engine::ModrinthProjectView {
             slug: "x".into(),
