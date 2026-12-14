@@ -129,6 +129,15 @@ fn an_authored_pack_can_be_created_edited_and_forked() {
     let authored = e.paths().mcp_manifests_dir().join("created-testpack.json");
     assert!(authored.is_file());
 
+    // Folders squatting on the temp names an earlier build used for the download do not get
+    // in the way: each download gets its own fresh folder.
+    let squatted: Vec<_> = (0..4)
+        .map(|n| std::env::temp_dir().join(format!("mmcl-mcp-mod-{}-{n}.jar", std::process::id())))
+        .collect();
+    for s in &squatted {
+        let _ = std::fs::create_dir_all(s);
+    }
+
     // Add a mod. A leading mods/ is dropped (issue 101: it would land in mods/mods/), and the
     // jar's hashes are recorded so the sync can verify it.
     let id2 = id.clone();
@@ -159,6 +168,9 @@ fn an_authored_pack_can_be_created_edited_and_forked() {
     assert!(on_disk.contains("\"jei.jar\""), "{on_disk}");
     assert!(!on_disk.contains("mods/jei.jar"), "{on_disk}");
     assert!(on_disk.contains(&jar_sha256), "{on_disk}");
+    for s in &squatted {
+        let _ = std::fs::remove_dir(s);
+    }
 
     // A second one naming the same file, in either form, is refused without writing.
     let id2 = id.clone();

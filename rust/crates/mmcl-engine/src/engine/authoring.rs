@@ -229,10 +229,13 @@ impl Engine {
 
     /// Downloads a mod jar once to a temporary file and hashes it.
     async fn hash_remote_mod(&self, url: &str) -> EngineResult<ModHashes> {
-        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-        let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        let file =
-            std::env::temp_dir().join(format!("mmcl-mcp-mod-{}-{n}.jar", std::process::id()));
+        // A fresh private folder (random name, created exclusively, owner-only on Unix) holds
+        // the download, so no other account can pre-create or swap the file being hashed.
+        let dir = tempfile::Builder::new()
+            .prefix("mmcl-mcp-mod-")
+            .tempdir()
+            .map_err(|e| EngineError::Other(e.to_string()))?;
+        let file = dir.path().join("mod.jar");
         let downloaded = self
             .inner
             .http
@@ -252,7 +255,7 @@ impl Engine {
                 "Could not download the mod from that URL to record its hash ({e}). Nothing was added."
             ))),
         };
-        let _ = tokio::fs::remove_file(&file).await;
+        drop(dir);
         let (sha1, sha256) = hashes?;
         match (sha1, sha256) {
             (Some(sha1), Some(sha256)) => Ok(ModHashes {
