@@ -317,4 +317,16 @@ class SensitiveDataRedactorTest
         String plain = "Downloading https://maven.minecraftforge.net/x.jar?ver=2 for pack Alto";
         org.junit.jupiter.api.Assertions.assertEquals( plain, SensitiveDataRedactor.redact( plain ) );
     }
+
+    @Test
+    void strictRedactionLeavesNoHomeCredentialOrQueryValue()
+    {
+        String out = SensitiveDataRedactor.redactStrict(
+                "C:\\Users\\alice\\x https://u:p@h/p?token=abc&dl=1#top and http://h/q?a=b", "C:\\Users\\alice" );
+        org.junit.jupiter.api.Assertions.assertFalse( out.contains( "alice" ), out );
+        org.junit.jupiter.api.Assertions.assertFalse( out.contains( "u:p" ), out );
+        org.junit.jupiter.api.Assertions.assertFalse( out.contains( "abc" ), out );
+        org.junit.jupiter.api.Assertions.assertTrue( out.contains( "?token=[REDACTED]&dl=[REDACTED]#top" ), out );
+        org.junit.jupiter.api.Assertions.assertTrue( out.contains( "?a=[REDACTED]" ), out );
+    }
 }

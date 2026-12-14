@@ -175,6 +175,44 @@ public final class SensitiveDataRedactor
         return out;
     }
 
+    /** An http(s) URL up to white space or a quote. */
+    private static final java.util.regex.Pattern HTTP_URL_PATTERN =
+            java.util.regex.Pattern.compile( "https?://[^\\s\"'<>]+", java.util.regex.Pattern.CASE_INSENSITIVE );
+
+    /**
+     * Replaces every query-string value of every http(s) URL in the text, keeping the names:
+     * private links keep access tokens there.
+     *
+     * @param text the text
+     *
+     * @return the text with query values masked
+     */
+    static String maskUrlQueryValues( String text )
+    {
+        java.util.regex.Matcher m = HTTP_URL_PATTERN.matcher( text );
+        StringBuilder out = new StringBuilder( text.length() );
+        while ( m.find() ) {
+            String url = m.group();
+            int q = url.indexOf( '?' );
+            if ( q >= 0 ) {
+                int hash = url.indexOf( '#', q );
+                String query = hash < 0 ? url.substring( q + 1 ) : url.substring( q + 1, hash );
+                StringBuilder masked = new StringBuilder();
+                for ( String part : query.split( "&", -1 ) ) {
+                    if ( masked.length() > 0 ) {
+                        masked.append( '&' );
+                    }
+                    int eq = part.indexOf( '=' );
+                    masked.append( eq < 0 || eq == part.length() - 1 ? part : part.substring( 0, eq + 1 ) + REDACTED );
+                }
+                url = url.substring( 0, q + 1 ) + masked + ( hash < 0 ? "" : url.substring( hash ) );
+            }
+            m.appendReplacement( out, java.util.regex.Matcher.quoteReplacement( url ) );
+        }
+        m.appendTail( out );
+        return out.toString();
+    }
+
     /**
      * Strict variant of {@link #redact(String)} that additionally removes account
      * UUIDs in both the dashed (8-4-4-4-12) and undashed 32-hex forms.
@@ -232,6 +270,7 @@ public final class SensitiveDataRedactor
         String out = redact( input );
         out = UUID_DASHED_PATTERN.matcher( out ).replaceAll( REDACTED );
         out = UUID_UNDASHED_PATTERN.matcher( out ).replaceAll( REDACTED );
+        out = maskUrlQueryValues( out );
         return maskHome( out, home );
     }
 

@@ -329,8 +329,9 @@ public final class LiveMcpLauncherActions implements McpLauncherActions
                                     HashUtilities.getFileSHA256( download.toFile() ) );
         }
         catch ( Exception e ) {
+            // The exception text can carry local paths and server replies; the client gets its kind.
             return Outcome.failed( "Could not download the mod from that URL to record its hash ("
-                                           + e.getMessage() + "). Nothing was added." );
+                                           + e.getClass().getSimpleName() + "). Nothing was added." );
         }
         finally {
             if ( download != null ) {
@@ -355,13 +356,10 @@ public final class LiveMcpLauncherActions implements McpLauncherActions
                 return Outcome.failed( "\"" + friendlyName + "\" already installs a mod to mods/"
                                                + fileName + ". Remove it first to replace it." );
             }
-            GameModPack pack = findPack( friendlyName );
-            String where = pack != null && pack.getPackRootFolder() != null
-                           ? Path.of( pack.getPackRootFolder(), "mods", fileName ).toString()
-                           : "mods/" + fileName + " in the pack folder";
+            // A pack-relative location: the absolute path would name the account's home folder.
             return Outcome.ok( "Added \"" + modName + "\" to \"" + friendlyName + "\" (SHA-256 "
-                                       + hashes.sha256() + "). It installs to " + where
-                                       + " on the next sync." );
+                                       + hashes.sha256() + "). It installs to mods/" + fileName
+                                       + " in the pack folder on the next sync." );
         } );
     }
 
