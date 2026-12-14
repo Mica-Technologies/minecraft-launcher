@@ -241,13 +241,17 @@ impl Presence {
                     });
                 }
                 None => {
-                    tracing::warn!(
-                        "{}",
-                        tf!(
-                            "log.discordRpc.joinSecretTooLong",
-                            DISCORD_SECRET_MAX_BYTES.to_string()
-                        )
-                    );
+                    // A link that may not be shared at all is simply not offered; only a
+                    // shareable one that is too long is worth a note.
+                    if crate::activity::may_offer_join(url) {
+                        tracing::warn!(
+                            "{}",
+                            tf!(
+                                "log.discordRpc.joinSecretTooLong",
+                                DISCORD_SECRET_MAX_BYTES.to_string()
+                            )
+                        );
+                    }
                     self.clear_join();
                 }
             },

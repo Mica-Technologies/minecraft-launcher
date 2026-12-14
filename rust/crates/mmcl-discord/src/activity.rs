@@ -141,11 +141,18 @@ pub fn build_invite_link_from_pack(
 /// The secret reaches anyone who presses Join, so it is built only for a manifest URL with no
 /// query string or fragment, where a private link's token usually sits.
 pub fn build_join_secret(manifest_url: &str) -> Option<String> {
-    let parsed = url::Url::parse(manifest_url.trim()).ok()?;
-    if parsed.query().is_some() || parsed.fragment().is_some() {
+    if !may_offer_join(manifest_url) {
         return None;
     }
     build_invite_link(manifest_url).filter(|s| s.len() <= DISCORD_SECRET_MAX_BYTES)
+}
+
+/// Whether a manifest URL may go into a join secret at all, before its length is checked:
+/// shareable (see [`is_shareable_manifest_url`]) and without a query string or fragment.
+pub fn may_offer_join(manifest_url: &str) -> bool {
+    is_shareable_manifest_url(manifest_url)
+        && url::Url::parse(manifest_url.trim())
+            .is_ok_and(|u| u.query().is_none() && u.fragment().is_none())
 }
 
 /// How a received join secret is logged: the manifest host of an invite link
@@ -288,6 +295,9 @@ mod tests {
             None
         );
         assert_eq!(build_join_secret("https://example.com/p.mmcjson#t"), None);
+        assert!(!may_offer_join("https://example.com/p.mmcjson?sig=abc"));
+        assert!(!may_offer_join("C:/Users/x/p.mmcjson"));
+        assert!(may_offer_join(&format!("https://example.com/{}", "a".repeat(200))));
         // The copied invite link is not a secret shown to strangers: it keeps the query.
         assert!(build_invite_link("https://example.com/p.mmcjson?v=2").is_some());
         let secret = build_join_secret("https://packs.example.com/private/p.mmcjson").unwrap();
