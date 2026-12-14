@@ -20,12 +20,71 @@ use crate::env::LaunchEnv;
 /// The replacement-jar cache under `<pack>/libraries`.
 pub const CACHE_DIR: &str = "arm64-natives";
 
-const MAC_LWJGL: &str = "https://github.com/MinecraftMachina/lwjgl/releases/download/2.9.4-20150209-mmachina.2/lwjgl-platform-2.9.4-nightly-20150209-natives-osx.jar";
-const MAC_JINPUT: &str =
-    "https://github.com/r58Playz/jinput-m1/raw/main/plugins/OSX/bin/jinput-platform-2.0.5.jar";
-const LINUX_LWJGL: &str = "https://github.com/theofficialgman/lwjgl3-binaries-arm64/raw/lwjgl-2.9.4/lwjgl-platform-2.9.4-nightly-20150209-natives-linux.jar";
-const LINUX_JINPUT: &str = "https://github.com/theofficialgman/lwjgl3-binaries-arm64/raw/lwjgl-2.9.4/jinput-platform-2.0.5-natives-linux.jar";
-const JNA: &str = "https://repo1.maven.org/maven2/net/java/dev/jna/jna/5.15.0/jna-5.15.0.jar";
+/// A replacement jar: where it comes from (pinned to one commit or release) and its SHA-256.
+#[derive(Clone, Copy, Debug)]
+pub struct Pinned {
+    pub url: &'static str,
+    pub sha256: &'static str,
+}
+
+const MAC_LWJGL: Pinned = Pinned {
+    url: "https://github.com/MinecraftMachina/lwjgl/releases/download/2.9.4-20150209-mmachina.2/lwjgl-platform-2.9.4-nightly-20150209-natives-osx.jar",
+    sha256: "a14379458c749872a1e183e88edceaab87c762328fb031481d98d0aaed5e6311",
+};
+const MAC_JINPUT: Pinned = Pinned {
+    url: "https://github.com/r58Playz/jinput-m1/raw/8b2c3a10b4853923efc92f29cbad8e0f304dbd6d/plugins/OSX/bin/jinput-platform-2.0.5.jar",
+    sha256: "571bdd9e576025f2a3d112da96e3152397bc6d95aa1788ea58164892010b4c6f",
+};
+const LINUX_LWJGL: Pinned = Pinned {
+    url: "https://github.com/theofficialgman/lwjgl3-binaries-arm64/raw/9d58d749d73815b29150c84d28e73b5d7dae15ab/lwjgl-platform-2.9.4-nightly-20150209-natives-linux.jar",
+    sha256: "a0d5fc125b5c662d46e7af0987efe5cd30a4d123a73deb38b4676dca84a72837",
+};
+const LINUX_JINPUT: Pinned = Pinned {
+    url: "https://github.com/theofficialgman/lwjgl3-binaries-arm64/raw/9d58d749d73815b29150c84d28e73b5d7dae15ab/jinput-platform-2.0.5-natives-linux.jar",
+    sha256: "71b9325a0cd4a16682e0c18d2ac388843202cfef0d9f1830cec48e15c8a9307f",
+};
+const JNA: Pinned = Pinned {
+    url: "https://repo1.maven.org/maven2/net/java/dev/jna/jna/5.15.0/jna-5.15.0.jar",
+    sha256: "a564158d28ab5127fc6a958028ed54279fe0999662c46425b6a3b09a2a52094d",
+};
+
+/// The LWJGL, jinput and JNA replacements for `os`.
+pub fn pins_for(os: Os) -> [Pinned; 3] {
+    match os {
+        Os::MacOs => [MAC_LWJGL, MAC_JINPUT, JNA],
+        _ => [LINUX_LWJGL, LINUX_JINPUT, JNA],
+    }
+}
+
+/// Whether `file` exists and has SHA-256 `sha256`.
+fn has_sha256(file: &Path, sha256: &str) -> bool {
+    file.is_file() && mmcl_util::hash::verify_sha256(file, sha256)
+}
+
+/// Makes `cache` hold the pinned file: a cached copy is used only when it still matches
+/// (checked on every use); otherwise the file is downloaded to `<cache>.part` and moved into
+/// place only when it matches. A mismatch fails with `lwjgl2Patcher.error.checksum`.
+async fn ensure_pinned(http: &dyn PackHttp, pin: Pinned, cache: &Path) -> io::Result<()> {
+    if has_sha256(cache, pin.sha256) {
+        return Ok(());
+    }
+    let _ = fs::remove_file(cache);
+    let mut part = cache.as_os_str().to_owned();
+    part.push(".part");
+    let part = PathBuf::from(part);
+    let _ = fs::remove_file(&part);
+    http.download(pin.url, &part, None)
+        .await
+        .map_err(|e| io::Error::other(e.to_string()))?;
+    if !has_sha256(&part, pin.sha256) {
+        let _ = fs::remove_file(&part);
+        return Err(io::Error::other(tf!(
+            "lwjgl2Patcher.error.checksum",
+            crate::batch::file_name_of(cache)
+        )));
+    }
+    fs::rename(&part, cache)
+}
 
 const LWJGL_CACHE: &str = "lwjgl-arm64-natives.jar";
 const JINPUT_CACHE: &str = "jinput-arm64-natives.jar";
@@ -160,35 +219,48 @@ pub async fn patch_natives_for(
     libraries_dir: &Path,
     cache_dir: &Path,
 ) {
+    patch_natives_pinned(
+        http,
+        os,
+        pins_for(os),
+        natives_dir,
+        libraries_dir,
+        cache_dir,
+    )
+    .await
+}
+
+/// [`patch_natives_for`] with explicit pins (tests).
+async fn patch_natives_pinned(
+    http: &dyn PackHttp,
+    os: Os,
+    [lwjgl, jinput, jna]: [Pinned; 3],
+    natives_dir: &Path,
+    libraries_dir: &Path,
+    cache_dir: &Path,
+) {
     mmcl_log::std(&t!("log.lwjgl2Patcher.replacingNatives"));
-    let (lwjgl_url, jinput_url, suffix) = match os {
-        Os::MacOs => (MAC_LWJGL, MAC_JINPUT, "-natives-osx.jar"),
-        _ => (LINUX_LWJGL, LINUX_JINPUT, "-natives-linux.jar"),
+    let suffix = match os {
+        Os::MacOs => "-natives-osx.jar",
+        _ => "-natives-linux.jar",
     };
     let cache = |n: &str| cache_dir.join(n);
     let res: io::Result<()> = async {
         fs::create_dir_all(cache_dir)?;
-        for (url, name, key) in [
+        for (pin, name, key) in [
+            (lwjgl, LWJGL_CACHE, "log.lwjgl2Patcher.downloadingLwjglFrom"),
             (
-                lwjgl_url,
-                LWJGL_CACHE,
-                "log.lwjgl2Patcher.downloadingLwjglFrom",
-            ),
-            (
-                jinput_url,
+                jinput,
                 JINPUT_CACHE,
                 "log.lwjgl2Patcher.downloadingJinputFrom",
             ),
-            (JNA, JNA_CACHE, "log.lwjgl2Patcher.downloadingJnaFrom"),
+            (jna, JNA_CACHE, "log.lwjgl2Patcher.downloadingJnaFrom"),
         ] {
             let dest = cache(name);
-            if dest.is_file() {
-                continue;
+            if !has_sha256(&dest, pin.sha256) {
+                mmcl_log::std(&tf!(key, pin.url));
             }
-            mmcl_log::std(&tf!(key, url));
-            http.download(url, &dest, None)
-                .await
-                .map_err(|e| io::Error::other(e.to_string()))?;
+            ensure_pinned(http, pin, &dest).await?;
         }
         let (libs, cache_dir, natives, suffix) = (
             libraries_dir.to_path_buf(),
@@ -372,13 +444,12 @@ mod tests {
 
         let http = FakeHttp::new();
         let arm_lwjgl = crate::jar::build_jar(&[("liblwjgl.dylib", b"arm")]).unwrap();
-        http.body(MAC_LWJGL, arm_lwjgl.clone());
-        http.body(
-            MAC_JINPUT,
-            crate::jar::build_jar(&[("libjinput-osx.jnilib", b"j")]).unwrap(),
-        );
-        http.body(JNA, b"jna".to_vec());
-        patch_natives_for(http.as_ref(), Os::MacOs, &natives, &libs, &cache).await;
+        let arm_jinput = crate::jar::build_jar(&[("libjinput-osx.jnilib", b"j")]).unwrap();
+        http.body(MAC_LWJGL.url, arm_lwjgl.clone());
+        http.body(MAC_JINPUT.url, arm_jinput.clone());
+        http.body(JNA.url, b"jna".to_vec());
+        let pins = pins_matching(&arm_lwjgl, &arm_jinput, b"jna");
+        patch_natives_pinned(http.as_ref(), Os::MacOs, pins, &natives, &libs, &cache).await;
         assert_eq!(fs::read(&target).unwrap(), arm_lwjgl);
         assert!(natives.join("liblwjgl.dylib").is_file());
         assert!(natives.join("libjinput-osx.jnilib").is_file());
@@ -397,5 +468,68 @@ mod tests {
         )
         .await;
         assert!(!cache2.join(LWJGL_CACHE).exists());
+    }
+
+    /// The pins with the real URLs and the hashes of the given test bodies.
+    fn pins_matching(lwjgl: &[u8], jinput: &[u8], jna: &[u8]) -> [Pinned; 3] {
+        let leak = |b: &[u8]| -> &'static str {
+            Box::leak(mmcl_util::hash::sha256_hex(b).into_boxed_str())
+        };
+        [
+            Pinned {
+                url: MAC_LWJGL.url,
+                sha256: leak(lwjgl),
+            },
+            Pinned {
+                url: MAC_JINPUT.url,
+                sha256: leak(jinput),
+            },
+            Pinned {
+                url: JNA.url,
+                sha256: leak(jna),
+            },
+        ]
+    }
+
+    #[tokio::test]
+    async fn only_files_matching_their_pins_are_used() {
+        let d = tempfile::tempdir().unwrap();
+        let libs = d.path().join("libraries");
+        let cache = libs.join(CACHE_DIR);
+        let lwjgl_dir = libs.join("org/lwjgl/lwjgl/lwjgl-platform/2.9.4");
+        fs::create_dir_all(&lwjgl_dir).unwrap();
+        let target = lwjgl_dir.join("lwjgl-platform-2.9.4-nightly-20150209-natives-osx.jar");
+        fs::write(&target, b"x86").unwrap();
+        let good = crate::jar::build_jar(&[("liblwjgl.dylib", b"arm")]).unwrap();
+        let jinput = crate::jar::build_jar(&[("libjinput-osx.jnilib", b"j")]).unwrap();
+        let pins = pins_matching(&good, &jinput, b"jna");
+
+        // A download that does not match is never used or kept.
+        let http = FakeHttp::new();
+        http.body(MAC_LWJGL.url, b"tampered".to_vec());
+        http.body(MAC_JINPUT.url, jinput.clone());
+        http.body(JNA.url, b"jna".to_vec());
+        let natives = d.path().join("natives");
+        patch_natives_pinned(http.as_ref(), Os::MacOs, pins, &natives, &libs, &cache).await;
+        assert_eq!(fs::read(&target).unwrap(), b"x86");
+        assert!(!cache.join(LWJGL_CACHE).exists());
+        assert!(!cache.join(format!("{LWJGL_CACHE}.part")).exists());
+
+        // A cached copy that changed is fetched again before use.
+        fs::create_dir_all(&cache).unwrap();
+        fs::write(cache.join(LWJGL_CACHE), b"swapped").unwrap();
+        let http = FakeHttp::new();
+        http.body(MAC_LWJGL.url, good.clone());
+        http.body(MAC_JINPUT.url, jinput);
+        http.body(JNA.url, b"jna".to_vec());
+        patch_natives_pinned(http.as_ref(), Os::MacOs, pins, &natives, &libs, &cache).await;
+        assert_eq!(fs::read(&target).unwrap(), good);
+        assert_eq!(fs::read(cache.join(LWJGL_CACHE)).unwrap(), good);
+
+        // The real pins are the shared ones, at fixed commits.
+        for pin in pins_for(Os::MacOs).iter().chain(pins_for(Os::Linux).iter()) {
+            assert_eq!(pin.sha256.len(), 64);
+            assert!(!pin.url.contains("/raw/main/") && !pin.url.contains("/raw/lwjgl-2.9.4/"));
+        }
     }
 }
