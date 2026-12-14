@@ -838,6 +838,8 @@ public class RuntimeManager
             int featureVersion = JsonHelper.getInt( info, "featureVersion", 8 );
             int updateVersion = JsonHelper.getInt( info, "updateVersion", 0 );
             String extractedFolderName = buildLibericaExtractedFolderName( bundleType, featureVersion, updateVersion );
+            requirePlainFileName( extractedFolderName );
+            requirePlainFileName( extractedFolderName + "." + bundleType );
             File extractedFolder = new File( runtimeFolderPath, extractedFolderName );
             // On macOS, Liberica JRE bundles extract with a .jre suffix (e.g. jre8u392.jre)
             File altFolder = new File( runtimeFolderPath, extractedFolderName + "." + bundleType );
@@ -872,12 +874,18 @@ public class RuntimeManager
             reportProgress( progressWindow, progressCallback, label,
                             LocalizationManager.get( "runtime.status.verifyingJre8" ), 30 );
             String archiveHash = JsonHelper.getRequiredString( info, "sha1" );
-            File archiveFile = new File( runtimeFolderPath, JsonHelper.getRequiredString( info, "filename" ) );
+            String archiveName = JsonHelper.getRequiredString( info, "filename" );
+            requirePlainFileName( archiveName );
+            File archiveFile = new File( runtimeFolderPath, archiveName );
             if ( !HashUtilities.verifySHA1( archiveFile, archiveHash ) ) {
                 reportProgress( progressWindow, progressCallback, label,
                                 LocalizationManager.get( "runtime.status.downloadingJre8" ), -1 );
-                NetworkUtilities.downloadFileFromURL( JsonHelper.getRequiredString( info, "downloadUrl" ),
-                                                      archiveFile );
+                String downloadUrl = JsonHelper.getRequiredString( info, "downloadUrl" );
+                if ( !downloadUrl.regionMatches( true, 0, "https://", 0, 8 ) ) {
+                    throw new IOException( LocalizationManager.format( "runtime.error.unsafeArchiveName",
+                                                                       downloadUrl ) );
+                }
+                NetworkUtilities.downloadFileFromURL( downloadUrl, archiveFile );
                 // Re-verify the freshly downloaded archive before extraction. A corrupt,
                 // truncated, or substituted (MITM) download must never be extracted and
                 // executed as the game's Java runtime. Mirrors the integrity gate on the
@@ -1073,6 +1081,30 @@ public class RuntimeManager
      * @since 3.0
      */
     // Package-private and static, same rationale as resolveLibericaOsArch above.
+    /**
+     * Whether a name from the runtime download API can be used as one file or folder name in the
+     * runtime folder: not empty, not {@code .} or {@code ..}, and no separator, NUL or colon.
+     * The same rule as the Rust launcher's.
+     *
+     * @param name a file or folder name from the API
+     *
+     * @return {@code true} when it is a plain name
+     *
+     * @since 2026.12
+     */
+    static boolean isPlainFileName( String name )
+    {
+        return name != null && !name.isEmpty() && !name.equals( "." ) && !name.equals( ".." )
+                && name.chars().noneMatch( c -> c == '/' || c == '\\' || c == 0 || c == ':' );
+    }
+
+    private static void requirePlainFileName( String name ) throws IOException
+    {
+        if ( !isPlainFileName( name ) ) {
+            throw new IOException( LocalizationManager.format( "runtime.error.unsafeArchiveName", name ) );
+        }
+    }
+
     static String buildLibericaExtractedFolderName( String bundleType, int featureVersion, int updateVersion ) {
         return bundleType + featureVersion + "u" + updateVersion;
     }
