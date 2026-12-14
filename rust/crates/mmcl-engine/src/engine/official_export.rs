@@ -295,7 +295,11 @@ fn logo_icon(root: &Path) -> Option<String> {
 }
 
 /// The installed Mica runtime's java (`javaw.exe` on Windows) for a component.
+/// `None` for a name that is not a plain runtime name (it comes from a loader profile).
 fn runtime_java(paths: &DataPaths, component: &str) -> Option<String> {
+    if !mmcl_mojang::is_runtime_component_name(component) {
+        return None;
+    }
     let root = paths.runtime_component_dir(component);
     let exe = if cfg!(windows) { "javaw.exe" } else { "java" };
     std::fs::read_dir(&root)
@@ -748,6 +752,25 @@ impl Engine {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn only_a_plain_runtime_name_is_looked_up() {
+        let d = tempfile::tempdir().unwrap();
+        let paths = DataPaths::at_root(d.path().join("data"), mmcl_core::GameMode::Client);
+        let exe = if cfg!(windows) { "javaw.exe" } else { "java" };
+        // A runtime outside the runtime folder that a crafted name would reach.
+        let outside = d.path().join("elsewhere").join("jdk").join("bin");
+        std::fs::create_dir_all(&outside).unwrap();
+        std::fs::write(outside.join(exe), b"").unwrap();
+        assert_eq!(runtime_java(&paths, "../../elsewhere"), None);
+        let inside = paths
+            .runtime_component_dir("java-runtime-delta")
+            .join("jdk")
+            .join("bin");
+        std::fs::create_dir_all(&inside).unwrap();
+        std::fs::write(inside.join(exe), b"").unwrap();
+        assert!(runtime_java(&paths, "java-runtime-delta").is_some());
+    }
+
     use super::*;
 
     #[test]
