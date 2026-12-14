@@ -202,8 +202,9 @@ class GameModPackEnvironment
         if ( !all.isEmpty() ) {
             return all.get( 0 );
         }
-        String filename = ( metadata.packLogoSha1 != null )
-                          ? metadata.packLogoSha1 + ".png"
+        String logoSha1 = validSha1( metadata.packLogoSha1 );
+        String filename = ( logoSha1 != null )
+                          ? logoSha1 + ".png"
                           : "logo_" + metadata.getPackSanitizedName() + ".png";
         return LocalPathManager.getLauncherMetadataFolderPath() + File.separator + filename;
     }
@@ -217,8 +218,9 @@ class GameModPackEnvironment
         if ( !all.isEmpty() ) {
             return all.get( 0 );
         }
-        String filename = ( metadata.packBackgroundSha1 != null )
-                          ? metadata.packBackgroundSha1 + ".png"
+        String backgroundSha1 = validSha1( metadata.packBackgroundSha1 );
+        String filename = ( backgroundSha1 != null )
+                          ? backgroundSha1 + ".png"
                           : "background_" + metadata.getPackSanitizedName() + ".png";
         return LocalPathManager.getLauncherMetadataFolderPath() + File.separator + filename;
     }
@@ -232,7 +234,7 @@ class GameModPackEnvironment
      */
     List< String > getRawLogoFilePaths()
     {
-        return resolveSlotPaths( metadata.packLogoURL, metadata.packLogoSha1,
+        return resolveSlotPaths( metadata.packLogoURL, validSha1( metadata.packLogoSha1 ),
                                  ModPackConstants.MODPACK_DEFAULT_LOGO_URL,
                                  loadImageCacheSafe().logos );
     }
@@ -242,7 +244,7 @@ class GameModPackEnvironment
      */
     List< String > getRawBackgroundFilePaths()
     {
-        return resolveSlotPaths( metadata.packBackgroundURL, metadata.packBackgroundSha1,
+        return resolveSlotPaths( metadata.packBackgroundURL, validSha1( metadata.packBackgroundSha1 ),
                                  ModPackConstants.MODPACK_DEFAULT_BG_URL,
                                  loadImageCacheSafe().backgrounds );
     }
@@ -295,7 +297,7 @@ class GameModPackEnvironment
      */
     private synchronized void fetchLatestModpackLogo() throws ModpackException
     {
-        cacheAllSlotImages( metadata.packLogoURL, metadata.packLogoSha1,
+        cacheAllSlotImages( metadata.packLogoURL, validSha1( metadata.packLogoSha1 ),
                             ModPackConstants.MODPACK_DEFAULT_LOGO_URL, "modpack logo",
                             ".logo_download.tmp", true );
     }
@@ -308,7 +310,7 @@ class GameModPackEnvironment
      */
     private synchronized void fetchLatestModpackBackground() throws ModpackException
     {
-        cacheAllSlotImages( metadata.packBackgroundURL, metadata.packBackgroundSha1,
+        cacheAllSlotImages( metadata.packBackgroundURL, validSha1( metadata.packBackgroundSha1 ),
                             ModPackConstants.MODPACK_DEFAULT_BG_URL, "modpack background",
                             ".background_download.tmp", false );
     }
@@ -366,8 +368,7 @@ class GameModPackEnvironment
                     // same hash.
                     File destFile = SynchronizedFileManager.getSynchronizedFile(
                             computedImageFile( declaredSha1 ) );
-                    resolveDeclaredImage( destFile, declaredSha1, url );
-                    sha1 = declaredSha1;
+                    sha1 = resolveDeclaredImage( destFile, declaredSha1, url, metadata.getPackName() );
                 }
                 else {
                     // Reuse an already-cached copy for this exact URL when the file still
@@ -483,8 +484,8 @@ class GameModPackEnvironment
             return null;
         }
         for ( ImageRef r : list ) {
-            if ( r != null && url.equals( r.url ) && r.sha1 != null ) {
-                return r.sha1;
+            if ( r != null && url.equals( r.url ) && validSha1( r.sha1 ) != null ) {
+                return validSha1( r.sha1 );
             }
         }
         return null;
@@ -585,7 +586,28 @@ class GameModPackEnvironment
      */
     private static String computedImageFile( String sha1 )
     {
+        if ( validSha1( sha1 ) == null ) {
+            throw new IllegalArgumentException( "not a SHA-1: " + sha1 );
+        }
         return LocalPathManager.getLauncherMetadataFolderPath() + File.separator + sha1 + ".png";
+    }
+
+    /**
+     * A SHA-1 in lower-case hex, or {@code null} when the value is not exactly 40 hex digits.
+     * Image hashes from a manifest or the sidecar name files, so nothing else is used.
+     *
+     * @param value a hash from a manifest or the {@code .image_cache} sidecar
+     *
+     * @return the normalised hash, or {@code null}
+     *
+     * @since 2026.12
+     */
+    static String validSha1( String value )
+    {
+        if ( value == null || !value.matches( "[0-9a-fA-F]{40}" ) ) {
+            return null;
+        }
+        return value.toLowerCase( java.util.Locale.ROOT );
     }
 
     /**
@@ -617,7 +639,8 @@ class GameModPackEnvironment
      *
      * @throws IOException if downloading or transcoding the image fails
      */
-    private static void resolveDeclaredImage( File destFile, String declaredSha1, String effectiveUrl ) throws IOException
+    private static String resolveDeclaredImage( File destFile, String declaredSha1, String effectiveUrl,
+                                                String packName ) throws IOException
     {
         if ( HashUtilities.verifySHA1( destFile, declaredSha1 ) ) {
             if ( !com.micatechnologies.minecraft.launcher.utilities.ImageFormatUtilities
@@ -625,15 +648,44 @@ class GameModPackEnvironment
                 com.micatechnologies.minecraft.launcher.utilities.ImageFormatUtilities
                         .ensureJavaFxDecodable( destFile );
             }
-            return;
+            return declaredSha1;
         }
         if ( destFile.exists() && com.micatechnologies.minecraft.launcher.utilities.ImageFormatUtilities
                 .isJavaFxDecodable( destFile ) ) {
-            return;
+            return declaredSha1;
         }
-        NetworkUtilities.downloadFileFromURL( new URL( effectiveUrl ), destFile );
-        com.micatechnologies.minecraft.launcher.utilities.ImageFormatUtilities
-                .ensureJavaFxDecodable( destFile );
+        // Download beside the cache, and give the file the declared name only when the
+        // downloaded bytes hash to it. Anything else is cached under its own hash, so a pack
+        // can never put its image under a name another pack declares.
+        File folder = destFile.getAbsoluteFile().getParentFile();
+        //noinspection ResultOfMethodCallIgnored
+        folder.mkdirs();
+        java.nio.file.Path temp = Files.createTempFile( folder.toPath(), "image-", ".download" );
+        try {
+            NetworkUtilities.downloadFileFromURL( new URL( effectiveUrl ), temp.toFile() );
+            boolean matches = HashUtilities.verifySHA1( temp.toFile(), declaredSha1 );
+            com.micatechnologies.minecraft.launcher.utilities.ImageFormatUtilities
+                    .ensureJavaFxDecodable( temp.toFile() );
+            String sha1 = declaredSha1;
+            File target = destFile;
+            if ( !matches ) {
+                sha1 = HashUtilities.getFileSHA1( temp.toFile() );
+                if ( sha1 == null ) {
+                    throw new IOException( "Failed to hash downloaded image from " + effectiveUrl );
+                }
+                sha1 = sha1.toLowerCase( java.util.Locale.ROOT );
+                target = new File( computedImageFile( sha1 ) );
+                Logger.logWarningSilent( LocalizationManager.format(
+                        "log.gameModPackEnvironment.imageHashMismatch", packName, effectiveUrl ) );
+            }
+            if ( !target.exists() || matches ) {
+                Files.move( temp, target.toPath(), StandardCopyOption.REPLACE_EXISTING );
+            }
+            return sha1;
+        }
+        finally {
+            Files.deleteIfExists( temp );
+        }
     }
 
     /**
