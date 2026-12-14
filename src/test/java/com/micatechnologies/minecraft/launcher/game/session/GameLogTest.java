@@ -259,4 +259,29 @@ class GameLogTest
         assertTrue( log.awaitClosed( 5_000 ) );
         assertTrue( log.text().contains( "still captured" ) );
     }
+
+    @Test
+    void aLineWithoutBreaksIsSplitAtTheLimit() throws Exception
+    {
+        java.io.BufferedReader r = new java.io.BufferedReader( new java.io.StringReader(
+                "x".repeat( GameLog.MAX_LINE_CHARS * 3 + 5 ) + "\r\nend\n" ) );
+        int longest = 0;
+        int count = 0;
+        for ( String line; ( line = GameLog.readBoundedLine( r, GameLog.MAX_LINE_CHARS ) ) != null; count++ ) {
+            longest = Math.max( longest, line.length() );
+        }
+        assertEquals( GameLog.MAX_LINE_CHARS, longest );
+        assertEquals( 5, count );
+    }
+
+    @Test
+    void theFullTextReadsOnlyTheTailOfTheFile( @org.junit.jupiter.api.io.TempDir Path dir ) throws Exception
+    {
+        Path f = dir.resolve( "big.log" );
+        java.nio.file.Files.writeString( f, "first line\n" + "middle\n".repeat( 1000 ) + "last line\n" );
+        String tail = GameLog.readTail( f, 100 );
+        org.junit.jupiter.api.Assertions.assertTrue( tail.length() <= 100 );
+        org.junit.jupiter.api.Assertions.assertTrue( tail.endsWith( "last line\n" ) );
+        org.junit.jupiter.api.Assertions.assertTrue( tail.startsWith( "middle" ), "starts at a line boundary" );
+    }
 }
