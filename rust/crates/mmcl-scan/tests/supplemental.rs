@@ -435,6 +435,29 @@ fn findings_inside_nested_archives_name_their_path() {
 }
 
 #[test]
+fn a_nested_archive_with_data_in_front_is_still_opened() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut inner = vec![0u8];
+    inner.extend(
+        std::fs::read(build_jar(
+            &tmp.path().join("build"),
+            "inner.jar",
+            &[("bin/run.exe", &[1])],
+        ))
+        .unwrap(),
+    );
+    build_jar(
+        &tmp.path().join("pack").join("mods"),
+        "outer.jar",
+        &[("META-INF/jars/inner.jar", &inner)],
+    );
+    let f = scan_folder::<&str>(&tmp.path().join("pack"), &[], 1, &CancelToken::new()).unwrap();
+    assert_eq!(f.len(), 1, "{f:?}");
+    assert_eq!(f[0].kind, Kind::EmbeddedExecutable);
+    assert_eq!(f[0].locator, "META-INF/jars/inner.jar!bin/run.exe");
+}
+
+#[test]
 fn nested_content_that_is_not_scanned_is_a_blocking_finding() {
     let tmp = tempfile::tempdir().unwrap();
     let build = tmp.path().join("build");
@@ -478,6 +501,12 @@ fn nested_content_that_is_not_scanned_is_a_blocking_finding() {
                 true
             ),
             (Kind::NestedArchiveNotScanned, Severity::High, deepest, true),
+            (
+                Kind::NestedArchiveNotScanned,
+                Severity::High,
+                "plain.jar".to_string(),
+                true
+            ),
         ]
     );
 }

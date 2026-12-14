@@ -512,6 +512,37 @@ fn archives_inside_archives_and_mod_archives_are_scanned() {
 }
 
 #[test]
+fn a_nested_archive_with_data_in_front_is_still_scanned() {
+    let tmp = tempfile::tempdir().unwrap();
+    let pack = tmp.path().join("pack");
+    let infected = sig_class(&SIG1, &[op::RETURN]);
+    let mut inner = vec![0u8];
+    inner.extend(jar_bytes(&[("E.class", &infected)]));
+    let outer = build_jar(
+        &pack.join("mods"),
+        "outer.jar",
+        &[("META-INF/jars/inner.jar", &inner)],
+    );
+    // An entry named like an archive that is not one was not scanned.
+    let fake = build_jar(&pack.join("mods"), "fake.jar", &[("x.jar", b"text")]);
+    let none: [&str; 0] = [];
+    let r = run_with_env(
+        1,
+        &pack,
+        true,
+        &none,
+        &|_| {},
+        None,
+        &CancelToken::new(),
+        &empty_env(tmp.path()),
+    )
+    .unwrap();
+    assert_eq!(r.stage1, [outer.to_string_lossy().into_owned()]);
+    assert_eq!(r.unreadable.len(), 1, "{:?}", r.unreadable);
+    assert!(r.unreadable[0].starts_with(&*fake.to_string_lossy()));
+}
+
+#[test]
 fn what_cannot_be_read_is_listed_and_the_rest_still_scanned() {
     let tmp = tempfile::tempdir().unwrap();
     let pack = tmp.path().join("pack");

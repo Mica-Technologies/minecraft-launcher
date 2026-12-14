@@ -27,8 +27,6 @@ pub const MAX_NESTING_DEPTH: usize = 4;
 /// The bytes read out of nested archives for one top-level file, all levels together.
 pub const MAX_NESTED_BYTES: u64 = 1024 * 1024 * 1024;
 
-/// The first bytes of a zip file (a local file header, or the end record of an empty zip).
-const ZIP_MAGIC: [&[u8; 4]; 2] = [b"PK\x03\x04", b"PK\x05\x06"];
 
 /// `true` for an entry name the scanners open as an archive: `.jar`, `.zip` or `.litemod`, any
 /// case.
@@ -153,25 +151,11 @@ pub(crate) fn read_charged<R: Read + Seek>(
     Some(read.bytes)
 }
 
-/// What a nested archive's bytes open as.
-pub(crate) enum Opened {
-    /// A zip, ready to scan.
-    Zip(Box<ZipArchive<Cursor<Vec<u8>>>>),
-    /// No zip header: as a stream it holds no entries, so there is nothing to scan.
-    Empty,
-    /// It starts like a zip but does not open as one.
-    Unreadable(String),
-}
-
-/// Opens bytes read by [`read_charged`] as an archive.
-pub(crate) fn open_bytes(bytes: Vec<u8>) -> Opened {
-    if !ZIP_MAGIC.iter().any(|m| bytes.starts_with(*m)) {
-        return Opened::Empty;
-    }
-    match ZipArchive::new(Cursor::new(bytes)) {
-        Ok(z) => Opened::Zip(Box::new(z)),
-        Err(e) => Opened::Unreadable(e.to_string()),
-    }
+/// Opens bytes read by [`read_charged`] as an archive, by its central directory, as loaders
+/// read nested jars (data in front of the archive does not hide it). An entry named like an
+/// archive that does not open as one was not scanned: `Err` with the reason.
+pub(crate) fn open_bytes(bytes: Vec<u8>) -> Result<ZipArchive<Cursor<Vec<u8>>>, String> {
+    ZipArchive::new(Cursor::new(bytes)).map_err(|e| e.to_string())
 }
 
 #[cfg(test)]

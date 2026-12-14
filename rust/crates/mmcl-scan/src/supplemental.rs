@@ -411,7 +411,20 @@ fn walk_error_to_io(e: walkdir::Error) -> io::Error {
 pub fn scan_jar(path: &Path) -> io::Result<Vec<Finding>> {
     let file = File::open(path)?;
     let mut zip = ZipArchive::new(file).map_err(zip_to_io)?;
-    Ok(scan_jar_archive(&mut zip, path))
+    Ok(scan_jar_guarded(&mut zip, path))
+}
+
+/// [`scan_jar_archive`]; a scan that panics part-way gives one blocking not-scanned finding
+/// for the whole file instead of a clean result.
+fn scan_jar_guarded<R: Read + Seek>(zip: &mut ZipArchive<R>, path: &Path) -> Vec<Finding> {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| scan_jar_archive(zip, path)))
+        .unwrap_or_else(|_| {
+            let name = path
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_default();
+            vec![not_scanned(path, compute_file_sha256(path), &name)]
+        })
 }
 
 fn zip_to_io(e: zip::result::ZipError) -> io::Error {
@@ -504,16 +517,11 @@ fn scan_archive<R: Read + Seek>(
             let opened = match crate::archive::read_charged(zip, i, nest) {
                 None => None,
                 Some(_) if nest.depth >= crate::archive::MAX_NESTING_DEPTH => None,
-                Some(bytes) => match crate::archive::open_bytes(bytes) {
-                    crate::archive::Opened::Zip(z) => Some(Some(z)),
-                    crate::archive::Opened::Empty => Some(None),
-                    crate::archive::Opened::Unreadable(_) => None,
-                },
+                Some(bytes) => crate::archive::open_bytes(bytes).ok(),
             };
             match opened {
                 None => findings.push(not_scanned(jar_path, file_sha(), &located)),
-                Some(None) => {}
-                Some(Some(mut inner)) => {
+                Some(mut inner) => {
                     let leaf = name.rsplit('/').next().unwrap_or(&name);
                     nest.depth += 1;
                     scan_archive(

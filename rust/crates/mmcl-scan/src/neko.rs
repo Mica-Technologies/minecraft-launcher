@@ -222,14 +222,8 @@ pub fn run_with_env<S: AsRef<str>>(
                         .map(|n| n.to_string_lossy().into_owned())
                         .unwrap_or_default();
                     log(&tf!("scan.neko.scanningJar", name));
-                    let mut missed = Vec::new();
-                    if scan_archive(
-                        &mut zip,
-                        &jar.to_string_lossy(),
-                        log,
-                        &mut missed,
-                        &mut Nesting::top(),
-                    ) {
+                    let (hit, missed) = scan_jar_archive_reporting(&mut zip, jar, log);
+                    if hit {
                         hits.lock().push(i);
                     }
                     if !missed.is_empty() {
@@ -298,21 +292,29 @@ pub fn scan_jar_archive<R: Read + Seek>(
 }
 
 /// [`scan_jar_archive`], also returning what could not be read (as `file!entry`; see
-/// [`Results::unreadable`]).
+/// [`Results::unreadable`]). A scan that panics part-way lists the whole file as unread.
 pub fn scan_jar_archive_reporting<R: Read + Seek>(
     zip: &mut ZipArchive<R>,
     path: &Path,
     log: &(dyn Fn(&str) + Sync),
 ) -> (bool, Vec<String>) {
+    let label = path.to_string_lossy();
     let mut missed = Vec::new();
-    let hit = scan_archive(
-        zip,
-        &path.to_string_lossy(),
-        log,
-        &mut missed,
-        &mut Nesting::top(),
-    );
-    (hit, missed)
+    let run = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        scan_archive(zip, &label, log, &mut missed, &mut Nesting::top())
+    }));
+    match run {
+        Ok(hit) => (hit, missed),
+        Err(_) => {
+            log(&tf!(
+                "scan.neko.jarFailed",
+                label.as_ref(),
+                mmcl_i18n::t!("scan.error.scanPanicked").into_owned()
+            ));
+            missed.push(label.into_owned());
+            (false, missed)
+        }
+    }
 }
 
 /// Scans one archive (`label` names it: a path, or `outer!entry` when nested). An entry that
@@ -382,19 +384,15 @@ fn scan_archive<R: Read + Seek>(
             }
         } else if archive::is_archive_name(&name) {
             let opened = match archive::read_charged(zip, i, nest) {
-                None => archive::Opened::Unreadable(
-                    mmcl_i18n::t!("scan.error.nestedTooLarge").into_owned(),
-                ),
-                Some(_) if nest.depth >= archive::MAX_NESTING_DEPTH => {
-                    archive::Opened::Unreadable(tf!(
-                        "scan.error.nestedTooDeep",
-                        archive::MAX_NESTING_DEPTH.to_string()
-                    ))
-                }
+                None => Err(mmcl_i18n::t!("scan.error.nestedTooLarge").into_owned()),
+                Some(_) if nest.depth >= archive::MAX_NESTING_DEPTH => Err(tf!(
+                    "scan.error.nestedTooDeep",
+                    archive::MAX_NESTING_DEPTH.to_string()
+                )),
                 Some(bytes) => archive::open_bytes(bytes),
             };
             match opened {
-                archive::Opened::Zip(mut inner) => {
+                Ok(mut inner) => {
                     nest.depth += 1;
                     let hit = scan_archive(&mut inner, &entry_label, log, missed, nest);
                     nest.depth -= 1;
@@ -402,8 +400,7 @@ fn scan_archive<R: Read + Seek>(
                         return true;
                     }
                 }
-                archive::Opened::Empty => {}
-                archive::Opened::Unreadable(why) => {
+                Err(why) => {
                     log(&tf!("scan.neko.jarFailed", &entry_label, why));
                     missed.push(entry_label);
                 }
