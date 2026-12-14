@@ -370,3 +370,26 @@ fn heap_options_and_their_values_never_reach_the_positional_grammar() {
     assert!(args::is_heap_option("--xmx=").is_some());
     assert!(args::usage_synopsis("mmcl").contains("--xmx <size>"));
 }
+
+#[test]
+fn a_double_clicked_mmcjson_is_opened_not_read_as_a_pack_name() {
+    for arg in [
+        r"C:\Users\me\Downloads\My Pack.mmcjson",
+        "/home/me/Pack.MMCJSON",
+        "file:///home/me/My%20Pack.mmcjson",
+    ] {
+        let a = parse(&[arg], NO_TUI);
+        assert_eq!(a.mode_action, ModeAction::Client, "{arg}");
+        assert_eq!(a.modpack_selection, "", "{arg}");
+        assert_eq!(a.pending_file.as_deref(), Some(arg), "{arg}");
+        assert!(!a.invalid);
+        assert_eq!(a.for_restart().pending_file, None, "opened once");
+    }
+    // Only as the one argument the OS passes; a pack name stays a pack name.
+    assert_eq!(parse(&["Pack"], NO_TUI).pending_file, None);
+    assert_eq!(parse(&[".mmcjson"], NO_TUI).pending_file, None);
+    assert_eq!(parse(&["-c", "a.mmcjson"], NO_TUI).pending_file, None);
+    // A deep link still wins.
+    assert_eq!(parse(&["mmcl://open"], NO_TUI).pending_file, None);
+    assert_eq!(args::opened_mmcjson(&v(&["x.mmcjson", "y"])), None);
+}

@@ -109,6 +109,14 @@ pub fn run(engine: Engine, args: LauncherArgs, initial_error: Option<String>) ->
     if let Some(uri) = args.pending_uri.clone() {
         queue_uri(uri);
     }
+    // A `.mmcjson` double-clicked in Explorer or a Linux file manager: imported once the main
+    // window is up, as a file opened from Finder is.
+    if let Some(path) = args.pending_file.as_deref().and_then(|arg| {
+        let cwd = std::env::current_dir().unwrap_or_default();
+        mmcl_ui::shell::opened_mmcjson_file(arg, &cwd)
+    }) {
+        PENDING_FILES.lock().push(path);
+    }
     let app = gpui_platform::application()
         .with_assets(mmcl_ui_kit::Assets)
         .with_quit_mode(QuitMode::Explicit);
@@ -654,6 +662,17 @@ impl PlatformHost for AppHost {
         let engine = self.engine.clone();
         self.gui
             .run(move |cx| crate::deeplink::handle(&uri, &engine, cx));
+    }
+
+    fn handle_opened_file(&self, url: &str) {
+        // Only a local `.mmcjson`; anything else is ignored.
+        if let OpenedUrl::MmcjsonFile(path) = classify_opened(url) {
+            if session_ready() {
+                self.import_file(path);
+            } else {
+                PENDING_FILES.lock().push(path);
+            }
+        }
     }
 
     fn on_menu_action(&self, action: MenuAction) {

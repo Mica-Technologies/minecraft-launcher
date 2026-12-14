@@ -36,5 +36,7 @@ pub use hooks::{
     set_play_recent_handler, set_restart_handler, show_help,
 };
 pub use main_window::MainWindow;
-pub use shell_actions::{import_mmcjson, mmcjson_path, run as run_shell_action};
+pub use shell_actions::{
+    import_mmcjson, mmcjson_path, opened_mmcjson_file, opened_mmcjson_url, run as run_shell_action,
+};
 pub use title_bar::{AppTitleBar, help_button};

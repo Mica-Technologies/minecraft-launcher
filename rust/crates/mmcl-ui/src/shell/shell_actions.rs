@@ -167,6 +167,26 @@ pub fn mmcjson_path(url: &str) -> Option<PathBuf> {
     is_mmcjson_file(&path).then_some(path)
 }
 
+/// The `.mmcjson` file a launch was opened with, from its argument (a `file:` URL, or a path
+/// that is read against `cwd` when it is relative): `None` when it names no `.mmcjson`.
+pub fn opened_mmcjson_file(arg: &str, cwd: &Path) -> Option<PathBuf> {
+    let arg = arg.trim();
+    if arg
+        .get(..5)
+        .is_some_and(|s| s.eq_ignore_ascii_case("file:"))
+    {
+        return mmcjson_path(arg);
+    }
+    let path = cwd.join(arg);
+    is_mmcjson_file(&path).then_some(path)
+}
+
+/// [`opened_mmcjson_file`] as the `file:` URL a second launch hands to the running launcher.
+pub fn opened_mmcjson_url(arg: &str, cwd: &Path) -> Option<String> {
+    let path = opened_mmcjson_file(arg, cwd)?;
+    url::Url::from_file_path(&path).ok().map(String::from)
+}
+
 /// Imports an opened `.mmcjson` file (`dispatchMmcjsonImport`): a success or failure toast,
 /// and Home is rebuilt when it is showing (never navigates away from another screen).
 pub fn import_mmcjson(path: PathBuf, cx: &mut App) {
@@ -236,6 +256,27 @@ mod tests {
         };
         assert_eq!(mmcjson_path(other), None);
         assert!(!is_mmcjson_file(Path::new("mmcjson")));
+    }
+
+    #[test]
+    fn a_launch_argument_names_its_mmcjson_absolutely() {
+        let cwd = std::env::temp_dir();
+        let rel = opened_mmcjson_file("Pack.mmcjson", &cwd).expect("relative");
+        assert_eq!(rel, cwd.join("Pack.mmcjson"));
+        assert!(rel.is_absolute());
+        let abs = cwd.join("dir").join("My Pack.MMCJSON");
+        let shown = abs.to_string_lossy().into_owned();
+        assert_eq!(
+            opened_mmcjson_file(&shown, Path::new("ignored")),
+            Some(abs.clone())
+        );
+        // The forwarded URL names the same file and reads back through `mmcjson_path`.
+        let url = opened_mmcjson_url(&shown, &cwd).expect("a file URL");
+        assert!(url.starts_with("file:///"), "{url}");
+        assert_eq!(mmcjson_path(&url), Some(abs));
+        assert_eq!(opened_mmcjson_url(&url, &cwd), Some(url.clone()));
+        assert_eq!(opened_mmcjson_file("notes.txt", &cwd), None);
+        assert_eq!(opened_mmcjson_file("file:///tmp/notes.txt", &cwd), None);
     }
 
     #[test]

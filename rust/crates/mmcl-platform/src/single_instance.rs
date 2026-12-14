@@ -478,12 +478,23 @@ fn handle_incoming(
         if let Some(h) = &host {
             h.handle_deep_link(line);
         }
+    } else if is_file_url(line) {
+        // A file the other launch was opened with; the host opens only what it handles.
+        if let Some(h) = &host {
+            h.handle_opened_file(line);
+        }
     } else {
         tracing::warn!(
             "{}",
             mmcl_i18n::tf!("log.singleInstance.unrecognizedPayload", line)
         );
     }
+}
+
+/// Whether a forwarded line is a `file:` URL (ASCII case-insensitive scheme).
+pub fn is_file_url(line: &str) -> bool {
+    line.get(..5)
+        .is_some_and(|s| s.eq_ignore_ascii_case("file:"))
 }
 
 /// One line without its terminator; `None` at EOF or on an error.
@@ -692,6 +703,7 @@ mod tests {
     struct Recorder {
         window: bool,
         links: Mutex<Vec<String>>,
+        files: Mutex<Vec<String>>,
         focused: AtomicBool,
     }
 
@@ -705,6 +717,9 @@ mod tests {
         fn handle_deep_link(&self, uri: &str) {
             self.links.lock().push(uri.to_string());
         }
+        fn handle_opened_file(&self, url: &str) {
+            self.files.lock().push(url.to_string());
+        }
     }
 
     fn wait_for(cond: impl Fn() -> bool) -> bool {
@@ -717,6 +732,27 @@ mod tests {
         false
     }
 
+    #[test]
+    fn a_forwarded_file_url_reaches_the_holders_file_handler() {
+        let dir = tempfile::tempdir().unwrap();
+        let rec = Arc::new(Recorder {
+            window: true,
+            ..Default::default()
+        });
+        let lock = SingleInstance::new(0, dir.path().join("config").join("single-instance.token"))
+            .with_host(rec.clone());
+        assert!(lock.try_acquire());
+        let forwarder = SingleInstance::new(lock.port(), lock.token_file().to_path_buf());
+        assert_eq!(
+            forwarder.forward(Some("file:///home/me/Pack.mmcjson")),
+            Delivered
+        );
+        assert!(wait_for(|| !rec.files.lock().is_empty()));
+        assert_eq!(rec.files.lock()[0], "file:///home/me/Pack.mmcjson");
+        assert!(rec.links.lock().is_empty(), "not a deep link");
+        assert!(is_file_url("FILE:///x") && !is_file_url("mmcl://open") && !is_file_url("fil"));
+        lock.release();
+    }
     #[test]
     fn forwarding_reaches_the_holder_and_dispatches_the_link() {
         let dir = tempfile::tempdir().unwrap();

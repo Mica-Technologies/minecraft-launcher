@@ -69,6 +69,10 @@ pub struct LauncherArgs {
     pub mode_action: ModeAction,
     /// The modpack name to pre-select or auto-launch, `""` when none was given.
     pub modpack_selection: String,
+    /// A `.mmcjson` file the launcher was opened with (a double-click in Explorer or a Linux file
+    /// manager runs `"exe" "<path>"`), as given: a path or a `file:` URL. It is imported once the
+    /// main window is up, and never read as a pack name.
+    pub pending_file: Option<String>,
     /// The `mmcl://` deep link found in argv.
     pub pending_uri: Option<String>,
     /// The arguments match no accepted form: print usage and exit.
@@ -91,6 +95,14 @@ impl LauncherArgs {
     pub fn parse(args: &[String], tui_enabled: bool) -> LauncherArgs {
         if let Some(uri) = first_launcher_uri(args) {
             return LauncherArgs::new(ModeAction::Client, "", Some(uri.to_string()), false);
+        }
+
+        // A `.mmcjson` the OS opened the launcher with (registered as `"exe" "%1"`, or `%u` on
+        // Linux): client mode, and the file is imported rather than read as a pack name.
+        if let Some(file) = opened_mmcjson(args) {
+            let mut parsed = LauncherArgs::new(ModeAction::Client, "", None, false);
+            parsed.pending_file = Some(file.to_string());
+            return parsed;
         }
 
         if tui_enabled {
@@ -144,6 +156,7 @@ impl LauncherArgs {
             mode_action,
             modpack_selection: selection.to_string(),
             pending_uri: uri,
+            pending_file: None,
             invalid,
             steam: false,
         }
@@ -163,6 +176,7 @@ impl LauncherArgs {
             mode_action: self.mode_action,
             modpack_selection: String::new(),
             pending_uri: None,
+            pending_file: None,
             invalid: self.invalid,
             // The Steam start went into its pack once; a restarted session is an ordinary one
             // (it must not quit when some later game ends).
@@ -175,6 +189,22 @@ impl LauncherArgs {
 pub fn is_launcher_uri(s: &str) -> bool {
     let prefix = URL_SCHEME_PREFIX.as_bytes();
     s.len() >= prefix.len() && s.as_bytes()[..prefix.len()].eq_ignore_ascii_case(prefix)
+}
+
+/// The `.mmcjson` file a launch was opened with: the only argument, when it is a path or a
+/// `file:` URL ending in `.mmcjson` (any case). A pack name never ends that way.
+pub fn opened_mmcjson(args: &[String]) -> Option<&str> {
+    match args {
+        [one] => {
+            let t = one.trim();
+            let ext = crate::consts::modpack::MODPACK_FILE_EXTENSION;
+            (t.len() > ext.len()
+                && t.get(t.len() - ext.len()..)
+                    .is_some_and(|tail| tail.eq_ignore_ascii_case(ext)))
+            .then_some(t)
+        }
+        _ => None,
+    }
 }
 
 /// The first argument that is a launcher deep link.
