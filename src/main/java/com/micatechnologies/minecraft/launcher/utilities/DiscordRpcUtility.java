@@ -386,17 +386,41 @@ public class DiscordRpcUtility
     }
 
     /**
+     * Whether a manifest URL may be shared with other people: an https URL with no user name
+     * or password in it. A {@code file:} URL of an imported pack names a file on this
+     * computer (and the account name in its path), and is of no use to anyone else.
+     *
+     * @param manifestUrl the manifest URL
+     *
+     * @return {@code true} when it can go in an invite
+     *
+     * @since 2026.12
+     */
+    static boolean isShareableManifestUrl( String manifestUrl )
+    {
+        if ( manifestUrl == null || manifestUrl.isBlank() ) return false;
+        try {
+            java.net.URI uri = new java.net.URI( manifestUrl.trim() );
+            return "https".equalsIgnoreCase( uri.getScheme() ) && uri.getHost() != null
+                    && uri.getRawUserInfo() == null;
+        }
+        catch ( java.net.URISyntaxException e ) {
+            return false;
+        }
+    }
+
+    /**
      * Builds the {@code mmcl://join?url=...} deep-link the user can hand to a friend (paste
      * in Discord chat, share elsewhere) to install + launch a modpack on their machine.
      * Same wire format as the Discord joinSecret but without the 128-byte length cap —
      * non-Discord channels don't have that restriction.
      *
      * @param manifestUrl the modpack's manifest URL
-     * @return the invite URL, or {@code null} if the manifest URL is null/blank
+     * @return the invite URL, or {@code null} if the manifest URL is not a shareable https URL
      */
     public static String buildInviteLink( String manifestUrl )
     {
-        if ( manifestUrl == null || manifestUrl.isBlank() ) return null;
+        if ( !isShareableManifestUrl( manifestUrl ) ) return null;
         String encoded = URLEncoder.encode( manifestUrl, StandardCharsets.UTF_8 );
         return LauncherUriHandler.SCHEME + "://join?url=" + encoded;
     }
