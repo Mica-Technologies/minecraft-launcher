@@ -387,6 +387,52 @@ public final class LoaderInstallerRunner
      *  @param dotMc the Mojang launcher data folder to write the profile into
      *  @return a {@link Result} reflecting the write outcome (failure on a
      *          missing URL, empty body, absent {@code id} field, or I/O error) */
+    /** Largest Fabric profile JSON accepted; real ones are a few KB. */
+    private static final long FABRIC_PROFILE_MAX_BYTES = 1024L * 1024;
+
+    /**
+     * Whether a Fabric profile {@code id} can name a folder and file under {@code versions/}:
+     * letters, digits, {@code .}, {@code _}, {@code +} and {@code -}, up to 128 characters, not
+     * starting with a dot.
+     *
+     * @param id the profile's {@code id}
+     *
+     * @return {@code true} when it is a plain version name
+     *
+     * @since 2026.12
+     */
+    static boolean isPlainVersionId( String id )
+    {
+        return id != null && id.matches( "[A-Za-z0-9_+-][A-Za-z0-9._+-]{0,127}" );
+    }
+
+    /**
+     * The pack's Fabric profile: the copy verified when the pack was installed, or, when that
+     * is missing, a size-capped https download checked against the pack's loader hash.
+     */
+    private static String readFabricProfile( GameModPack pack, String url ) throws java.io.IOException
+    {
+        Path installed = Path.of( com.micatechnologies.minecraft.launcher.utilities.SystemUtilities.buildFilePath(
+                pack.getPackRootFolder(), ModPackConstants.MODPACK_FABRIC_PROFILE_LOCAL_PATH ) );
+        String hash = pack.getModLoaderHash();
+        if ( Files.isRegularFile( installed ) && Files.size( installed ) <= FABRIC_PROFILE_MAX_BYTES
+                && ( hash == null || hash.isBlank()
+                     || com.micatechnologies.minecraft.launcher.utilities.HashUtilities
+                             .verifySHA1( installed.toFile(), hash ) ) ) {
+            return Files.readString( installed, StandardCharsets.UTF_8 );
+        }
+        if ( !url.regionMatches( true, 0, "https://", 0, 8 ) ) {
+            throw new java.io.IOException( LocalizationManager.get( "officialExport.loader.fabricUnverified" ) );
+        }
+        String body = NetworkUtilities.downloadFileFromURLBounded( url, FABRIC_PROFILE_MAX_BYTES );
+        if ( hash != null && !hash.isBlank() && body != null
+                && !hash.equalsIgnoreCase( com.micatechnologies.minecraft.launcher.utilities.HashUtilities
+                                                   .sha1Hex( body.getBytes( StandardCharsets.UTF_8 ) ) ) ) {
+            throw new java.io.IOException( LocalizationManager.get( "officialExport.loader.fabricUnverified" ) );
+        }
+        return body;
+    }
+
     private static Result writeFabricProfileJson( GameModPack pack, Path dotMc )
     {
         String url;
@@ -401,7 +447,7 @@ public final class LoaderInstallerRunner
             return Result.failure( LocalizationManager.get( "officialExport.loader.noFabricUrl" ) );
         }
         try {
-            String body = NetworkUtilities.downloadFileFromURL( url );
+            String body = readFabricProfile( pack, url );
             if ( body == null || body.isBlank() ) {
                 return Result.failure( LocalizationManager.get( "officialExport.loader.fabricEmpty" ) );
             }
@@ -411,8 +457,16 @@ public final class LoaderInstallerRunner
             if ( root == null || !root.has( "id" ) ) {
                 return Result.failure( LocalizationManager.get( "officialExport.loader.fabricNoId" ) );
             }
-            String versionId = root.get( "id" ).getAsString();
-            Path versionDir = dotMc.resolve( "versions" ).resolve( versionId );
+            com.google.gson.JsonElement idElement = root.get( "id" );
+            String versionId = ( idElement != null && idElement.isJsonPrimitive() ) ? idElement.getAsString() : null;
+            if ( !isPlainVersionId( versionId ) ) {
+                return Result.failure( LocalizationManager.format( "officialExport.loader.fabricBadId", String.valueOf( versionId ) ) );
+            }
+            Path versions = dotMc.resolve( "versions" ).toAbsolutePath().normalize();
+            Path versionDir = versions.resolve( versionId ).normalize();
+            if ( !versions.equals( versionDir.getParent() ) ) {
+                return Result.failure( LocalizationManager.format( "officialExport.loader.fabricBadId", versionId ) );
+            }
             Files.createDirectories( versionDir );
             Path target = versionDir.resolve( versionId + ".json" );
 
