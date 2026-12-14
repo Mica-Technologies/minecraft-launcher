@@ -913,7 +913,13 @@ public class GameLibraryManifest extends ManagedGameFile
         if ( manifest.has( "javaVersion" ) ) {
             JsonObject javaVersion = manifest.getAsJsonObject( "javaVersion" );
             if ( javaVersion.has( "component" ) ) {
-                return javaVersion.get( "component" ).getAsString();
+                String component = javaVersion.get( "component" ).getAsString();
+                if ( com.micatechnologies.minecraft.launcher.files.RuntimeManager.isRuntimeComponentName( component ) ) {
+                    return component;
+                }
+                com.micatechnologies.minecraft.launcher.files.Logger.logWarningSilent(
+                        com.micatechnologies.minecraft.launcher.consts.localization.LocalizationManager.format(
+                                "runtime.error.badComponent", component ) );
             }
         }
         return RuntimeConstants.DEFAULT_RUNTIME_COMPONENT;

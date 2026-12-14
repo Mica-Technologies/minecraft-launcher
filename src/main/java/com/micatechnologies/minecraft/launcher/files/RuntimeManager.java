@@ -141,6 +141,12 @@ public class RuntimeManager
      * @param progressCallback optional callback for status text updates (used when embedded in another progress flow)
      */
     public static void verifyRuntime( String component, boolean showProgress, RuntimeProgressCallback progressCallback ) {
+        // The name comes from a loader or game profile and becomes a folder name: refuse
+        // anything but a plain runtime name before touching the disk.
+        if ( !isRuntimeComponentName( component ) ) {
+            Logger.logError( LocalizationManager.format( "runtime.error.badComponent", String.valueOf( component ) ) );
+            return;
+        }
         // Serialize installation per component so two concurrent requests for the same
         // runtime can't both fall through the check-then-act and download/extract into
         // the same folder at once (interleaved writes -> corrupt install). Distinct
@@ -574,6 +580,9 @@ public class RuntimeManager
      * @since 3.0
      */
     public static void clearRuntime( String component ) throws IOException {
+        if ( !isRuntimeComponentName( component ) ) {
+            throw new IOException( "Not a runtime name: " + component );
+        }
         if ( isInUse( component ) ) {
             throw new IOException( LocalizationManager.format( "runtime.error.inUse", component ) );
         }
@@ -1025,6 +1034,9 @@ public class RuntimeManager
     // Package-private (was private) so the path-composition rule can be asserted directly in a
     // test without needing to trigger the network-bound verify flow that calls it internally.
     static String getComponentRuntimeFolderPath( String component ) {
+        if ( !isRuntimeComponentName( component ) ) {
+            throw new IllegalArgumentException( "Not a runtime name: " + component );
+        }
         return SystemUtilities.buildFilePath( LocalPathManager.getLauncherRuntimeFolderPath(), component );
     }
 
@@ -1092,6 +1104,22 @@ public class RuntimeManager
      *
      * @since 2026.12
      */
+    /**
+     * Whether a runtime component name is one the launcher will use as a folder name: lower-case
+     * letters, digits and hyphens, as Mojang's names ({@code java-runtime-gamma},
+     * {@code jre-legacy}) are.
+     *
+     * @param component the name
+     *
+     * @return {@code true} when it is a plain runtime name
+     *
+     * @since 2026.12
+     */
+    public static boolean isRuntimeComponentName( String component )
+    {
+        return component != null && component.matches( "[a-z0-9][a-z0-9-]{0,63}" );
+    }
+
     static boolean isPlainFileName( String name )
     {
         return name != null && !name.isEmpty() && !name.equals( "." ) && !name.equals( ".." )

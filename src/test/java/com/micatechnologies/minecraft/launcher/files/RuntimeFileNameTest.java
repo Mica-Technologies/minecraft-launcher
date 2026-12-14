@@ -51,4 +51,17 @@ class RuntimeFileNameTest
         assertFalse( RuntimeManager.isPlainFileName(
                 RuntimeManager.buildLibericaExtractedFolderName( "../../x", 8, 392 ) ) );
     }
+
+    @org.junit.jupiter.api.Test
+    void onlyPlainRuntimeNamesBecomeFolders()
+    {
+        for ( String ok : java.util.List.of( "java-runtime-gamma", "jre-legacy", "java-runtime-delta", "minecraft-java-exe" ) ) {
+            org.junit.jupiter.api.Assertions.assertTrue( RuntimeManager.isRuntimeComponentName( ok ), ok );
+        }
+        for ( String bad : java.util.Arrays.asList( null, "", "../x", "..", "C:\\x", "/abs", "a/b", "Java", "-lead", "a b" ) ) {
+            org.junit.jupiter.api.Assertions.assertFalse( RuntimeManager.isRuntimeComponentName( bad ), String.valueOf( bad ) );
+        }
+        org.junit.jupiter.api.Assertions.assertThrows( IllegalArgumentException.class,
+                () -> RuntimeManager.getComponentRuntimeFolderPath( "../escape" ) );
+    }
 }
