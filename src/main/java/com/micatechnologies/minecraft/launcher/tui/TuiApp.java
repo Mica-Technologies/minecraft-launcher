@@ -103,6 +103,33 @@ public final class TuiApp
     /** Longest single piece of outside text shown in the terminal UI. */
     static final int MAX_SHOWN_CHARS = 200;
 
+    /** The most characters an error dialog shows of a message. */
+    static final int MAX_MESSAGE_CHARS = 2000;
+
+    /**
+     * Cleans a message for an error dialog: like {@link #clean}, but keeps line breaks and allows
+     * {@link #MAX_MESSAGE_CHARS} characters. Exception text can come from a pack, a server or a
+     * file, so it is never drawn raw.
+     *
+     * @param text the message; {@code null} becomes {@code "null"}, as before
+     *
+     * @return the text to show
+     */
+    static String cleanMessage( String text )
+    {
+        String in = String.valueOf( text );
+        StringBuilder out = new StringBuilder( Math.min( in.length(), MAX_MESSAGE_CHARS + 1 ) );
+        for ( int i = 0; i < in.length() && out.length() < MAX_MESSAGE_CHARS; i++ ) {
+            char c = in.charAt( i );
+            out.append( c == '\n' ? c : c == '\t' ? ' '
+                    : ( c < 0x20 || ( c >= 0x7f && c <= 0x9f ) ) ? '\uFFFD' : c );
+        }
+        if ( out.length() < in.length() ) {
+            out.append( '\u2026' );
+        }
+        return out.toString();
+    }
+
     /**
      * Makes text from a pack, a server or an account safe to draw: control characters (C0 other
      * than tab, DEL and C1, including the escape that starts terminal sequences) become U+FFFD,
@@ -533,7 +560,7 @@ public final class TuiApp
                 gui.getGUIThread().invokeLater( () -> {
                     progress.close();
                     MessageDialog.showMessageDialog( gui, loc( "tui.launch.failed" ),
-                                                     String.valueOf( t.getMessage() ),
+                                                     cleanMessage( t.getMessage() ),
                                                      MessageDialogButton.OK );
                 } );
             }
@@ -871,7 +898,7 @@ public final class TuiApp
     private void error( String msg )
     {
         MessageDialog.showMessageDialog( gui, loc( "tui.error.invalid.title" ),
-                                         msg == null ? loc( "tui.error.invalid.body" ) : msg,
+                                         msg == null ? loc( "tui.error.invalid.body" ) : cleanMessage( msg ),
                                          MessageDialogButton.OK );
     }
 
@@ -1052,7 +1079,7 @@ public final class TuiApp
                 modal.close();
                 if ( finalError != null ) {
                     MessageDialog.showMessageDialog( gui, loc( "tui.generic.failed" ),
-                                                     String.valueOf( finalError.getMessage() ),
+                                                     cleanMessage( finalError.getMessage() ),
                                                      MessageDialogButton.OK );
                 }
                 else if ( onDone != null ) {
