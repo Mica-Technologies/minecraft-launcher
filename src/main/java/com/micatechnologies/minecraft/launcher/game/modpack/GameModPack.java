@@ -259,6 +259,11 @@ public class GameModPack extends GameModPackMetadata
         String type = getModLoaderType();
         String url = getModLoaderURL();
         String hash = getModLoaderHash();
+        // Loader code runs with the user's rights. Without a hash to check it against, it is
+        // taken only from the loaders' own official download hosts.
+        if ( !hasLoaderHash( hash ) && url != null && !url.isBlank() && !isOfficialLoaderUrl( url ) ) {
+            throw new ModpackException( LocalizationManager.format( "modpack.error.loaderNeedsHash", url ) );
+        }
         return switch ( type ) {
             case com.micatechnologies.minecraft.launcher.consts.ModPackConstants.MOD_LOADER_FORGE ->
                     new GameModLoaderForge( url, hash, this );
@@ -272,6 +277,42 @@ public class GameModPack extends GameModPackMetadata
                     "Unsupported modloader type \"" + type + "\" for pack "
                             + getPackName() + " — known types: forge, neoforge, fabric, cleanroom." );
         };
+    }
+
+    /** Whether a loader hash is given (blank and {@code -1} mean none). */
+    static boolean hasLoaderHash( String hash )
+    {
+        return hash != null && !hash.isBlank() && !hash.trim().equals( "-1" );
+    }
+
+    /**
+     * Whether a loader URL is on one of the loaders' official download hosts, over https.
+     *
+     * @param url the loader installer or profile URL
+     *
+     * @return {@code true} for Forge, NeoForge and Fabric's own hosts and Cleanroom's releases
+     *
+     * @since 2026.12
+     */
+    static boolean isOfficialLoaderUrl( String url )
+    {
+        try {
+            java.net.URI uri = new java.net.URI( url );
+            if ( !"https".equalsIgnoreCase( uri.getScheme() ) || uri.getHost() == null || uri.getUserInfo() != null
+                 || ( uri.getPort() != -1 && uri.getPort() != 443 ) ) {
+                return false;
+            }
+            String host = uri.getHost().toLowerCase( java.util.Locale.ROOT );
+            if ( java.util.Set.of( "maven.minecraftforge.net", "maven.neoforged.net", "meta.fabricmc.net",
+                                   "maven.fabricmc.net" ).contains( host ) ) {
+                return true;
+            }
+            String path = uri.getPath() == null ? "" : uri.getPath();
+            return host.equals( "github.com" ) && path.startsWith( "/CleanroomMC/Cleanroom/releases/download/" );
+        }
+        catch ( java.net.URISyntaxException e ) {
+            return false;
+        }
     }
 
     /**

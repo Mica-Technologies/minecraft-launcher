@@ -1155,27 +1155,34 @@ class GameModLoaderForge extends ManagedGameFile implements GameModLoader
     /**
      * Verifies a processor-pipeline JAR against the SHA-1 the install profile
      * declared for it, immediately before the JAR is placed on a child JVM's
-     * classpath. No-op when the profile carries no hash for the path (nothing
-     * to check) or when this run already verified it ({@code alreadyVerified}
-     * avoids re-hashing shared libraries once per processor).
+     * classpath. A processor JAR or classpath entry the profile gives no hash
+     * for is refused: it would run unchecked, and every Forge and NeoForge
+     * installer hashes all of them. No-op when this run already verified it
+     * ({@code alreadyVerified} avoids re-hashing shared libraries once per
+     * processor).
      *
      * @param libsFolder      libraries folder the relative path resolves under
      * @param relativePath    forward-slash relative path of the artifact
      * @param declaredSha1    profile-declared SHA-1 hashes keyed by relative path
      * @param alreadyVerified relative paths verified earlier in this run
      *
-     * @throws ModpackException if the on-disk JAR no longer matches its declared hash
+     * @throws ModpackException if the profile gives no hash for it, or the on-disk JAR no
+     *                          longer matches its declared hash
      *
      * @since 2026.6
      */
-    private static void verifyProcessorArtifact( String libsFolder, String relativePath,
+    static void verifyProcessorArtifact( String libsFolder, String relativePath,
                                                   java.util.Map< String, String > declaredSha1,
                                                   java.util.Set< String > alreadyVerified )
     throws ModpackException
     {
-        String sha1 = declaredSha1.get( relativePath );
-        if ( sha1 == null || alreadyVerified.contains( relativePath ) ) {
+        if ( alreadyVerified.contains( relativePath ) ) {
             return;
+        }
+        String sha1 = declaredSha1.get( relativePath );
+        if ( sha1 == null ) {
+            throw new ModpackException(
+                    LocalizationManager.format( "forge.error.processorNoHash", relativePath ) );
         }
         File artifactFile = new File( libsFolder, relativePath.replace( "/", File.separator ) );
         if ( !HashUtilities.verifySHA1( artifactFile, sha1 ) ) {
