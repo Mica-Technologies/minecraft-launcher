@@ -95,12 +95,13 @@ fn to_color(c: [f64; 3]) -> RgbColor {
 }
 
 /// Decodes `path`, scales it to fit [`DECODE_SIZE`], and samples it. `None` when the file is
-/// missing or undecodable, `count == 0`, or nothing could be sampled.
+/// missing or undecodable, declares a picture larger than the launcher reads, `count == 0`,
+/// or nothing could be sampled.
 pub fn sample_palette_file(path: &Path, count: usize) -> Option<Vec<RgbColor>> {
     if count == 0 || !path.is_file() {
         return None;
     }
-    let img = image::open(path).ok()?;
+    let img = mmcl_archive::image::open_bounded(path)?;
     let img = img.resize(DECODE_SIZE, DECODE_SIZE, FilterType::Nearest);
     let p = sample_palette(&img, count);
     (!p.is_empty()).then_some(p)
@@ -154,6 +155,40 @@ impl PaletteCache {
 mod tests {
     use super::*;
     use image::{Rgba, RgbaImage};
+
+    #[test]
+    fn a_file_declaring_a_huge_picture_is_not_sampled() {
+        let d = tempfile::tempdir().unwrap();
+        let ok = d.path().join("ok.png");
+        image_of(4, 4, |_, _| [200, 10, 10, 255]).save(&ok).unwrap();
+        assert!(sample_palette_file(&ok, 1).is_some());
+        // Widen the IHDR to 60000 x 60000, with a matching CRC: a valid header.
+        let mut bytes = std::fs::read(&ok).unwrap();
+        bytes[16..20].copy_from_slice(&60_000u32.to_be_bytes());
+        bytes[20..24].copy_from_slice(&60_000u32.to_be_bytes());
+        let mut crc = 0xFFFF_FFFFu32;
+        for b in &bytes[12..29] {
+            crc ^= u32::from(*b);
+            for _ in 0..8 {
+                crc = if crc & 1 == 1 {
+                    (crc >> 1) ^ 0xEDB8_8320
+                } else {
+                    crc >> 1
+                };
+            }
+        }
+        bytes[29..33].copy_from_slice(&(!crc).to_be_bytes());
+        assert_eq!(
+            image::ImageReader::open(d.path().join("ok.png"))
+                .unwrap()
+                .into_dimensions()
+                .unwrap(),
+            (4, 4)
+        );
+        let huge = d.path().join("huge.png");
+        std::fs::write(&huge, bytes).unwrap();
+        assert!(sample_palette_file(&huge, 1).is_none());
+    }
 
     fn image_of(w: u32, h: u32, f: impl Fn(u32, u32) -> [u8; 4]) -> DynamicImage {
         DynamicImage::ImageRgba8(RgbaImage::from_fn(w, h, |x, y| Rgba(f(x, y))))

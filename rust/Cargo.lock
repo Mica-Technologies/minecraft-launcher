@@ -5365,6 +5365,7 @@ version = "0.1.0"
 dependencies = [
  "image",
  "libloading",
+ "mmcl-archive",
  "mmcl-i18n",
  "parking_lot",
  "serde",
