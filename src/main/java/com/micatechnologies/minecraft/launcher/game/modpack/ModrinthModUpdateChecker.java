@@ -115,8 +115,25 @@ public final class ModrinthModUpdateChecker
             String currentVersion,
             String latestVersion,
             String latestDownloadUrl,
-            String projectName )
+            String projectName,
+            String latestSha512,
+            String latestSha1 )
     {
+        /**
+         * A result without file hashes.
+         *
+         * @param status            classification
+         * @param currentVersion    installed version
+         * @param latestVersion     latest version
+         * @param latestDownloadUrl latest version's file URL
+         * @param projectName       project name
+         */
+        public ModUpdate( Status status, String currentVersion, String latestVersion, String latestDownloadUrl,
+                          String projectName )
+        {
+            this( status, currentVersion, latestVersion, latestDownloadUrl, projectName, null, null );
+        }
+
         /**
          * Builds the all-null sentinel result used for jars that aren't on
          * Modrinth or whose check failed.
@@ -219,12 +236,17 @@ public final class ModrinthModUpdateChecker
             return new ModUpdate( Status.UP_TO_DATE, currentVersionNumber, null, null, projectName );
         }
         String latestVersionNumber = optString( latest, "version_number" );
-        String latestDownloadUrl = primaryFileUrl( latest );
+        JsonObject latestFile = primaryFile( latest );
+        String latestDownloadUrl = latestFile == null ? null : optString( latestFile, "url" );
+        JsonObject hashes = latestFile != null && latestFile.has( "hashes" ) && latestFile.get( "hashes" ).isJsonObject()
+                            ? latestFile.getAsJsonObject( "hashes" ) : null;
         return new ModUpdate( Status.UPDATE_AVAILABLE,
                               currentVersionNumber,
                               latestVersionNumber,
                               latestDownloadUrl,
-                              projectName );
+                              projectName,
+                              hashes == null ? null : optString( hashes, "sha512" ),
+                              hashes == null ? null : optString( hashes, "sha1" ) );
     }
 
     // -------------------------------------------------------------------
@@ -277,19 +299,19 @@ public final class ModrinthModUpdateChecker
      *
      * @since 2026.5
      */
-    private static String primaryFileUrl( JsonObject version )
+    private static JsonObject primaryFile( JsonObject version )
     {
         if ( !version.has( "files" ) || !version.get( "files" ).isJsonArray() ) return null;
         var files = version.get( "files" ).getAsJsonArray();
         // Pick the primary file; fall back to first if no primary flag.
-        String fallback = null;
+        JsonObject fallback = null;
         for ( JsonElement el : files ) {
             if ( el == null || !el.isJsonObject() ) continue;
             JsonObject fo = el.getAsJsonObject();
             String url = optString( fo, "url" );
             if ( url == null ) continue;
-            if ( fo.has( "primary" ) && fo.get( "primary" ).getAsBoolean() ) return url;
-            if ( fallback == null ) fallback = url;
+            if ( fo.has( "primary" ) && fo.get( "primary" ).isJsonPrimitive() && fo.get( "primary" ).getAsBoolean() ) return fo;
+            if ( fallback == null ) fallback = fo;
         }
         return fallback;
     }
