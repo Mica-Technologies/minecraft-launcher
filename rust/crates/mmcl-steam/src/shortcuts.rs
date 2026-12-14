@@ -99,19 +99,33 @@ pub fn launcher_options() -> String {
 /// NULs are dropped.
 pub fn pack_options(pack_name: &str, windows: bool) -> String {
     let mut quoted = String::from("\"");
+    // Windows command-line rule: a run of backslashes is literal unless a quote follows it, so
+    // the run is doubled before an escaped quote and before the closing quote.
+    let mut backslashes = 0usize;
     for c in pack_name.chars() {
         if c == '\n' || c == '\r' || c == '\0' {
             continue;
         }
-        let escape = if windows {
-            c == '"'
-        } else {
-            matches!(c, '"' | '\\' | '$' | '`')
-        };
-        if escape {
+        if windows {
+            if c == '\\' {
+                backslashes += 1;
+                quoted.push(c);
+                continue;
+            }
+            if c == '"' {
+                quoted.push_str(&"\\".repeat(backslashes + 1));
+            }
+            backslashes = 0;
+            quoted.push(c);
+            continue;
+        }
+        if matches!(c, '"' | '\\' | '$' | '`') {
             quoted.push('\\');
         }
         quoted.push(c);
+    }
+    if windows {
+        quoted.push_str(&"\\".repeat(backslashes));
     }
     quoted.push('"');
     format!("{ARG_STEAM} {quoted}")
@@ -422,6 +436,76 @@ mod tests {
             "--steam \"AB\"",
             "line breaks dropped"
         );
+    }
+
+    /// Splits a command line by the Windows (`CommandLineToArgvW`) rules.
+    fn windows_argv(line: &str) -> Vec<String> {
+        let chars: Vec<char> = line.chars().collect();
+        let (mut out, mut cur) = (Vec::new(), String::new());
+        let (mut in_quotes, mut any, mut i) = (false, false, 0);
+        while i < chars.len() {
+            let c = chars[i];
+            if c == '\\' {
+                let mut n = 0;
+                while i < chars.len() && chars[i] == '\\' {
+                    n += 1;
+                    i += 1;
+                }
+                if i < chars.len() && chars[i] == '"' {
+                    cur.push_str(&"\\".repeat(n / 2));
+                    if n % 2 == 1 {
+                        cur.push('"');
+                        i += 1;
+                    }
+                } else {
+                    cur.push_str(&"\\".repeat(n));
+                }
+                any = true;
+                continue;
+            }
+            if c == '"' {
+                in_quotes = !in_quotes;
+                any = true;
+                i += 1;
+                continue;
+            }
+            if c == ' ' && !in_quotes {
+                if any {
+                    out.push(std::mem::take(&mut cur));
+                    any = false;
+                }
+                i += 1;
+                continue;
+            }
+            cur.push(c);
+            any = true;
+            i += 1;
+        }
+        if any {
+            out.push(cur);
+        }
+        out
+    }
+
+    #[test]
+    fn windows_options_round_trip_backslashes_and_quotes() {
+        for name in [
+            "Alto",
+            "a\\\"b",
+            "a\\",
+            "a\\\\",
+            "x\" --mcp \"",
+            "C:\\Packs\\",
+            "q\"\\\"",
+            "Skyward Isles",
+        ] {
+            let options = pack_options(name, true);
+            assert_eq!(
+                windows_argv(&options),
+                ["--steam", name],
+                "for {name}: {options}"
+            );
+        }
     }
 
     // ---- side by side with the Java launcher -------------------------------------------
