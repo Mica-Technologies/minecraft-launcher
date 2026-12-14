@@ -447,7 +447,7 @@ jobs:
         if: needs.prepare.outputs.is_release == 'true'
         # SHA-pinned — equivalent to tag v3 at time of pin. Bump alongside
         # Dependabot PRs (see .github/dependabot.yml).
-        uses: softprops/action-gh-release@b4309332981a82ec1c5618f44dd2e27cc8bfbfda # v3
+        uses: softprops/action-gh-release@88b783939ccdbabad21b9a37510aed7fad5f2e60 # v3
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         with:
@@ -478,7 +478,7 @@ jobs:
         if: needs.prepare.outputs.is_release != 'true'
         # SHA-pinned — equivalent to tag v3 at time of pin. Bump alongside
         # Dependabot PRs (see .github/dependabot.yml).
-        uses: softprops/action-gh-release@b4309332981a82ec1c5618f44dd2e27cc8bfbfda # v3
+        uses: softprops/action-gh-release@88b783939ccdbabad21b9a37510aed7fad5f2e60 # v3
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         with:
