@@ -34,7 +34,7 @@ pub mod startup_diag;
 pub mod ui;
 
 pub use layer::LauncherLayer;
-pub use logger::{Console, Level, Logger, StdConsole, format_line};
+pub use logger::{Console, Level, Logger, StdConsole, format_line, log_line};
 pub use redact::{redact, redact_strict};
 pub use sink::{FLUSH_INTERVAL, LINE_SEP, MAX_LOG_BACKUPS, MAX_LOG_FILE_SIZE};
 pub use ui::{ToastHook, UiSink};

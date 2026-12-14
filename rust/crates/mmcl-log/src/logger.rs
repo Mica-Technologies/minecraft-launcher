@@ -46,9 +46,37 @@ impl Level {
     }
 }
 
-/// `[<app name>/<LEVEL>] <redacted message>`, with no timestamp (as in Java).
+/// `[<app name>/<LEVEL>] <redacted message>`, with no timestamp (as in Java). The message is
+/// kept on one entry by [`log_line`].
 pub fn format_line(app_name: &str, level: Level, msg: &str) -> String {
-    format!("[{app_name}/{}] {}", level.as_str(), redact(msg))
+    format!("[{app_name}/{}] {}", level.as_str(), log_line(msg))
+}
+
+/// Redacts a log message and keeps it on one log entry: a line break inside it becomes an
+/// indented continuation line, so text from a pack, a server or the game cannot start a line
+/// that looks like a launcher entry of its own, and other control characters (C0 except tab,
+/// DEL and C1, including the escape that starts terminal colour and cursor sequences) become
+/// U+FFFD. A CR LF pair is one break.
+pub fn log_line(msg: &str) -> String {
+    let redacted = redact(msg);
+    let is_control = |c: char| (c < ' ' && c != '\t') || ('\u{7f}'..='\u{9f}').contains(&c);
+    if !redacted.chars().any(is_control) {
+        return redacted.into_owned();
+    }
+    let mut out = String::with_capacity(redacted.len() + 16);
+    let mut chars = redacted.chars().peekable();
+    while let Some(c) = chars.next() {
+        if !is_control(c) {
+            out.push(c);
+        } else if c == '\r' && chars.peek() == Some(&'\n') {
+            continue;
+        } else if c == '\n' || c == '\r' {
+            out.push_str("\n    ");
+        } else {
+            out.push('\u{FFFD}');
+        }
+    }
+    out
 }
 
 /// Where console output goes. The default is the process's stdout and stderr; tests and the TUI
@@ -562,6 +590,20 @@ pub(crate) mod tests {
         let cap = Arc::new(Capture::default());
         let l = Logger::new("Test App", dev, Box::new(CaptureConsole(cap.clone())));
         (l, cap)
+    }
+
+    #[test]
+    fn a_logged_message_stays_on_one_entry_without_terminal_escapes() {
+        assert_eq!(
+            format_line("A", Level::Std, "pack says\n[A/ERROR] fake"),
+            "[A/STD] pack says\n    [A/ERROR] fake"
+        );
+        assert_eq!(log_line("a\r\nb\rc"), "a\n    b\n    c");
+        assert_eq!(
+            log_line("\u{1b}[31mred\u{7f}\u{9b}"),
+            "\u{FFFD}[31mred\u{FFFD}\u{FFFD}"
+        );
+        assert_eq!(log_line("tab\tkept"), "tab\tkept");
     }
 
     #[test]
