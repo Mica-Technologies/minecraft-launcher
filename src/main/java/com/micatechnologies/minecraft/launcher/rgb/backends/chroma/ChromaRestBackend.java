@@ -183,8 +183,7 @@ public final class ChromaRestBackend implements RgbBackend
                 .POST( HttpRequest.BodyPublishers.ofString( initBody ) )
                 .build();
 
-        HttpResponse< String > initResp = http.send( initReq,
-                                                       HttpResponse.BodyHandlers.ofString() );
+        HttpResponse< String > initResp = sendCapped( initReq );
         if ( initResp.statusCode() != 200 ) {
             throw new IOException( "Chroma init returned HTTP " + initResp.statusCode()
                                            + ": " + initResp.body() );
@@ -193,7 +192,11 @@ public final class ChromaRestBackend implements RgbBackend
         if ( initJson == null || !initJson.has( "uri" ) ) {
             throw new IOException( "Chroma init response missing 'uri': " + initResp.body() );
         }
-        sessionUri = initJson.get( "uri" ).getAsString();
+        String offered = initJson.get( "uri" ).getAsString();
+        if ( !isLoopbackSessionUri( offered ) ) {
+            throw new IOException( "Chroma init offered a session address that is not on this computer" );
+        }
+        sessionUri = offered;
         Logger.logStd( LocalizationManager.format( "log.rgb.chroma.sessionOpened", sessionUri ) );
 
         // Heartbeat — keeps the session alive during idle periods. The
@@ -354,8 +357,7 @@ public final class ChromaRestBackend implements RgbBackend
                 .header( "Content-Type", "application/json" )
                 .PUT( HttpRequest.BodyPublishers.ofString( body ) )
                 .build();
-        HttpResponse< String > resp = http.send( req,
-                                                   HttpResponse.BodyHandlers.ofString() );
+        HttpResponse< String > resp = sendCapped( req );
         if ( resp.statusCode() != 200 ) {
             throw new IOException( "Chroma " + endpoint + " returned HTTP "
                                            + resp.statusCode() + " body=" + resp.body() );
@@ -582,5 +584,58 @@ public final class ChromaRestBackend implements RgbBackend
                                                  t.getClass().getSimpleName(), t.getMessage() ) );
             }
         }
+    }
+
+    /** The most of a Chroma SDK reply that is read; its replies are a few hundred bytes. */
+    static final int MAX_REPLY_BYTES = 64 * 1024;
+
+    /**
+     * Whether a session address the Chroma SDK offers is on this computer: http to
+     * {@code localhost}, {@code 127.0.0.1} or {@code [::1]}, with no user name in it. Frames are
+     * sent to that address for the rest of the session, so anything else is refused.
+     *
+     * @param uri the offered session address
+     *
+     * @return {@code true} if it is a loopback http address
+     */
+    static boolean isLoopbackSessionUri( String uri )
+    {
+        if ( uri == null ) return false;
+        try {
+            URI u = new URI( uri.trim() );
+            String host = u.getHost();
+            return "http".equalsIgnoreCase( u.getScheme() ) && u.getRawUserInfo() == null && host != null
+                    && ( host.equalsIgnoreCase( "localhost" ) || host.equals( "127.0.0.1" )
+                            || host.equals( "[::1]" ) || host.equals( "::1" ) );
+        }
+        catch ( java.net.URISyntaxException e ) {
+            return false;
+        }
+    }
+
+    /** Sends a request and reads at most {@link #MAX_REPLY_BYTES} of the reply as text. */
+    private HttpResponse< String > sendCapped( HttpRequest req ) throws IOException, InterruptedException
+    {
+        HttpResponse< java.io.InputStream > raw = http.send( req, HttpResponse.BodyHandlers.ofInputStream() );
+        String text;
+        try ( java.io.InputStream in = raw.body() ) {
+            byte[] bytes = in.readNBytes( MAX_REPLY_BYTES + 1 );
+            if ( bytes.length > MAX_REPLY_BYTES ) {
+                throw new IOException( "Chroma reply larger than " + MAX_REPLY_BYTES + " bytes" );
+            }
+            text = new String( bytes, java.nio.charset.StandardCharsets.UTF_8 );
+        }
+        int status = raw.statusCode();
+        return new HttpResponse< String >()
+        {
+            @Override public int statusCode() { return status; }
+            @Override public HttpRequest request() { return raw.request(); }
+            @Override public java.util.Optional< HttpResponse< String > > previousResponse() { return java.util.Optional.empty(); }
+            @Override public java.net.http.HttpHeaders headers() { return raw.headers(); }
+            @Override public String body() { return text; }
+            @Override public java.util.Optional< javax.net.ssl.SSLSession > sslSession() { return raw.sslSession(); }
+            @Override public URI uri() { return raw.uri(); }
+            @Override public java.net.http.HttpClient.Version version() { return raw.version(); }
+        };
     }
 }

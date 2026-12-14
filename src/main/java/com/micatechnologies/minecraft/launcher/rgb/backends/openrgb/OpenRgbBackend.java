@@ -80,6 +80,8 @@ public final class OpenRgbBackend implements RgbBackend
 {
     private static final String CLIENT_NAME = "Mica Minecraft Launcher";
     private static final int CONNECT_TIMEOUT_MS = 2_000;
+    /** More controllers than any real OpenRGB setup has; a larger count is a broken reply. */
+    static final int MAX_CONTROLLERS = 256;
     private static final int READ_TIMEOUT_MS    = 1_000;
     private static final int PROBE_TIMEOUT_MS   = 500;
 
@@ -159,6 +161,9 @@ public final class OpenRgbBackend implements RgbBackend
         int controllerCount = java.nio.ByteBuffer.wrap( countPkt.body() )
                 .order( java.nio.ByteOrder.LITTLE_ENDIAN )
                 .getInt();
+        if ( controllerCount < 0 || controllerCount > MAX_CONTROLLERS ) {
+            throw new Exception( "OpenRGB reported an implausible controller count: " + controllerCount );
+        }
 
         // (3) For each controller, fetch its data and register every
         // device — not just keyboards. Mice, mousemats, fan controllers,

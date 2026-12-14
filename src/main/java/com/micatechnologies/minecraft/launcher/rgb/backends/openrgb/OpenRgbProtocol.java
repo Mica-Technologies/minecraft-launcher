@@ -161,6 +161,11 @@ final class OpenRgbProtocol
         int deviceIndex = h.getInt();
         int packetId = h.getInt();
         int bodySize = h.getInt();
+        if ( bodySize < 0 || bodySize > MAX_BODY_BYTES ) {
+            // A size this launcher would never ask for: do not allocate or drain it, the
+            // connection is dropped by the caller.
+            throw new IOException( "OpenRGB packet body size out of range: " + bodySize );
+        }
 
         if ( expectedPacketId != -1 && packetId != expectedPacketId ) {
             // Drain the body so the stream stays aligned, then throw.
@@ -183,6 +188,10 @@ final class OpenRgbProtocol
      * Represents a parsed OpenRGB packet.
      */
     record Packet( int deviceIndex, int packetId, byte[] body ) {}
+
+    /** The largest packet body read from the server. Controller data for a large keyboard is
+     *  tens of kilobytes; anything near this is not a real reply. */
+    static final int MAX_BODY_BYTES = 8 * 1024 * 1024;
 
     // =========================================================================
     //  Body builders
