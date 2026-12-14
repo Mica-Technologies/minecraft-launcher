@@ -2997,6 +2997,53 @@
 }
 .bannerCloseBtn:hover { -fx-background-color: -md-state-hover-on-surface; }
 
+/* End-of-life banner (EndOfLifeBanner): the same inset card as the announcement banner,
+ * in the stronger error tone, with a filled pill button for its link. It has no close
+ * button. Its height follows the text, so the padding (set in code) already includes the
+ * 4 px background inset. */
+.banner-end-of-life {
+    -fx-background-color: -md-error-container;
+    -fx-background-insets: 4 12 4 12;
+    -fx-background-radius: 12;
+}
+.banner-end-of-life > .label.eolBannerText {
+    -fx-text-fill: -md-on-error-container;
+    -fx-font-weight: 600;
+    -fx-font-family: "Inter SemiBold", "Segoe UI Semibold", "Segoe UI Variable", "Segoe UI", "SF Pro Text", "Roboto", "system-ui", sans-serif;
+    -fx-graphic-text-gap: 10;
+}
+.eolBannerIcon {
+    -fx-fill: -md-on-error-container;
+    -fx-scale-x: 0.8;
+    -fx-scale-y: 0.8;
+}
+.banner-end-of-life > .button.eolBannerBtn {
+    -fx-background-color: -md-error;
+    -fx-background-insets: 0;
+    -fx-background-radius: 999;
+    -fx-border-color: transparent;
+    -fx-text-fill: -md-on-error;
+    -fx-font-weight: 600;
+    -fx-font-family: "Inter SemiBold", "Segoe UI Semibold", "Segoe UI Variable", "Segoe UI", "SF Pro Text", "Roboto", "system-ui", sans-serif;
+    -fx-padding: 6 14 6 14;
+    -fx-graphic-text-gap: 6;
+    -fx-content-display: right;
+    -fx-cursor: hand;
+}
+.banner-end-of-life > .button.eolBannerBtn:hover {
+    -fx-background-color: -md-error, -md-state-hover-on-primary;
+}
+.banner-end-of-life > .button.eolBannerBtn:focused {
+    -fx-background-color: -color-focus-ring, -md-error;
+    -fx-background-insets: -3, 0;
+    -fx-background-radius: 999, 999;
+}
+.eolBannerBtnGlyph {
+    -fx-fill: -md-on-error;
+    -fx-scale-x: 0.7;
+    -fx-scale-y: 0.7;
+}
+
 /* Help: a standard icon button with the help glyph (was a "?" in a filled circle). */
 .helpButton {
     -fx-background-color: transparent;

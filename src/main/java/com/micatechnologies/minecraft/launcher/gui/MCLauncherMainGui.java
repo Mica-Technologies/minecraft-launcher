@@ -96,6 +96,10 @@ public class MCLauncherMainGui extends MCLauncherAbstractGui
     @SuppressWarnings( "unused" ) @FXML Label announcement;
     @SuppressWarnings( "unused" ) @FXML Label announcementClose;
     @SuppressWarnings( "unused" ) @FXML RowConstraints announcementRow;
+    @SuppressWarnings( "unused" ) @FXML VBox bannerStack;
+
+    /** End-of-life banner at the top of {@link #bannerStack}; sized together with the announcement row. */
+    private EndOfLifeBanner endOfLifeBanner;
 
     // ===== Filter row =====
     @SuppressWarnings( "unused" ) @FXML MFXTextField searchField;
@@ -281,6 +285,8 @@ public class MCLauncherMainGui extends MCLauncherAbstractGui
         com.micatechnologies.minecraft.launcher.system.PendingRebootDeleteGuard.checkOnceAsync( stage );
 
         // Announcements — dev banner if applicable, otherwise whatever the announcement service returns.
+        // The end-of-life banner sits above it in the same row and is sized by setAnnouncementRow.
+        endOfLifeBanner = EndOfLifeBanner.attach( bannerStack );
         if ( LauncherConstants.LAUNCHER_IS_DEV ) {
             setAnnouncementRow( LocalizationManager.get( "main.announcement.devMode" ) );
         }
@@ -289,17 +295,13 @@ public class MCLauncherMainGui extends MCLauncherAbstractGui
         }
 
         // The announcement fetch is no longer a blocking startup step — it runs as a
-        // pure background CompletableFuture spawned in LauncherSession. If it hadn't
-        // settled by the time the menu painted, re-run setAnnouncementRow once it
-        // does so the banner pops up the moment the JSON arrives. The whenComplete
-        // is a one-shot — once the future is done, JavaFX never schedules again.
-        java.util.concurrent.CompletableFuture< Void > announcementsFuture =
-                AnnouncementManager.getCheckFuture();
-        if ( announcementsFuture != null && !announcementsFuture.isDone()
-                && !LauncherConstants.LAUNCHER_IS_DEV ) {
-            announcementsFuture.whenComplete( ( v, t ) ->
-                    GUIUtilities.JFXPlatformRun( () -> setAnnouncementRow( null ) ) );
-        }
+        // pure background CompletableFuture spawned in LauncherSession. Re-run
+        // setAnnouncementRow once it settles so both banners pop up the moment the JSON
+        // arrives (at once when it already has, which also covers a check finishing
+        // between the render above and this hook). The whenComplete is a one-shot.
+        EndOfLifeBanner.whenAnnouncementsChecked( () -> setAnnouncementRow(
+                LauncherConstants.LAUNCHER_IS_DEV
+                ? LocalizationManager.get( "main.announcement.devMode" ) : null ) );
 
         // Announcement bar ✕ — dismiss for this session (resets on next launch).
         // Captures the currently-displayed text so AnnouncementManager keys on what
@@ -767,6 +769,9 @@ public class MCLauncherMainGui extends MCLauncherAbstractGui
      *              empty to show only the service announcement
      */
     public void setAnnouncementRow( String extra ) {
+        if ( endOfLifeBanner != null ) {
+            endOfLifeBanner.refresh();
+        }
         String homeAnnounce = AnnouncementManager.getAnnouncementHome();
         if ( homeAnnounce == null ) homeAnnounce = "";
 
@@ -802,9 +807,7 @@ public class MCLauncherMainGui extends MCLauncherAbstractGui
             announcementBar.setMinHeight( targetHeight );
             announcementBar.setPrefHeight( targetHeight );
             announcementBar.setMaxHeight( targetHeight );
-            announcementRow.setMinHeight( targetHeight );
-            announcementRow.setPrefHeight( targetHeight );
-            announcementRow.setMaxHeight( targetHeight );
+            EndOfLifeBanner.sizeRow( endOfLifeBanner, announcementRow, width -> targetHeight );
         }
         else {
             announcement.setText( "" );
@@ -816,9 +819,7 @@ public class MCLauncherMainGui extends MCLauncherAbstractGui
             announcementBar.setMinHeight( 0 );
             announcementBar.setPrefHeight( 0 );
             announcementBar.setMaxHeight( 0 );
-            announcementRow.setMinHeight( 0 );
-            announcementRow.setPrefHeight( 0 );
-            announcementRow.setMaxHeight( 0 );
+            EndOfLifeBanner.sizeRow( endOfLifeBanner, announcementRow, width -> 0 );
         }
     }
 
@@ -1284,6 +1285,9 @@ public class MCLauncherMainGui extends MCLauncherAbstractGui
                     if ( refreshIcon != null ) {
                         refreshIcon.setDisable( false );
                     }
+                    // The announcements were re-read above: re-render both banners.
+                    setAnnouncementRow( LauncherConstants.LAUNCHER_IS_DEV
+                                        ? LocalizationManager.get( "main.announcement.devMode" ) : null );
                     // Rebuild the card grid in place using the freshly-fetched data —
                     // no goToMainGui navigation, no scene flicker, no scroll-position
                     // reset.
