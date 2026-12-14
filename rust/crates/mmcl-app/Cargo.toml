@@ -30,6 +30,7 @@ mmcl-mcp.workspace = true
 mmcl-tui.workspace = true
 mmcl-signin-webview.workspace = true
 mmcl-ui-kit.workspace = true
+mmcl-theme.workspace = true
 mmcl-ui.workspace = true
 mmcl-editor.workspace = true
 mmcl-running-games.workspace = true

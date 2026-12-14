@@ -151,6 +151,21 @@ impl Engine {
         })
     }
 
+    /// The pack-colours seed (RGB) of an installed pack's own logo (Java
+    /// `PackColorScheme.seedFrom`): `None` when the pack is not installed, shows the launcher's
+    /// default logo, or has a grey, black or white logo. Decodes the image: call it off the UI
+    /// thread.
+    pub fn pack_color_seed(&self, id: &crate::model::PackId) -> Option<u32> {
+        let pack = self.installed_pack(id)?;
+        let logo = pack.environment().logo_path_raw(&pack);
+        if !logo.is_file() {
+            return None;
+        }
+        let img = image::open(&logo).ok()?.to_rgba8();
+        let (w, h) = (img.width() as usize, img.height() as usize);
+        mmcl_theme::pack_colors::seed_from_rgba8(img.as_raw(), w, h)
+    }
+
     /// Points the idle RGB effect at `pack` while its detail window is open, and back at the
     /// theme accent (`None`) when it closes (Java `RgbIntegration.onMenu(pack)` / `onMenu()`).
     /// Ignored while a game runs (the devices show the game). Runs off the calling thread

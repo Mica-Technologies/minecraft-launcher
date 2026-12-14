@@ -51,6 +51,7 @@ use mmcl_engine::{
     OptionalModsView, PackDetails, PackId, PackSummary, ScanFrequency, ServerView,
 };
 use mmcl_i18n::{t, tf};
+use mmcl_theme::pack_colors;
 use mmcl_ui::screens::home_browse::{self as hb, backend::backend, controls, cycle, visuals};
 use mmcl_ui_kit::dialogs::{ButtonRole, DialogButton, DialogLevel, DialogSpec};
 use mmcl_ui_kit::drag_scroll::{DragScrollExt as _, DragScrollHandle};
@@ -181,6 +182,10 @@ pub struct DetailModal {
     server_inputs: Option<ServerInputs>,
     /// A saved-server change is being written.
     servers_busy: bool,
+    /// The pack-colours seed of the pack's own logo, once read (`packColors` on).
+    pack_seed: Option<u32>,
+    /// The pack scheme last built, with the theme sheet and surface it was built against.
+    pack_scheme: std::cell::Cell<Option<(mmcl_theme::TokenSheet, u32, mmcl_theme::Tokens)>>,
     _cycle: cycle::CycleSubscription,
 }
 
@@ -229,16 +234,61 @@ impl DetailModal {
             default_auto_join: true,
             server_inputs: None,
             servers_busy: false,
+            pack_seed: None,
+            pack_scheme: std::cell::Cell::new(None),
             _cycle: cycle::subscribe(cx),
         };
         this.load_details(cx);
         this.load_optional_mods(cx);
+        this.load_pack_colors(cx);
         // RGB shows this pack while the window is open and the theme accent again once it is
         // gone, however it closes (Esc, backdrop, ✕, Play or Connect).
         this.engine.rgb_focus_pack(Some(&this.id));
         cx.on_release(|this: &mut Self, _| this.engine.rgb_focus_pack(None))
             .detach();
         this
+    }
+
+    /// Reads the pack-colours seed from the pack's own logo off the UI thread, when Settings >
+    /// Appearance > "Colour from modpack art" is on (Java `colorFromArt`).
+    fn load_pack_colors(&mut self, cx: &mut Context<Self>) {
+        if !self.engine.config().pack_colors() {
+            return;
+        }
+        let (engine, id) = (self.engine.clone(), self.id.clone());
+        cx.spawn(async move |this, cx| {
+            let seed = cx
+                .background_spawn(async move { engine.pack_color_seed(&id) })
+                .await;
+            let _ = this.update(cx, |v, cx| {
+                v.pack_seed = seed;
+                v.pack_scheme.set(None);
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// The colours this window draws with: the theme's, with the pack's accents in place when
+    /// it has a seed. Built against the window's own surface, and again when the theme changes
+    /// under the open window.
+    fn pack_tokens(&self, cx: &App) -> mmcl_theme::Tokens {
+        let theme = cx.launcher_theme();
+        let base = theme.tokens();
+        let Some(seed) = self.pack_seed else {
+            return *base;
+        };
+        let (sheet, surface) = (theme.sheet(), theme.theme.solid_bg(true).rgb());
+        if let Some((s, f, t)) = self.pack_scheme.get()
+            && s == sheet
+            && f == surface
+        {
+            return t;
+        }
+        let roles = pack_colors::roles(seed, pack_colors::is_dark(surface), surface);
+        let t = pack_colors::apply(base, &roles);
+        self.pack_scheme.set(Some((sheet, surface, t)));
+        t
     }
 
     /// Loads the pack's optional mods off the UI thread (a stub pack's manifest is read from
@@ -504,7 +554,7 @@ impl DetailModal {
             .background
             .as_ref()
             .and_then(|s| visuals::background_source(cx, s, &b));
-        let t = cx.tokens();
+        let t = &self.pack_tokens(cx);
         let name = model::display_name(&self.summary);
         let played =
             hb::home_logic::played_line(&self.summary, chrono::Utc::now().timestamp_millis());
@@ -673,7 +723,7 @@ impl DetailModal {
             &self.accounts,
             self.mod_count,
         );
-        let t = cx.tokens();
+        let t = &self.pack_tokens(cx);
         let review = cx.entity().downgrade();
         div()
             .flex_none()
@@ -731,7 +781,7 @@ impl DetailModal {
     /// keeps the close button's room but hides it; the `pinned` copy drawn over the top of the
     /// scroll area shows it (the hero's own close button has scrolled away by then).
     fn render_tab_bar(&self, pinned: bool, cx: &mut Context<Self>) -> AnyElement {
-        let t = cx.tokens();
+        let t = &self.pack_tokens(cx);
         let problems = self.problems.len();
         let (tab_id, close_id) = if pinned {
             ("detail-pinned-tab", "detail-pinned-close")
@@ -791,7 +841,7 @@ impl DetailModal {
     }
 
     fn render_actions(&self, cx: &mut Context<Self>) -> AnyElement {
-        let t = cx.tokens();
+        let t = &self.pack_tokens(cx);
         let gameplay_disabled = self.engine.announcements().disable_gameplay;
         let website = self
             .summary
@@ -989,7 +1039,7 @@ impl DetailModal {
         let Some(d) = self.details() else {
             return Vec::new();
         };
-        let primary = hsla(cx.tokens().md_primary);
+        let primary = hsla(self.pack_tokens(cx).md_primary);
         d.links
             .iter()
             .enumerate()
@@ -1111,7 +1161,7 @@ impl DetailModal {
 
     fn stats(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let total = hb::home_logic::total_play_time(self.summary.total_play_time_ms);
-        let t = cx.tokens();
+        let t = &self.pack_tokens(cx);
         model::stats_rows(&self.summary, total)
             .into_iter()
             .map(|(label, value)| {
@@ -1469,7 +1519,7 @@ impl DetailModal {
     /// One server row: the default server (tag, name, address, Connect, Copy, Auto-join) or a
     /// saved one (name, address, Connect, Copy, Remove).
     fn server_row(&self, i: usize, row: model::ServerRow, cx: &mut Context<Self>) -> AnyElement {
-        let t = cx.tokens();
+        let t = &self.pack_tokens(cx);
         let is_default = row.is_default;
         let s = row.server;
         let address = model::server_address(&s);
@@ -1613,7 +1663,7 @@ impl DetailModal {
                 return out;
             }
         };
-        let t = cx.tokens();
+        let t = &self.pack_tokens(cx);
         for (i, e) in entries.into_iter().enumerate() {
             let disabled = content::is_disabled_jar(&e.name);
             let busy = self.mod_busy.contains(&e.path);
@@ -1844,7 +1894,7 @@ impl DetailModal {
             Ok(v) => v,
             Err(el) => return vec![el],
         };
-        let t = cx.tokens();
+        let t = &self.pack_tokens(cx);
         let tiles = entries.into_iter().enumerate().map(|(i, e)| {
             let weak = cx.entity().downgrade();
             let path = e.path.clone();
@@ -1889,7 +1939,7 @@ impl DetailModal {
                 .into_any_element(),
             }];
         };
-        let t = cx.tokens();
+        let t = &self.pack_tokens(cx);
         match model::update_log(&d.update_log, self.summary.is_vanilla) {
             UpdateLogDisplay::Empty(text) => vec![muted(text, cx).into_any_element()],
             UpdateLogDisplay::Entries(entries, more) => {
@@ -2101,7 +2151,7 @@ impl DetailModal {
         if acks.is_empty() {
             return None;
         }
-        let t = cx.tokens();
+        let t = &self.pack_tokens(cx);
         let rows = acks.iter().enumerate().map(|(i, a)| {
             let kind = a
                 .kind
@@ -2369,7 +2419,7 @@ impl DetailModal {
 
     fn render_overlay(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let overlay = self.overlay.as_ref()?;
-        let t = cx.tokens();
+        let t = &self.pack_tokens(cx);
         let close = cx.entity().downgrade();
         let close_button = move |id: &'static str, key: &'static str| {
             let close = close.clone();
@@ -2664,7 +2714,7 @@ impl Render for DetailModal {
         let pinned_bar = pinned.then(|| self.render_tab_bar(true, cx));
         let actions = self.render_actions(cx);
         let overlay = self.render_overlay(cx);
-        let t = cx.tokens();
+        let t = &self.pack_tokens(cx);
 
         // The scroll area's direct children are exactly hero, chips, tab bar and body (the tab
         // bar is TAB_BAR_ITEM); the scrollbar layer comes after them.

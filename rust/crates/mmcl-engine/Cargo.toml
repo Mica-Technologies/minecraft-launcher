@@ -23,6 +23,7 @@ mmcl-auth.workspace = true
 mmcl-modpack.workspace = true
 mmcl-runtime.workspace = true
 mmcl-rgb.workspace = true
+mmcl-theme.workspace = true
 mmcl-discord.workspace = true
 mmcl-platform.workspace = true
 mmcl-archive.workspace = true

@@ -2486,6 +2486,9 @@ mod tests {
         assert_eq!(r.key, id.as_str());
         assert!(r.friendly_name.starts_with("Glow"), "{}", r.friendly_name);
         assert!(!r.vanilla);
+        // The launcher's default logo gives no pack colours.
+        assert_eq!(e.pack_color_seed(&id), None);
+        assert_eq!(e.pack_color_seed(&PackId::new("nope")), None);
         // Without RGB running these do nothing (and never block the caller).
         e.rgb_focus_pack(Some(&id));
         e.rgb_focus_pack(None);
