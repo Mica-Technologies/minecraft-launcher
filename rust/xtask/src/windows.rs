@@ -13,6 +13,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use anyhow::{Context, Result, bail};
+use mmcl_core::IdentityKind;
 
 use crate::ctx::{self, Args, Ctx};
 use crate::version::validate_msi_version;
@@ -50,10 +51,22 @@ impl Scope {
     }
 }
 
-/// Installed executable name: the display name plus `.exe` (never the Java launcher's name,
-/// so the MSI running gate and shortcuts never confuse the two products).
+/// Installed executable name: the display name plus `.exe`. Side by side that is never the
+/// Java launcher's name, so the MSI running gate and shortcuts never confuse the two products;
+/// under the Java identity it is exactly the Java launcher's (its native starter), so Java's
+/// shortcuts, Steam entries and its relaunch after an update start the Rust launcher.
 pub fn exe_name(ctx: &Ctx) -> String {
     format!("{}.exe", ctx.identity.display_name)
+}
+
+/// The Java launcher's second process, `<name> Core.exe` (the jpackage launcher its native
+/// starter ran), which the running gate must also wait for when this MSI replaces a Java
+/// install. Empty for the side-by-side identity, which never replaces Java.
+pub fn legacy_core_exe_name(ctx: &Ctx) -> String {
+    match ctx.identity.kind {
+        IdentityKind::Java => format!("{} Core.exe", ctx.identity.app_name),
+        IdentityKind::RustSideBySide => String::new(),
+    }
 }
 
 /// Staged inputs shared by both MSIs.
@@ -171,6 +184,11 @@ pub fn msi_defines(ctx: &Ctx, staged: &Staged, scope: Scope) -> Vec<(String, Str
         ("Scope".into(), scope.wix().into()),
         ("AppName".into(), id.display_name.into()),
         ("ExeName".into(), exe_name(ctx)),
+        ("LegacyCoreExeName".into(), legacy_core_exe_name(ctx)),
+        (
+            "GateLegacyCore".into(),
+            u8::from(!legacy_core_exe_name(ctx).is_empty()).to_string(),
+        ),
         ("Version".into(), ctx.versions.win_version.clone()),
         ("UpgradeCode".into(), id.win_upgrade_code.into()),
         ("Manufacturer".into(), ctx::MANUFACTURER.into()),

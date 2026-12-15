@@ -5,6 +5,11 @@ on:
     workflows: ["Build Release/Pre-Release (Main Branch)"]
     types:
       - completed
+  # The Java release workflow now runs only by hand, so expired Java pre-releases are also
+  # swept weekly (Mondays 06:17 UTC) and on demand.
+  schedule:
+    - cron: '17 6 * * 1'
+  workflow_dispatch:
 
 # Workflow needs contents: write to delete the release assets, but nothing
 # else. The workflow_run trigger normally hands the cleanup workflow
@@ -17,8 +22,8 @@ jobs:
   cleanup:
     name: Cleanup Old Pre-Releases
     runs-on: ubuntu-latest
-    # Only after a release run that succeeded.
-    if: github.event.workflow_run.conclusion == 'success'
+    # After a release run only when it succeeded; scheduled and manual runs always.
+    if: github.event_name != 'workflow_run' || github.event.workflow_run.conclusion == 'success'
     steps:
       - name: Delete old pre-releases
         # SHA-pinned — equivalent to tag v0.3.4 at time of pin. Bump alongside

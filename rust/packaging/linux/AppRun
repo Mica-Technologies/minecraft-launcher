@@ -1,0 +1,123 @@
+#!/bin/sh
+# Copyright (c) Mica Technologies. Licensed under the GNU GPL v3.
+#
+# AppRun of the launcher's AppImage (a template: xtask fills in the binary and data folder
+# names, see render_apprun in rust/xtask/src/linux.rs).
+#
+# A normal start runs the launcher in place of this script. The one exception is the first
+# start of an AppImage that an in-app update has just put in place, when the launcher fails
+# before it can run at all: then this script puts back the AppImage the update replaced and
+# starts that instead, as the Java launcher's native starter did. Without it, a system that
+# lacks a library the new version needs would be left with a launcher that never opens.
+#
+# The updater (Java's AppImageUpdateInstaller and Rust's mmcl-update, same format) renames the
+# new file over the AppImage, keeps the old one as "<file>.previous" and records the swap in
+# <data folder>/updates/applied-update.properties:
+#     version=<new version>
+#     from=<version it replaced>
+#     appimage=<absolute path of the AppImage>
+#     previous=<absolute path of the kept file>
+# The new version deletes the record and the kept file once it shows a window. So a record that
+# names this AppImage, with its kept file still there, means this version has not come up yet.
+#
+# Only a failure to start rolls back: exit 126 or 127 (the program cannot run, or the loader is
+# missing a library) or a crash signal. Ordinary failures and crashes after the start are the
+# launcher's own business (its panic hook, and the old version that started this one, roll
+# back too). Being asked to stop (TERM, INT, HUP, QUIT, KILL) is never a failure, and this
+# script passes such a request on to the launcher.
+
+HERE="$(dirname "$(readlink -f "$0")")"
+BIN="$HERE/usr/bin/@PKG@"
+
+# The launcher's data folder: MMCL_DATA_DIR when set, else the identity's folder in $HOME.
+if [ -n "${MMCL_DATA_DIR:-}" ]; then
+    data_dir="$MMCL_DATA_DIR"
+else
+    home="${HOME:-}"
+    if [ -z "$home" ]; then
+        home="$(getent passwd "$(id -u)" 2>/dev/null | cut -d: -f6)"
+    fi
+    data_dir="$home/@DATA_DIR_NAME@"
+fi
+record="$data_dir/updates/applied-update.properties"
+
+# The value of a key in the record (first match; values run to the end of the line).
+record_value() {
+    sed -n "s/^$1=//p" "$record" 2>/dev/null | head -n 1
+}
+
+# The swap this start would have to undo, if any.
+pending_previous() {
+    [ -n "${APPIMAGE:-}" ] || return 1
+    [ -f "$record" ] || return 1
+    [ "$(record_value appimage)" = "$APPIMAGE" ] || return 1
+    previous="$(record_value previous)"
+    [ -n "$previous" ] && [ -f "$previous" ] || return 1
+    printf '%s\n' "$previous"
+}
+
+if ! pending_previous >/dev/null; then
+    exec "$BIN" "$@"
+fi
+
+# First start after an update: run the launcher as a child, so this script outlives it and can
+# answer for it, and pass on any request to stop, since whoever started the AppImage holds this
+# script's PID. The child runs in the background only so that the traps fire at once; it keeps
+# the real standard input (the --mcp relay speaks on it), which sh would otherwise replace with
+# /dev/null. sh starts background children with INT and QUIT ignored, so those are passed on
+# as TERM. KILL cannot be passed on: a supervisor that must be sure should kill the group.
+asked=""
+exec 3<&0
+"$BIN" "$@" 0<&3 3<&- &
+child=$!
+exec 3<&-
+pass_on() {
+    asked=$1
+    kill -"$2" "$child" 2>/dev/null
+}
+trap 'pass_on TERM TERM' TERM
+trap 'pass_on HUP HUP' HUP
+trap 'pass_on INT TERM' INT
+trap 'pass_on QUIT TERM' QUIT
+while :; do
+    wait "$child"
+    status=$?
+    # A trap ends wait early; wait again while the child (or its unreaped exit) is still there.
+    kill -0 "$child" 2>/dev/null || break
+done
+trap - TERM INT HUP QUIT
+case "$status" in
+    126 | 127) why="it could not run (exit $status)" ;;
+    132) why="it crashed (SIGILL)" ;;
+    133) why="it crashed (SIGTRAP)" ;;
+    134) why="it crashed (SIGABRT)" ;;
+    135) why="it crashed (SIGBUS)" ;;
+    136) why="it crashed (SIGFPE)" ;;
+    139) why="it crashed (SIGSEGV)" ;;
+    159) why="it crashed (SIGSYS)" ;;
+    *) exit "$status" ;;
+esac
+[ -z "$asked" ] || exit "$status"
+
+# Read the record again: the launcher (its panic hook) or the old version that started it may
+# have rolled back already, or the launcher may have confirmed the update before failing.
+previous="$(pending_previous)" || exit "$status"
+failed="$(record_value version)"
+restored="$(record_value from)"
+if [ "$status" = 127 ] && command -v ldd >/dev/null 2>&1; then
+    missing="$(ldd "$BIN" 2>/dev/null | sed -n 's/^[[:space:]]*\([^[:space:]]*\) => not found.*/\1/p' | tr '\n' ' ')"
+    [ -z "$missing" ] || why="$why; missing libraries: $missing"
+fi
+mv -f "$previous" "$APPIMAGE" || exit "$status"
+rm -f "$record"
+mkdir -p "$data_dir/logs" 2>/dev/null
+printf '%s AppImage update to %s did not start: %s. Restored %s (%s).\n' \
+    "$(date -u '+%Y-%m-%dT%H:%M:%SZ')" "${failed:-?}" "$why" "${restored:-?}" "$APPIMAGE" \
+    >>"$data_dir/logs/update-install.log" 2>/dev/null
+printf 'The launcher update to %s did not start (%s). The previous version %s was restored.\n' \
+    "${failed:-?}" "$why" "${restored:-?}" >&2
+
+# Start the restored AppImage in place of this script, as a fresh AppImage start.
+target="$APPIMAGE"
+unset APPIMAGE APPDIR ARGV0 OWD
+exec "$target" "$@"

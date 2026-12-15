@@ -211,6 +211,13 @@ impl Ctx {
             ),
         ]
     }
+
+    /// The same context under another identity (packaging tests check both).
+    #[cfg(test)]
+    pub fn with_identity(mut self, kind: mmcl_core::IdentityKind) -> Ctx {
+        self.identity = AppIdentity::of(kind, self.flavor);
+        self
+    }
 }
 
 /// The identity this run packages: `MMCL_IDENTITY` read now, the same way mmcl-core reads it at
@@ -253,15 +260,36 @@ pub fn local_version(repo: &Path, tag_prefix: &str) -> String {
     version::resolve(env.as_deref(), describe.as_deref(), tag_prefix)
 }
 
-/// `git describe --tags --match '<prefix>*' --dirty=.dirty`, or None without such a tag.
+/// Glob of a plain date release tag (`2026.12.15`, `2026.12.15.1`), for `git describe` and
+/// `git tag --list` (glob(7) syntax: the dots are literal).
+pub const DATE_TAG_GLOB: &str = "[0-9][0-9][0-9][0-9].[0-9][0-9].[0-9][0-9]*";
+
+/// Glob of the Java launcher's pre-release tags (`2026.12.14-pre.2340.UTC+0000+abc1234`).
+pub const JAVA_PRE_TAG_GLOB: &str = "*-pre.*";
+
+/// The `git describe --match` glob and optional `--exclude` glob of an identity's release tags.
+/// With a prefix (`rs-`), every tag that starts with it. Without one (the Java identity), only
+/// plain date tags: never an `rs-*` tag, and never a Java `-pre.` tag.
+pub fn tag_globs(tag_prefix: &str) -> (String, Option<&'static str>) {
+    if tag_prefix.is_empty() {
+        (DATE_TAG_GLOB.to_string(), Some(JAVA_PRE_TAG_GLOB))
+    } else {
+        (format!("{tag_prefix}*"), None)
+    }
+}
+
+/// `git describe --tags --match <glob> [--exclude <glob>] --dirty=.dirty` over the identity's
+/// release tags ([`tag_globs`]), or None without such a tag.
 pub fn git_describe(repo: &Path, tag_prefix: &str) -> Option<String> {
-    let pattern = format!("{tag_prefix}*");
-    let out = Command::new("git")
-        .current_dir(repo)
+    let (pattern, exclude) = tag_globs(tag_prefix);
+    let mut cmd = Command::new("git");
+    cmd.current_dir(repo)
         .args(["describe", "--tags", "--dirty=.dirty", "--match"])
-        .arg(pattern)
-        .output()
-        .ok()?;
+        .arg(pattern);
+    if let Some(exclude) = exclude {
+        cmd.arg("--exclude").arg(exclude);
+    }
+    let out = cmd.output().ok()?;
     if !out.status.success() {
         return None;
     }
@@ -269,21 +297,38 @@ pub fn git_describe(repo: &Path, tag_prefix: &str) -> Option<String> {
     (!text.is_empty()).then_some(text)
 }
 
-/// Tags matching `<prefix>*`, prefix removed.
+/// The identity's release tags ([`tag_globs`]), prefix removed.
 pub fn git_tags(repo: &Path, tag_prefix: &str) -> Vec<String> {
+    let (pattern, _) = tag_globs(tag_prefix);
     let out = Command::new("git")
         .current_dir(repo)
         .args(["tag", "--list"])
-        .arg(format!("{tag_prefix}*"))
+        .arg(pattern)
         .output();
     match out {
-        Ok(o) if o.status.success() => String::from_utf8_lossy(&o.stdout)
-            .lines()
-            .map(|l| version::strip_tag_prefix(l.trim(), tag_prefix).to_string())
-            .filter(|l| !l.is_empty())
-            .collect(),
+        Ok(o) if o.status.success() => {
+            release_tags(&String::from_utf8_lossy(&o.stdout), tag_prefix)
+        }
         _ => Vec::new(),
     }
+}
+
+/// The lines of a tag list that are the identity's release tags, prefix removed. Without a
+/// prefix only date tags count: Java's `-pre.` tags and any prefixed tag (`rs-*`) are left out.
+pub fn release_tags(list: &str, tag_prefix: &str) -> Vec<String> {
+    list.lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+        .filter(|l| {
+            if tag_prefix.is_empty() {
+                l.starts_with(|c: char| c.is_ascii_digit()) && !l.contains("-pre.")
+            } else {
+                l.starts_with(tag_prefix)
+            }
+        })
+        .map(|l| version::strip_tag_prefix(l, tag_prefix).to_string())
+        .filter(|l| !l.is_empty())
+        .collect()
 }
 
 pub fn git_short_sha(repo: &Path) -> Option<String> {
@@ -422,6 +467,24 @@ mod tests {
         assert!(a.flag("skip-installers"));
         assert!(!a.flag("notarize"));
         assert!(Args::parse(&words("--version"), &[]).is_err());
+    }
+
+    #[test]
+    fn tag_globs_per_identity() {
+        assert_eq!(tag_globs("rs-"), ("rs-*".to_string(), None));
+        let (glob, exclude) = tag_globs("");
+        assert_eq!(glob, DATE_TAG_GLOB);
+        assert_eq!(exclude, Some(JAVA_PRE_TAG_GLOB));
+    }
+
+    #[test]
+    fn release_tags_keep_only_the_identitys_tags() {
+        let list = "2026.12.11-pre.2157.UTC+0000+e7bf6df1\n2026.12.14\n2026.12.15.1\nrs-2026.12.11\nrs-2026.12.11.2\nv1.0\n";
+        assert_eq!(release_tags(list, ""), vec!["2026.12.14", "2026.12.15.1"]);
+        assert_eq!(
+            release_tags(list, "rs-"),
+            vec!["2026.12.11", "2026.12.11.2"]
+        );
     }
 
     #[test]

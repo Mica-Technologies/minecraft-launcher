@@ -3,14 +3,16 @@
   Copyright (c) Mica Technologies. Licensed under the GNU GPL v3.
 
   MSI for the Rust launcher (WiX Toolset v5). One source, built twice by `cargo xtask dist
-  windows`: once per-user (Scope=perUser, %LOCALAPPDATA%\Programs\<AppName>) and once
-  per-machine (Scope=perMachine, %ProgramFiles%\<AppName>). The Burn bundle in bundle/ picks
-  one at run time.
+  windows`: once per-user (Scope=perUser, %LOCALAPPDATA%\Programs\<AppName> unless an earlier
+  install sits elsewhere, see below) and once per-machine (Scope=perMachine,
+  %ProgramFiles%\<AppName>). The Burn bundle in bundle/ picks one at run time.
 
   Preprocessor variables (all passed by xtask with -d):
     Scope           perUser | perMachine
-    AppName         display name ("Mica Minecraft Launcher (Rust)"), also the install folder
+    AppName         display name ("Mica Minecraft Launcher"), also the install folder
     ExeName         installed executable file name ("<AppName>.exe")
+    GateLegacyCore  1 when this MSI replaces the Java launcher (the Java identity), else 0
+    LegacyCoreExeName  the Java launcher's "<AppName> Core.exe" (read when GateLegacyCore = 1)
     Version         MSI ProductVersion (win_version: major<=255, minor<=255, build<=65535)
     UpgradeCode     the identity's MSI UpgradeCode (shared by both scopes)
     Manufacturer    "Mica Technologies"
@@ -32,10 +34,27 @@
   Upgrades: MajorUpgrade with AllowDowngrades (no upper bound, so upgrades, downgrades and
   same-version reinstalls all replace the installed product; ProductCode is new every build).
 
+  Per-user install folder: the per-user MSI installs where the product it replaces lives, so
+  an upgrade never moves the launcher and every path that points at it (shortcuts, Steam
+  entries, the Java launcher's relaunch after an in-app update) keeps working. The Java
+  launcher's jpackage MSI installed per-user to %LOCALAPPDATA%\<AppName> (no "Programs"), or to
+  any folder chosen in its folder dialog. In order:
+    1. the folder this MSI remembered at its last install (InstallDir in RegKey), which also
+       keeps repair and uninstall on the installed folder;
+    2. the InstallLocation of the related product FindRelatedProducts found
+       (WIX_UPGRADE_DETECTED), from its Add/Remove Programs entry in HKCU, else HKLM (Windows
+       has been seen to file per-user MSI entries under HKLM);
+    3. the default above.
+  Each is used only if the folder still exists. Sequence="first" runs the choice once, in the
+  UI sequence when there is one (so the folder dialog shows it and the user can still change
+  it), else in the execute sequence (msiexec /passive, as the Java launcher's updater runs it).
+
   Running gate (the 2026-10 in-use upgrade wipe): Wix4CloseApplications only *detects* the
   running launcher (no close message, no reboot prompt) and sets MMCL_LAUNCHER_RUNNING; it is
   moved ahead of MmclLauncherRunning, which aborts before RemoveExistingProducts touches
-  anything. A repair is never refused.
+  anything. A repair is never refused. When this MSI replaces the Java launcher it also waits
+  for Java's "<AppName> Core.exe" (the JVM process behind Java's native starter, which has the
+  same name as this launcher's executable), as Java's own main.wxs did.
 -->
 <Wix xmlns="http://wixtoolset.org/schemas/v4/wxs"
      xmlns:util="http://wixtoolset.org/schemas/v4/wxs/util">
@@ -94,6 +113,26 @@
     <StandardDirectory Id="ProgramMenuFolder">
       <Directory Id="MenuGroupDir" Name="$(var.MenuGroup)" />
     </StandardDirectory>
+
+    <?if $(var.Scope) = "perUser" ?>
+      <!-- The per-user install folder (see the header): remembered, else the replaced
+           product's, else the default. Type="directory" keeps only a folder that exists. -->
+      <Property Id="MMCL_REMEMBERED_INSTALLDIR" Secure="yes">
+        <RegistrySearch Id="MmclRememberedInstallDir" Root="HKCU" Key="$(var.RegKey)" Name="InstallDir" Type="directory" Bitness="always64" />
+      </Property>
+      <Property Id="MMCL_PREVIOUS_INSTALLDIR_HKCU" Secure="yes">
+        <RegistrySearch Id="MmclPreviousInstallDirHKCU" Root="HKCU" Key="Software\Microsoft\Windows\CurrentVersion\Uninstall\[WIX_UPGRADE_DETECTED]" Name="InstallLocation" Type="directory" Bitness="always64" />
+      </Property>
+      <Property Id="MMCL_PREVIOUS_INSTALLDIR_HKLM" Secure="yes">
+        <RegistrySearch Id="MmclPreviousInstallDirHKLM" Root="HKLM" Key="Software\Microsoft\Windows\CurrentVersion\Uninstall\[WIX_UPGRADE_DETECTED]" Name="InstallLocation" Type="directory" Bitness="always64" />
+      </Property>
+      <SetDirectory Id="INSTALLDIR" Action="MmclUseRememberedInstallDir" Value="[MMCL_REMEMBERED_INSTALLDIR]" Sequence="first"
+                    Condition="MMCL_REMEMBERED_INSTALLDIR" />
+      <SetDirectory Id="INSTALLDIR" Action="MmclUsePreviousInstallDirHKCU" Value="[MMCL_PREVIOUS_INSTALLDIR_HKCU]" Sequence="first"
+                    Condition="NOT Installed AND NOT MMCL_REMEMBERED_INSTALLDIR AND MMCL_PREVIOUS_INSTALLDIR_HKCU" />
+      <SetDirectory Id="INSTALLDIR" Action="MmclUsePreviousInstallDirHKLM" Value="[MMCL_PREVIOUS_INSTALLDIR_HKLM]" Sequence="first"
+                    Condition="NOT Installed AND NOT MMCL_REMEMBERED_INSTALLDIR AND NOT MMCL_PREVIOUS_INSTALLDIR_HKCU AND MMCL_PREVIOUS_INSTALLDIR_HKLM" />
+    <?endif?>
     <StandardDirectory Id="DesktopFolder" />
 
     <!-- The launcher itself. Everything else (fonts, translations, icons) is compiled in. -->
@@ -113,6 +152,7 @@
         <Component Id="LauncherExe" Guid="55F85DB4-A8F2-4C7C-8677-8D22D5936616">
           <File Id="LauncherExeFile" Source="$(var.ExePath)" Name="$(var.ExeName)" KeyPath="no" />
           <RegistryValue Root="HKCU" Key="$(var.RegKey)" Name="LauncherExe" Type="integer" Value="1" KeyPath="yes" />
+          <RegistryValue Root="HKCU" Key="$(var.RegKey)" Name="InstallDir" Type="string" Value="[INSTALLDIR]" />
           <RemoveFolder Id="RemoveInstallDir" Directory="INSTALLDIR" On="uninstall" />
           <RemoveFolder Id="RemoveUserProgramsDir" Directory="UserProgramsDir" On="uninstall" />
         </Component>
@@ -193,6 +233,13 @@
                            Property="MMCL_LAUNCHER_RUNNING"
                            CloseMessage="no"
                            RebootPrompt="no" />
+    <?if $(var.GateLegacyCore) = 1 ?>
+    <util:CloseApplication Id="MmclLegacyCoreRunningCheck"
+                           Target="$(var.LegacyCoreExeName)"
+                           Property="MMCL_LAUNCHER_RUNNING"
+                           CloseMessage="no"
+                           RebootPrompt="no" />
+    <?endif?>
     <CustomAction Id="MmclLauncherRunning" Error="!(loc.MmclLauncherRunningError)" />
 
     <InstallExecuteSequence>

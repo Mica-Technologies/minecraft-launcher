@@ -38,6 +38,39 @@ pub fn strip_tag_prefix<'a>(tag: &'a str, prefix: &str) -> &'a str {
     tag.strip_prefix(prefix).unwrap_or(tag)
 }
 
+/// The version a release tag stands for: the tag without the identity's prefix, which must be
+/// a date release version, `YYYY.MM.DD` or `YYYY.MM.DD.N` (`2026.12.15`, `2026.12.15.1`,
+/// `rs-2026.12.15`). A tag of the other identity (`rs-*` under the Java identity, a bare date
+/// under the side-by-side one) or of a Java pre-release (`2026.12.14-pre.…`) is refused, so a
+/// release can never go out under the wrong identity or version.
+pub fn tag_version(tag: &str, prefix: &str) -> Result<String, String> {
+    let tag = tag.trim();
+    let Some(version) = tag.strip_prefix(prefix) else {
+        return Err(format!("tag '{tag}' does not start with '{prefix}'"));
+    };
+    if !is_date_release_version(version) {
+        return Err(format!(
+            "tag '{tag}' is not a release tag: expected {prefix}YYYY.MM.DD or {prefix}YYYY.MM.DD.N"
+        ));
+    }
+    Ok(version.to_string())
+}
+
+/// `YYYY.MM.DD` or `YYYY.MM.DD.N` (four, two, two digits, then an optional all-digit `.N`).
+pub fn is_date_release_version(v: &str) -> bool {
+    let parts: Vec<&str> = v.split('.').collect();
+    let digits = |s: &str, len: Option<usize>| {
+        !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit()) && len.is_none_or(|l| s.len() == l)
+    };
+    match parts.as_slice() {
+        [y, m, d] => digits(y, Some(4)) && digits(m, Some(2)) && digits(d, Some(2)),
+        [y, m, d, n] => {
+            digits(y, Some(4)) && digits(m, Some(2)) && digits(d, Some(2)) && digits(n, None)
+        }
+        _ => false,
+    }
+}
+
 /// `2026.05.12` (UTC, zero padded).
 pub fn base_date(now_utc: DateTime<Utc>) -> String {
     format!(
@@ -239,6 +272,49 @@ mod tests {
         );
         assert_eq!(resolve(None, None, "rs-"), UNSTAMPED);
         assert_eq!(resolve(None, Some(""), "rs-"), UNSTAMPED);
+    }
+
+    #[test]
+    fn release_tags_give_their_versions() {
+        assert_eq!(tag_version("2026.12.15", "").unwrap(), "2026.12.15");
+        assert_eq!(tag_version("2026.12.15.1", "").unwrap(), "2026.12.15.1");
+        assert_eq!(tag_version("2026.12.15.12", "").unwrap(), "2026.12.15.12");
+        assert_eq!(tag_version("rs-2026.12.15", "rs-").unwrap(), "2026.12.15");
+        assert_eq!(
+            tag_version("rs-2026.12.15.2", "rs-").unwrap(),
+            "2026.12.15.2"
+        );
+        for (tag, prefix) in [
+            ("2026.12.14-pre.2340.UTC+0000+abc1234", ""),
+            ("rs-2026.12.15", ""),
+            ("2026.12.15", "rs-"),
+            ("rs-", "rs-"),
+            ("2026.12.15.", ""),
+            ("2026.12.15.1a", ""),
+            ("2026.12.5", ""),
+            ("26.12.15", ""),
+            ("2026.12.15.1.2", ""),
+            ("v2026.12.15", ""),
+        ] {
+            assert!(tag_version(tag, prefix).is_err(), "{tag} ({prefix})");
+        }
+    }
+
+    #[test]
+    fn date_tag_versions_carry_through_every_package_version() {
+        let set = VersionSet::new("2026.12.15", None, at(2026, 12, 15, 12, 0));
+        assert_eq!(set.numeric, "2026.12.15");
+        assert_eq!(set.win_version, "26.12.15");
+        assert_eq!(set.mac_short_version, "2026.12.15");
+        assert_eq!(set.mac_bundle_version, "2026.12.15");
+        let set = VersionSet::new("2026.12.15.1", None, at(2026, 12, 15, 12, 0));
+        assert_eq!(set.numeric, "2026.12.15.1");
+        assert_eq!(set.win_version, "26.12.15.1");
+        assert!(validate_msi_version(&set.win_version).is_ok());
+        assert_eq!(set.mac_short_version, "2026.12.15");
+        assert_eq!(set.mac_bundle_version, "2026.12.15.1");
+        assert_eq!(set.bundle_version.split('.').count(), 4);
+        assert!(set.bundle_version.starts_with("26.12.15."));
     }
 
     #[test]
