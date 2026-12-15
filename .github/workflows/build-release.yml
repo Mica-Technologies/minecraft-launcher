@@ -1,10 +1,10 @@
 name: Build Release/Pre-Release (Main Branch)
 
+# The Rust launcher (rust/, .github/workflows/rust-build.yml) is now the released launcher: its
+# date-tagged releases are what /releases/latest returns. This Java workflow no longer runs on
+# every push to main; start it by hand only for a Java fix release. Note that a full Java
+# release (release: true) would become Latest and so the update every launcher installs.
 on:
-  push:
-    branches:
-      - main
-      - master
   workflow_dispatch:
     inputs:
       release:
