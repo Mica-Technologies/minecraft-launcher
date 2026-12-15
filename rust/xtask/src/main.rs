@@ -3,7 +3,7 @@
 //! Packaging, versioning and release tasks for the Rust launcher. Not shipped.
 //!
 //! ```text
-//! cargo xtask version   [--mode local|pr|release|pre|tag] [--tag rs-X] [--sha S]
+//! cargo xtask version   [--mode local|pr|release|pre|tag] [--tag TAG] [--sha S]
 //!                       [--existing-tags FILE] [--github-output]
 //! cargo xtask dist windows [--version V] [--win-version W] [--flavor release|dev]
 //!                          [--exe PATH | --no-build] [--skip-installers] [--out DIR]
@@ -162,11 +162,11 @@ fn cmd_version(args: &Args) -> Result<()> {
         }
         "release" => {
             let tags = match args.get("existing-tags") {
-                Some(file) => std::fs::read_to_string(file)
-                    .with_context(|| format!("cannot read {file}"))?
-                    .lines()
-                    .map(|l| version::strip_tag_prefix(l.trim(), prefix).to_string())
-                    .collect(),
+                Some(file) => ctx::release_tags(
+                    &std::fs::read_to_string(file)
+                        .with_context(|| format!("cannot read {file}"))?,
+                    prefix,
+                ),
                 None => ctx::git_tags(&repo, prefix),
             };
             (
@@ -181,11 +181,10 @@ fn cmd_version(args: &Args) -> Result<()> {
                 .map(str::to_string)
                 .or_else(|| std::env::var("GITHUB_REF_NAME").ok())
                 .context("--mode tag needs --tag (or GITHUB_REF_NAME)")?;
-            let v = version::strip_tag_prefix(tag.trim(), prefix).to_string();
-            if v.is_empty() {
-                bail!("tag '{tag}' has no version after the '{prefix}' prefix");
-            }
-            (v, identity.releases_are_prereleases)
+            (
+                version::tag_version(&tag, prefix).map_err(anyhow::Error::msg)?,
+                identity.releases_are_prereleases,
+            )
         }
         other => bail!("--mode must be local, pr, release, pre or tag, not '{other}'"),
     };
