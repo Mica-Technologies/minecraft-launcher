@@ -8,6 +8,8 @@
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
+use mmcl_core::IdentityKind;
+
 use crate::ctx::{Args, Ctx, workspace_dir};
 use crate::windows::{self, Scope, Staged};
 
@@ -88,6 +90,10 @@ fn wxl_ids(text: &str) -> BTreeSet<String> {
 fn test_ctx() -> Ctx {
     let args = Args::parse(&["--version".to_string(), "2026.05.12".to_string()], &[]).unwrap();
     Ctx::new(&args, windows::DEFAULT_TARGET).unwrap()
+}
+
+fn ctx_for(kind: IdentityKind) -> Ctx {
+    test_ctx().with_identity(kind)
 }
 
 fn staged() -> Staged {
@@ -203,6 +209,13 @@ fn theme_loc_strings_exist() {
     }
 }
 
+fn define(d: &[(String, String)], key: &str) -> String {
+    d.iter()
+        .find(|(n, _)| n == key)
+        .map(|(_, v)| v.clone())
+        .unwrap_or_else(|| panic!("no define {key}"))
+}
+
 #[test]
 fn identity_never_reuses_java_codes() {
     let ctx = test_ctx();
@@ -228,6 +241,60 @@ fn identity_never_reuses_java_codes() {
     assert_eq!(version.1.split('.').count(), 4);
 }
 
+/// The side-by-side build never treats the Java launcher's process as its own.
+#[test]
+fn side_by_side_msi_ignores_the_java_process() {
+    let ctx = ctx_for(IdentityKind::RustSideBySide);
+    let d = windows::msi_defines(&ctx, &staged(), Scope::PerUser);
+    assert_eq!(define(&d, "LegacyCoreExeName"), "");
+    assert_eq!(define(&d, "GateLegacyCore"), "0");
+}
+
+/// Under the Java identity the MSIs and the bundle are the Java launcher's next version: its
+/// UpgradeCodes (so they replace the Java install), its executable name (so its shortcuts,
+/// Steam entries and the relaunch after an update still start the launcher), and the
+/// registrations it made.
+#[test]
+fn java_identity_takes_over_the_java_install() {
+    let ctx = ctx_for(IdentityKind::Java);
+    let java = mmcl_core::identity::JAVA_RELEASE;
+    for scope in [Scope::PerUser, Scope::PerMachine] {
+        let d = windows::msi_defines(&ctx, &staged(), scope);
+        let get = |k: &str| define(&d, k);
+        assert_eq!(get("UpgradeCode"), java.win_upgrade_code);
+        assert_eq!(get("AppName"), "Mica Minecraft Launcher");
+        assert_eq!(get("ExeName"), "Mica Minecraft Launcher.exe");
+        assert_eq!(get("LegacyCoreExeName"), "Mica Minecraft Launcher Core.exe");
+        assert_eq!(get("GateLegacyCore"), "1");
+        assert_eq!(get("Aumid"), java.win_aumid);
+        assert_eq!(get("RegisterUrlScheme"), "1");
+        assert_eq!(get("RegisterModpackType"), "1");
+    }
+    let b = windows::bundle_defines(&ctx, Path::new("u"), Path::new("m"));
+    let code = b.iter().find(|(k, _)| k == "BundleUpgradeCode").unwrap();
+    assert_eq!(code.1, java.win_bundle_upgrade_code);
+}
+
+/// The per-user MSI installs into the folder the previous install used: Java's jpackage MSI
+/// put it in `%LOCALAPPDATA%\<name>` (or a folder the user chose), not under `Programs`.
+#[test]
+fn per_user_msi_reuses_the_previous_install_folder() {
+    let text = read(&win("product.wxs"));
+    // Looked up from the related product FindRelatedProducts found, in both hives.
+    for root in ["HKCU", "HKLM"] {
+        assert!(
+            text.contains(&format!(
+                "<RegistrySearch Id=\"MmclPreviousInstallDir{root}\" Root=\"{root}\" Key=\"Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\[WIX_UPGRADE_DETECTED]\" Name=\"InstallLocation\""
+            )),
+            "{root} search"
+        );
+    }
+    // Our own remembered folder wins (it also covers repair and uninstall), then the previous
+    // product's, and neither touches a folder the user picked in this run.
+    assert!(text.contains("Name=\"InstallDir\" Type=\"string\" Value=\"[INSTALLDIR]\""));
+    assert!(text.contains("Sequence=\"first\""));
+}
+
 #[test]
 fn running_gate_is_wired_before_removal() {
     let text = read(&win("product.wxs"));
@@ -237,6 +304,14 @@ fn running_gate_is_wired_before_removal() {
     assert!(text.contains("Action=\"override Wix4CloseApplications_$(sys.BUILDARCHSHORT)\" Before=\"MmclLauncherRunning\""));
     assert!(text.contains("Action=\"MmclLauncherRunning\" Before=\"RemoveExistingProducts\""));
     assert!(text.contains("NOT Installed OR REMOVE~=&quot;ALL&quot;"));
+    // Replacing Java, the gate also waits for Java's JVM process ("<name> Core.exe").
+    let legacy = text
+        .split("<?if $(var.GateLegacyCore) = 1 ?>")
+        .nth(1)
+        .and_then(|rest| rest.split("<?endif?>").next())
+        .expect("a GateLegacyCore block");
+    assert!(legacy.contains("Target=\"$(var.LegacyCoreExeName)\""));
+    assert!(legacy.contains("Property=\"MMCL_LAUNCHER_RUNNING\""));
 }
 
 #[test]
