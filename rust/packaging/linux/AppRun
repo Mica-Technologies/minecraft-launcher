@@ -23,7 +23,8 @@
 # Only a failure to start rolls back: exit 126 or 127 (the program cannot run, or the loader is
 # missing a library) or a crash signal. Ordinary failures and crashes after the start are the
 # launcher's own business (its panic hook, and the old version that started this one, roll
-# back too). Being asked to stop (TERM, INT, HUP, QUIT, KILL) is never a failure.
+# back too). Being asked to stop (TERM, INT, HUP, QUIT, KILL) is never a failure, and this
+# script passes such a request on to the launcher.
 
 HERE="$(dirname "$(readlink -f "$0")")"
 BIN="$HERE/usr/bin/@PKG@"
@@ -59,16 +60,31 @@ if ! pending_previous >/dev/null; then
     exec "$BIN" "$@"
 fi
 
-# First start after an update: run the launcher and look at how it ended. Asked-to-stop
-# signals are caught (not ignored, so the launcher still gets the default action) and only
-# remembered, so that this script outlives the launcher and can still answer for it.
+# First start after an update: run the launcher as a child, so this script outlives it and can
+# answer for it, and pass on any request to stop, since whoever started the AppImage holds this
+# script's PID. The child runs in the background only so that the traps fire at once; it keeps
+# the real standard input (the --mcp relay speaks on it), which sh would otherwise replace with
+# /dev/null. sh starts background children with INT and QUIT ignored, so those are passed on
+# as TERM. KILL cannot be passed on: a supervisor that must be sure should kill the group.
 asked=""
-trap 'asked=TERM' TERM
-trap 'asked=INT' INT
-trap 'asked=HUP' HUP
-trap 'asked=QUIT' QUIT
-"$BIN" "$@"
-status=$?
+exec 3<&0
+"$BIN" "$@" 0<&3 3<&- &
+child=$!
+exec 3<&-
+pass_on() {
+    asked=$1
+    kill -"$2" "$child" 2>/dev/null
+}
+trap 'pass_on TERM TERM' TERM
+trap 'pass_on HUP HUP' HUP
+trap 'pass_on INT TERM' INT
+trap 'pass_on QUIT TERM' QUIT
+while :; do
+    wait "$child"
+    status=$?
+    # A trap ends wait early; wait again while the child (or its unreaped exit) is still there.
+    kill -0 "$child" 2>/dev/null || break
+done
 trap - TERM INT HUP QUIT
 case "$status" in
     126 | 127) why="it could not run (exit $status)" ;;

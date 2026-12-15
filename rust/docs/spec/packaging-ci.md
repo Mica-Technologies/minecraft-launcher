@@ -1460,6 +1460,17 @@ so the old process supervises the first start itself:
    restored copy runs; the old process just does not show the rolled-back dialog (the rollback
    is still in `update-install.log` and `startup.log`).
 
+5. **The AppImage's `AppRun`** (`rust/packaging/linux/AppRun`) covers the first start that no
+   Rust process supervises, above all the Java launcher updating to the Rust AppImage: Java
+   swaps the file, starts `$APPIMAGE` and exits. A normal start `exec`s the binary. When the
+   record names this `$APPIMAGE` and its `.previous` file exists, `AppRun` runs the binary as
+   a child instead (passing on TERM and HUP, and INT and QUIT as TERM, keeping stdin) and, if it
+   exits 126 or 127 (it cannot run: a missing system library) or by a crash signal, restores
+   `.previous`, deletes the record, notes why in `update-install.log` (with `ldd`'s missing
+   libraries) and `exec`s the restored AppImage. Other failures are left to steps 3 and 4. The
+   process a supervisor starts is then `AppRun`'s shell: a `kill()` (SIGKILL) of that PID
+   cannot reach the launcher, so the supervisor's timeout kill should signal the process group.
+
 A staged update installed on quit (§8.4, "Later") runs only on a real GUI quit, never on a
 restart (the MSI helper would install over the restarted process), the terminal UI, the server
 or a signal stop (`lifecycle::install_staged_update_on_cleanup`).

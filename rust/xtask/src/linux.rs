@@ -1210,6 +1210,71 @@ mod tests {
             assert!(f.has_record());
             assert!(f.path("app.AppImage.previous").exists());
         }
+
+        /// Replaces the fake launcher with `body` (a shell script body).
+        fn launcher(f: &Fixture, body: &str) {
+            let bin = f.path("AppDir/usr/bin/app");
+            std::fs::write(&bin, format!("#!/bin/sh\n{body}\n")).unwrap();
+            std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+
+        #[test]
+        fn the_first_start_keeps_standard_input() {
+            let f = Fixture::new(0);
+            f.record(&f.path("app.AppImage"));
+            let ran = f.path("ran");
+            launcher(
+                &f,
+                &format!("read line; echo \"got $line\" >> '{}'", ran.display()),
+            );
+            let mut child = Command::new("sh")
+                .arg(f.path("AppDir/AppRun"))
+                .env("APPIMAGE", f.path("app.AppImage"))
+                .env("MMCL_DATA_DIR", f.path("data"))
+                .stdin(std::process::Stdio::piped())
+                .spawn()
+                .unwrap();
+            std::io::Write::write_all(child.stdin.as_mut().unwrap(), b"hello\n").unwrap();
+            assert!(child.wait().unwrap().success());
+            assert_eq!(f.ran(), "got hello\n");
+        }
+
+        #[test]
+        fn a_stop_request_reaches_the_launcher_and_is_no_failure() {
+            let f = Fixture::new(0);
+            f.record(&f.path("app.AppImage"));
+            let ran = f.path("ran");
+            launcher(
+                &f,
+                &format!(
+                    "trap \"echo term >> '{0}'; exit 143\" TERM\necho new >> '{0}'\nwhile :; do sleep 0.1; done",
+                    ran.display()
+                ),
+            );
+            let mut child = Command::new("sh")
+                .arg(f.path("AppDir/AppRun"))
+                .env("APPIMAGE", f.path("app.AppImage"))
+                .env("MMCL_DATA_DIR", f.path("data"))
+                .spawn()
+                .unwrap();
+            let started = std::time::Instant::now();
+            while !f.ran().contains("new") {
+                assert!(
+                    started.elapsed().as_secs() < 20,
+                    "the launcher never started"
+                );
+                std::thread::sleep(std::time::Duration::from_millis(50));
+            }
+            // The wrapper's own PID, as a supervisor would signal it.
+            let status = Command::new("kill")
+                .args(["-TERM", &child.id().to_string()])
+                .status()
+                .unwrap();
+            assert!(status.success());
+            assert_eq!(child.wait().unwrap().code(), Some(143));
+            assert_eq!(f.ran(), "new\nterm\n");
+            assert!(f.has_record(), "a stop request must not roll back");
+        }
     }
 
     #[test]
