@@ -2,15 +2,11 @@ name: Build Release/Pre-Release (Main Branch)
 
 # The Rust launcher (rust/, .github/workflows/rust-build.yml) is now the released launcher: its
 # date-tagged releases are what /releases/latest returns. This Java workflow no longer runs on
-# every push to main; start it by hand only for a Java fix release. Note that a full Java
-# release (release: true) would become Latest and so the update every launcher installs.
+# every push to main; start it by hand only for a Java fix release. Java fix releases are
+# pre-releases only: a full release would become Latest, and Rust installs (which carry the
+# Java launcher's identity) would install it over themselves.
 on:
   workflow_dispatch:
-    inputs:
-      release:
-        description: 'Create a full release (otherwise pre-release)'
-        required: false
-        default: 'false'
 
 # Default for the workflow's GITHUB_TOKEN: read everything. The release publish
 # job below grants itself contents: write where it actually needs to create
@@ -71,7 +67,8 @@ jobs:
         id: version
         run: |
           SHORT_SHA=$(git rev-parse --short "${{ github.sha }}")
-          IS_RELEASE=${{ github.event.inputs.release == 'true' && github.event.inputs.release || 'false' }}
+          # Java builds are pre-releases only; see the note at the top of this file.
+          IS_RELEASE=false
 
           BASE_VERSION=$(date -u +'%Y.%m.%d')
 
