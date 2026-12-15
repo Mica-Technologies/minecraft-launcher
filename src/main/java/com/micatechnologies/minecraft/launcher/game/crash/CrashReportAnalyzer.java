@@ -122,6 +122,7 @@ public final class CrashReportAnalyzer
         if ( crashText == null || crashText.isBlank() ) {
             return CrashDiagnosis.unknown( exitCode );
         }
+        crashText = boundForAnalysis( crashText );
         for ( Detector detector : DETECTORS ) {
             try {
                 CrashDiagnosis diagnosis = detector.tryAnalyze( crashText, pack );
@@ -145,9 +146,52 @@ public final class CrashReportAnalyzer
         return CrashDiagnosis.unknown( exitCode );
     }
 
-    /** Matches a fully-qualified Java exception/error type and its (optional) message. */
+    /** Most text the analyser reads: the end of the output, where the crash is (2 MiB). */
+    static final int MAX_ANALYSED_CHARS = 2 * 1024 * 1024;
+
+    /** Longest line the analyser reads; longer lines are cut (4 KiB). */
+    static final int MAX_ANALYSED_LINE = 4096;
+
+    /**
+     * Keeps the last {@link #MAX_ANALYSED_CHARS} of the output and cuts every line to
+     * {@link #MAX_ANALYSED_LINE}, so the detectors' patterns always run over a bounded text,
+     * whatever the game printed.
+     *
+     * @param text the crash report or game output
+     *
+     * @return the bounded text
+     */
+    static String boundForAnalysis( String text )
+    {
+        String tail = text.length() > MAX_ANALYSED_CHARS ? text.substring( text.length() - MAX_ANALYSED_CHARS ) : text;
+        StringBuilder out = null;
+        int lineStart = 0;
+        for ( int i = 0; i <= tail.length(); i++ ) {
+            if ( i < tail.length() && tail.charAt( i ) != '\n' ) {
+                continue;
+            }
+            if ( i - lineStart > MAX_ANALYSED_LINE ) {
+                if ( out == null ) {
+                    out = new StringBuilder( tail.length() ).append( tail, 0, lineStart );
+                }
+                out.append( tail, lineStart, lineStart + MAX_ANALYSED_LINE );
+            }
+            else if ( out != null ) {
+                out.append( tail, lineStart, i );
+            }
+            if ( out != null && i < tail.length() ) {
+                out.append( '\n' );
+            }
+            lineStart = i + 1;
+        }
+        return out == null ? tail : out.toString();
+    }
+
+    /** Matches a fully-qualified Java exception/error type and its (optional) message. The
+     *  package part is possessive and starts at a word boundary, so a long dotted run cannot
+     *  make the matcher backtrack through every split of it. */
     private static final Pattern EXCEPTION_PHRASE_PATTERN = Pattern.compile(
-            "((?:[a-zA-Z_$][\\w$]*\\.)+[A-Z][\\w$]*(?:Exception|Error))(?::\\s*([^\\r\\n]+))?" );
+            "\\b((?:[a-zA-Z_$][\\w$]*+\\.)++[A-Z][\\w$]*(?:Exception|Error))(?::\\s*([^\\r\\n]+))?" );
 
     /**
      * Extracts a concise, searchable phrase from a crash report — the first
@@ -719,10 +763,13 @@ public final class CrashReportAnalyzer
             "Duplicate recipe(?: id| identifier)"
                     + "|mezz\\.jei.*RecipeRegistry"
                     + "|me\\.shedaniel\\.rei.*Recipe(?:Display|Registry)Exception" );
-    private static final Pattern JEI_AND_REI_DUAL_PATTERN = Pattern.compile(
-            "(?:mezz\\.jei|jei-\\d|just enough items).*?(?:me\\.shedaniel\\.rei|roughly enough items|rei-\\d)"
-                    + "|(?:me\\.shedaniel\\.rei|roughly enough items|rei-\\d).*?(?:mezz\\.jei|jei-\\d|just enough items)",
-            Pattern.DOTALL | Pattern.CASE_INSENSITIVE );
+    /** JEI named anywhere in the text. Found separately from REI (both must appear) rather than
+     *  with one {@code .*?} pattern, which rescans the rest of the text from every JEI mention. */
+    private static final Pattern JEI_PRESENT_PATTERN = Pattern.compile(
+            "mezz\\.jei|jei-\\d|just enough items", Pattern.CASE_INSENSITIVE );
+    /** REI named anywhere in the text. */
+    private static final Pattern REI_PRESENT_PATTERN = Pattern.compile(
+            "me\\.shedaniel\\.rei|roughly enough items|rei-\\d", Pattern.CASE_INSENSITIVE );
 
     /**
      * Detects a recipe-viewer conflict between JEI and REI.
@@ -735,7 +782,7 @@ public final class CrashReportAnalyzer
     private static CrashDiagnosis detectJeiReiRecipeConflict( String text, GameModPack pack )
     {
         boolean dup = JEI_REI_DUP_PATTERN.matcher( text ).find();
-        boolean dual = JEI_AND_REI_DUAL_PATTERN.matcher( text ).find();
+        boolean dual = JEI_PRESENT_PATTERN.matcher( text ).find() && REI_PRESENT_PATTERN.matcher( text ).find();
         if ( !dup && !dual ) {
             return null;
         }
@@ -884,6 +931,55 @@ public final class CrashReportAnalyzer
         } ) );
     }
 
+    /**
+     * Takes the local account out of text that is about to leave the computer in a web search:
+     * the home folder becomes {@code ~}, as does any other user-profile path
+     * ({@code C:\Users\name}, {@code /home/name}, {@code /Users/name}).
+     *
+     * @param text the crash phrase
+     * @param home this account's home folder, or {@code null}
+     *
+     * @return the text without user-profile paths
+     */
+    static String scrubForWebSearch( String text, String home )
+    {
+        return scrubForWebSearch( text, home, null );
+    }
+
+    /**
+     * {@link #scrubForWebSearch(String, String)} that also replaces the launcher's own data
+     * folder, which can sit outside the home folder (a portable install or another drive) and
+     * still name the user.
+     *
+     * @param text       the text to scrub
+     * @param home       the home folder, or {@code null}
+     * @param dataFolder the launcher's data folder, or {@code null}
+     *
+     * @return the scrubbed text
+     */
+    static String scrubForWebSearch( String text, String home, String dataFolder )
+    {
+        String out = replaceFolder( text, dataFolder );
+        out = replaceFolder( out, home );
+        return USER_PROFILE_PATH.matcher( out ).replaceAll( "~" );
+    }
+
+    /** Replaces a folder path in either slash style, ignoring case, with {@code ~}. */
+    private static String replaceFolder( String text, String folder )
+    {
+        if ( folder == null || folder.length() <= 3 ) {
+            return text;
+        }
+        String trimmed = folder.replaceAll( "[\\\\/]+$", "" );
+        String out = Pattern.compile( Pattern.quote( trimmed ), Pattern.CASE_INSENSITIVE ).matcher( text ).replaceAll( "~" );
+        String other = trimmed.indexOf( '\\' ) >= 0 ? trimmed.replace( '\\', '/' ) : trimmed.replace( '/', '\\' );
+        return Pattern.compile( Pattern.quote( other ), Pattern.CASE_INSENSITIVE ).matcher( out ).replaceAll( "~" );
+    }
+
+    /** A user-profile folder on any platform, up to (not including) the separator after the name. */
+    private static final Pattern USER_PROFILE_PATH = Pattern.compile(
+            "(?i)(?:[a-z]:)?[\\\\/](?:users|home|documents and settings)[\\\\/][^\\\\/\\s:*?\"<>|]++" );
+
     /** Opens a Google search pre-filled with the pack name + a short snippet from the crash
      *  text. Useful as a last-resort hint on diagnoses where the launcher can't suggest a
      *  concrete fix; surfaced from the GUI's fallback panel rather than wired into specific
@@ -894,7 +990,8 @@ public final class CrashReportAnalyzer
             return null;
         }
         String query = ( pack != null && pack.getPackName() != null ? pack.getPackName() + " " : "" )
-                + crashPhrase;
+                + scrubForWebSearch( crashPhrase, System.getProperty( "user.home" ),
+                                     com.micatechnologies.minecraft.launcher.files.LocalPathManager.getLauncherLocalPath() );
         String encoded = URLEncoder.encode( query, StandardCharsets.UTF_8 );
         String url = "https://www.google.com/search?q=" + encoded;
         return Suggestion.of( LocalizationManager.get( "crash.action.searchWeb" ), () -> SystemUtilities.spawnNewTask( () -> {

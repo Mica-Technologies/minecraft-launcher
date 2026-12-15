@@ -37,12 +37,11 @@ package com.micatechnologies.minecraft.launcher.mcp.approval;
 public final class McpApprovalEngine
 {
     /**
-     * Default lifetime of a session grant, in milliseconds (8 hours).
+     * Longest lifetime of a session grant, in milliseconds (8 hours).
      * <p>
-     * Grants are keyed to the client name plus the tool rather than to the transport
-     * connection, because MCP clients reconnect frequently and a connection-scoped grant would
-     * re-prompt constantly — which trains the user to click through prompts without reading
-     * them. The TTL is what keeps "allow for this session" from quietly becoming permanent.
+     * Grants are keyed to the MCP session, the tool and the exact argument values (see
+     * {@link McpGrantStore}), and end with their session. This cap keeps a session that stays
+     * active all day from holding one forever.
      */
     public static final long DEFAULT_GRANT_TTL_MS = 8L * 60L * 60L * 1000L;
 

@@ -38,6 +38,11 @@ import java.util.TreeMap;
  * that can change or run something. The opposite convention would mean a corrupted config file
  * could silently grant standing permission to delete modpacks, so the safe direction is not
  * negotiable here.
+ * <p>
+ * <b>"Always allow" needs the launcher's signature.</b> With a {@link Signer}, every write
+ * stores an authentication code beside the policies, and a read whose code does not match
+ * ignores every {@link McpApprovalPolicy#ALWAYS_ALLOW} entry. The restrictive entries
+ * ("always ask", "never") still apply: honouring them cannot widen what a client may do.
  *
  * @author Mica Technologies
  * @version 1.0
@@ -70,10 +75,61 @@ public final class McpToolPolicyStore
          * @since 3.0
          */
         void write( String json );
+
+        /**
+         * Reads the stored authentication code.
+         *
+         * @return the code, or {@code null} when none is stored
+         *
+         * @since 2026.12
+         */
+        default String readMac()
+        {
+            return null;
+        }
+
+        /**
+         * Writes the JSON together with its authentication code, in one change.
+         *
+         * @param json the JSON text to store
+         * @param mac  its authentication code
+         *
+         * @since 2026.12
+         */
+        default void write( String json, String mac )
+        {
+            write( json );
+        }
+    }
+
+    /**
+     * Computes the authentication code of the stored policy text.
+     *
+     * @since 2026.12
+     */
+    @FunctionalInterface
+    public interface Signer
+    {
+        /**
+         * Computes the code.
+         *
+         * @param json the exact stored policy text
+         *
+         * @return the code, lower-case hex
+         *
+         * @since 2026.12
+         */
+        String sign( String json );
     }
 
     /** Where the serialized policies live. */
     private final Backing backing;
+
+    /** Signs and checks the stored policies; {@code null} trusts them as stored. */
+    private final Signer signer;
+
+    /** Whether the last read ignored an "always allow" entry for want of a valid signature. */
+    private volatile boolean ignoredUnsigned;
 
     /**
      * Constructs a store.
@@ -85,10 +141,40 @@ public final class McpToolPolicyStore
      */
     public McpToolPolicyStore( Backing backing )
     {
+        this( backing, null );
+    }
+
+    /**
+     * Constructs a store whose "always allow" entries must carry a valid signature.
+     *
+     * @param backing where the serialized policies live
+     * @param signer  computes the authentication code; {@code null} trusts stored policies
+     *
+     * @throws IllegalArgumentException if {@code backing} is {@code null}
+     * @since 2026.12
+     */
+    public McpToolPolicyStore( Backing backing, Signer signer )
+    {
         if ( backing == null ) {
             throw new IllegalArgumentException( "A backing store is required" );
         }
         this.backing = backing;
+        this.signer = signer;
+    }
+
+    /**
+     * Reports whether the last read found an "always allow" entry it ignored because the
+     * stored policies were not signed by this launcher: edited by hand, written by another
+     * program, or carried over from another install.
+     *
+     * @return {@code true} when such an entry was ignored
+     *
+     * @since 2026.12
+     */
+    public boolean ignoredUnsignedEntries()
+    {
+        load();
+        return ignoredUnsigned;
     }
 
     /**
@@ -191,17 +277,48 @@ public final class McpToolPolicyStore
             return policies;
         }
 
+        boolean signed = isSigned( json );
+        boolean ignored = false;
         for ( Map.Entry< String, JsonElement > entry : root.entrySet() ) {
             String key = normalize( entry.getKey() );
             if ( key == null || entry.getValue() == null || !entry.getValue().isJsonPrimitive() ) {
                 continue;
             }
             McpApprovalPolicy policy = parsePolicy( entry.getValue().getAsString() );
+            if ( policy == McpApprovalPolicy.ALWAYS_ALLOW && !signed ) {
+                ignored = true;
+                continue;
+            }
             if ( policy != null ) {
                 policies.put( key, policy );
             }
         }
+        ignoredUnsigned = ignored;
         return policies;
+    }
+
+    /**
+     * Checks the stored policy text against its stored authentication code.
+     *
+     * @param json the stored text
+     *
+     * @return {@code true} when there is no signer, or the code matches
+     */
+    private boolean isSigned( String json )
+    {
+        if ( signer == null ) {
+            return true;
+        }
+        try {
+            String stored = backing.readMac();
+            String expected = signer.sign( json );
+            return stored != null && expected != null && java.security.MessageDigest.isEqual(
+                    expected.getBytes( java.nio.charset.StandardCharsets.UTF_8 ),
+                    stored.trim().toLowerCase( Locale.ROOT ).getBytes( java.nio.charset.StandardCharsets.UTF_8 ) );
+        }
+        catch ( Exception e ) {
+            return false;
+        }
     }
 
     /**
@@ -216,7 +333,13 @@ public final class McpToolPolicyStore
             root.addProperty( entry.getKey(), entry.getValue().name() );
         }
         try {
-            backing.write( JSONUtilities.getGson().toJson( root ) );
+            String json = JSONUtilities.getGson().toJson( root );
+            if ( signer == null ) {
+                backing.write( json );
+            }
+            else {
+                backing.write( json, signer.sign( json ) );
+            }
         }
         catch ( Exception ignored ) {
             // A failed write leaves the in-memory decision correct for this call and the

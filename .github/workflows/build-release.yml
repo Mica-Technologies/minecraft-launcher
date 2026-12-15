@@ -24,6 +24,10 @@ jobs:
   prepare:
     name: Prepare Version
     runs-on: ubuntu-latest
+    # Releases come only from main. This job only computes the version and pushes the tag; the
+    # signing and publishing jobs run in the protected release environment, whose reviewers and
+    # branch rule (repository settings) are the binding control.
+    if: github.ref == 'refs/heads/main'
     # The "Create git tag" step pushes the computed tag back to the repo, which
     # needs write access to refs. The workflow-level default is contents: read
     # so other jobs can't accidentally write — grant write only on this job,
@@ -41,7 +45,7 @@ jobs:
       # `.N` bump, which silently picks the wrong N if any tags are missing.
       # depth 0 alone has been observed to skip tags in some checkout paths.
       - name: Checkout code
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           fetch-depth: 0
           fetch-tags: true
@@ -129,10 +133,10 @@ jobs:
     runs-on: windows-latest
     steps:
       - name: Checkout code
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
       - name: Set up JDK 26 (Zulu FX)
-        uses: actions/setup-java@v6
+        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6
         with:
           distribution: 'zulu'
           java-version: '26'
@@ -179,7 +183,7 @@ jobs:
           ls -la windows-dist/
 
       - name: Upload Windows artifacts
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: windows-x64
           path: windows-dist/*
@@ -190,10 +194,10 @@ jobs:
     runs-on: macos-latest
     steps:
       - name: Checkout code
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
       - name: Set up JDK 26 (Zulu FX)
-        uses: actions/setup-java@v6
+        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6
         with:
           distribution: 'zulu'
           java-version: '26'
@@ -224,7 +228,7 @@ jobs:
           ls -la macos-arm-dist/
 
       - name: Upload macOS arm64 artifacts
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: macos-arm64
           path: macos-arm-dist/*
@@ -238,10 +242,10 @@ jobs:
     runs-on: macos-15-intel
     steps:
       - name: Checkout code
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
       - name: Set up JDK 26 (Zulu FX)
-        uses: actions/setup-java@v6
+        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6
         with:
           distribution: 'zulu'
           java-version: '26'
@@ -271,7 +275,7 @@ jobs:
           ls -la macos-intel-dist/
 
       - name: Upload macOS x64 artifacts
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: macos-x64
           path: macos-intel-dist/*
@@ -282,10 +286,10 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout code
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
       - name: Set up JDK 26 (Zulu FX)
-        uses: actions/setup-java@v6
+        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6
         with:
           distribution: 'zulu'
           java-version: '26'
@@ -313,10 +317,10 @@ jobs:
       # security scanners can audit what's inside without unzipping the JAR.
       - name: Generate dependency SBOM
         run: >
-          mvn -B -P sbom org.cyclonedx:cyclonedx-maven-plugin:makeAggregateBom
+          mvn -B -s .mvn/ci-settings.xml -P sbom org.cyclonedx:cyclonedx-maven-plugin:makeAggregateBom
 
       - name: Upload Linux artifacts
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: linux-x64
           path: |
@@ -325,22 +329,63 @@ jobs:
             build/packaging/*.AppImage
 
       - name: Upload fat JAR (platform-independent)
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: fat-jar
           path: build/target/*-jar-with-dependencies.jar
 
       - name: Upload SBOM
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: sbom
           path: build/target/bom.*
 
   # --- Step 3: Create GitHub Release ---
-  release:
-    name: Create Release
+  sign:
+    name: Sign Update Manifest
     needs: [prepare, build-windows, build-macos-arm, build-macos-intel, build-linux]
     runs-on: ubuntu-latest
+    if: github.ref == 'refs/heads/main'
+    # The only job that sees the update signing key. Its environment is protected (required
+    # reviewers, main only), and it cannot write to the repository or its releases. The launchers
+    # install an update only when this job's signed SHA256SUMS lists it.
+    environment: release
+    permissions:
+      contents: read
+    steps:
+      - name: Check out the signing script
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          path: sign-src
+          sparse-checkout: tools/release
+          sparse-checkout-cone-mode: false
+
+      - name: Download all artifacts
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          path: artifacts
+
+      - name: Write and sign SHA256SUMS
+        env:
+          UPDATE_SIGNING_KEY: ${{ secrets.UPDATE_SIGNING_KEY }}
+          TAG: ${{ needs.prepare.outputs.tag }}
+        run: |
+          # The same files the release job uploads, under the names they are uploaded as.
+          mapfile -t files < <(find artifacts -type f \( -name "*.msi" -o -name "*.exe" -o -name "*.dmg" -o -name "*.pkg" -o -name "*.deb" -o -name "*.rpm" -o -name "*.AppImage" -o -name "*-jar-with-dependencies.jar" \) | sort)
+          node sign-src/tools/release/sign-update-manifest.mjs "$TAG" signed "${files[@]}"
+
+      - name: Upload the signed manifest
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: update-manifest
+          path: signed/
+
+  release:
+    name: Create Release
+    needs: [prepare, build-windows, build-macos-arm, build-macos-intel, build-linux, sign]
+    runs-on: ubuntu-latest
+    if: github.ref == 'refs/heads/main'
+    environment: release
     # Only this job needs to create / upload release assets. Other jobs in the
     # workflow run with the default contents: read declared at the top.
     permissions:
@@ -351,7 +396,7 @@ jobs:
       # into its own folder, first: checkout empties a folder that isn't already a clone, which
       # would delete the downloaded artifacts.
       - name: Check out the release notes
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           path: release-notes-src
           sparse-checkout: .github/release-notes
@@ -365,7 +410,7 @@ jobs:
           echo "NOTES_EOF" >> $GITHUB_OUTPUT
 
       - name: Download all artifacts
-        uses: actions/download-artifact@v8
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
           path: artifacts
 
@@ -384,11 +429,25 @@ jobs:
           echo "$CHECKSUMS" >> $GITHUB_OUTPUT
           echo "EOF" >> $GITHUB_OUTPUT
 
+      - name: Check every file has a signed manifest line
+        # The launcher matches SHA256SUMS lines to release assets by name. A file uploaded without
+        # a matching line would never install as a verified update, so stop before publishing.
+        run: |
+          missing=0
+          while IFS= read -r f; do
+            name=$(basename "$f" | tr " " ".")
+            if ! awk -v n="$name" 'NR > 3 && NF == 2 && $2 == n { found = 1 } END { exit !found }' artifacts/update-manifest/SHA256SUMS; then
+              echo "::error::$name has no line in SHA256SUMS"
+              missing=1
+            fi
+          done < <(find artifacts -type f \( -name "*.msi" -o -name "*.exe" -o -name "*.dmg" -o -name "*.pkg" -o -name "*.deb" -o -name "*.rpm" -o -name "*.AppImage" -o -name "*-jar-with-dependencies.jar" \))
+          exit $missing
+
       - name: Create Release
         if: needs.prepare.outputs.is_release == 'true'
         # SHA-pinned — equivalent to tag v3 at time of pin. Bump alongside
         # Dependabot PRs (see .github/dependabot.yml).
-        uses: softprops/action-gh-release@b4309332981a82ec1c5618f44dd2e27cc8bfbfda # v3
+        uses: softprops/action-gh-release@88b783939ccdbabad21b9a37510aed7fad5f2e60 # v3
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         with:
@@ -412,12 +471,14 @@ jobs:
             artifacts/**/*.rpm
             artifacts/**/*.AppImage
             artifacts/**/*-jar-with-dependencies.jar
+            artifacts/update-manifest/SHA256SUMS
+            artifacts/update-manifest/SHA256SUMS.sig
 
       - name: Create Pre-Release
         if: needs.prepare.outputs.is_release != 'true'
         # SHA-pinned — equivalent to tag v3 at time of pin. Bump alongside
         # Dependabot PRs (see .github/dependabot.yml).
-        uses: softprops/action-gh-release@b4309332981a82ec1c5618f44dd2e27cc8bfbfda # v3
+        uses: softprops/action-gh-release@88b783939ccdbabad21b9a37510aed7fad5f2e60 # v3
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         with:
@@ -444,3 +505,5 @@ jobs:
             artifacts/**/*.rpm
             artifacts/**/*.AppImage
             artifacts/**/*-jar-with-dependencies.jar
+            artifacts/update-manifest/SHA256SUMS
+            artifacts/update-manifest/SHA256SUMS.sig

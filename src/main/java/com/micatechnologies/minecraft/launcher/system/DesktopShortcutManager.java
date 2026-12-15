@@ -23,6 +23,7 @@ import com.micatechnologies.minecraft.launcher.files.LocalPathManager;
 import com.micatechnologies.minecraft.launcher.consts.localization.LocalizationManager;
 import com.micatechnologies.minecraft.launcher.files.Logger;
 import com.micatechnologies.minecraft.launcher.game.modpack.GameModPack;
+import com.micatechnologies.minecraft.launcher.utilities.WindowsSystemTools;
 import org.apache.commons.lang3.SystemUtils;
 
 import javax.imageio.ImageIO;
@@ -31,6 +32,7 @@ import java.io.*;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.Map;
 
 /**
  * Manages creation of platform-specific desktop shortcuts for modpacks. Handles launcher path resolution, icon
@@ -355,7 +357,7 @@ public class DesktopShortcutManager
      */
     private static void convertPngToIco( String pngPath, String icoPath ) throws IOException
     {
-        BufferedImage original = ImageIO.read( new File( pngPath ) );
+        BufferedImage original = com.micatechnologies.minecraft.launcher.utilities.ImageFormatUtilities.readBounded( new File( pngPath ) );
         if ( original == null ) {
             throw new IOException( "Unable to read PNG image: " + pngPath );
         }
@@ -418,7 +420,7 @@ public class DesktopShortcutManager
     {
         Path iconsetDir = null;
         try {
-            BufferedImage original = ImageIO.read( new File( pngPath ) );
+            BufferedImage original = com.micatechnologies.minecraft.launcher.utilities.ImageFormatUtilities.readBounded( new File( pngPath ) );
             if ( original == null ) {
                 return false;
             }
@@ -470,6 +472,18 @@ public class DesktopShortcutManager
     // ---- Shortcut Creation ----
 
     /**
+     * Creates a Windows shortcut from the {@code MMCL_LNK_*} environment variables. Constant on
+     * purpose: see {@link #createWindowsShortcut}.
+     */
+    static final String WINDOWS_SHORTCUT_SCRIPT =
+            "$ws = New-Object -ComObject WScript.Shell; "
+            + "$s = $ws.CreateShortcut($env:MMCL_LNK_PATH); "
+            + "$s.TargetPath = $env:MMCL_LNK_TARGET; "
+            + "$s.Arguments = $env:MMCL_LNK_ARGS; "
+            + "if ($env:MMCL_LNK_ICON) { $s.IconLocation = $env:MMCL_LNK_ICON }; "
+            + "$s.Save()";
+
+    /**
      * Creates a Windows .lnk shortcut using PowerShell's WScript.Shell COM object.
      *
      * @param desktopDir   the desktop directory
@@ -515,21 +529,17 @@ public class DesktopShortcutManager
             }
         }
 
-        // Build PowerShell script. Single-quoted strings in PowerShell are literal -- they preserve
-        // embedded double quotes exactly as-is, which is what we need for .lnk Arguments.
-        StringBuilder ps = new StringBuilder();
-        ps.append( "$ws = New-Object -ComObject WScript.Shell; " );
-        ps.append( "$s = $ws.CreateShortcut('" ).append( lnkFile.getAbsolutePath().replace( "'", "''" ) )
-          .append( "'); " );
-        ps.append( "$s.TargetPath = '" ).append( targetPath.replace( "'", "''" ) ).append( "'; " );
-        ps.append( "$s.Arguments = '" ).append( arguments.replace( "'", "''" ) ).append( "'; " );
-        if ( iconPath != null && new File( iconPath ).exists() ) {
-            ps.append( "$s.IconLocation = '" ).append( iconPath.replace( "'", "''" ) ).append( ",0'; " );
-        }
-        ps.append( "$s.Save()" );
-
-        ProcessBuilder pb = new ProcessBuilder( "powershell", "-NoProfile", "-NonInteractive",
-                                                 "-Command", ps.toString() );
+        // The script text is constant. Every value, the pack name included, reaches it through
+        // an environment variable, so no character in a value can end a string or start a
+        // command: PowerShell never parses the values as code.
+        boolean withIcon = iconPath != null && new File( iconPath ).exists();
+        ProcessBuilder pb = new ProcessBuilder( WindowsSystemTools.powershell(), "-NoProfile", "-NonInteractive",
+                                                 "-Command", WINDOWS_SHORTCUT_SCRIPT );
+        Map< String, String > env = pb.environment();
+        env.put( "MMCL_LNK_PATH", lnkFile.getAbsolutePath() );
+        env.put( "MMCL_LNK_TARGET", targetPath );
+        env.put( "MMCL_LNK_ARGS", arguments );
+        env.put( "MMCL_LNK_ICON", withIcon ? iconPath + ",0" : "" );
         pb.redirectErrorStream( true );
         Process process = pb.start();
 
@@ -877,16 +887,23 @@ public class DesktopShortcutManager
     }
 
     /**
-     * Quotes a value for inclusion in a freedesktop {@code Exec=} line. Per the
-     * Desktop Entry Specification: the argument is wrapped in double quotes, and
-     * the special characters {@code "}, {@code `}, {@code $}, and {@code \} are
-     * each escaped with a leading backslash. This is what stops a pack name
-     * containing {@code $(...)} or backticks from getting expanded by the launching
-     * shell.
+     * Quotes one argument for a freedesktop {@code Exec=} line, so it reaches the program as
+     * exactly one argument with exactly this text. The Desktop Entry Specification applies
+     * three layers, and each is undone in turn when the entry runs:
+     *
+     * <ol>
+     *   <li>control characters (line breaks included) are dropped, since they end the value;</li>
+     *   <li>quoting: the argument is wrapped in double quotes and {@code "}, {@code `},
+     *       {@code $} and {@code \} get a leading backslash;</li>
+     *   <li>the key file's string escapes: every backslash from step 2 is written twice;</li>
+     *   <li>field codes: every {@code %} is written as {@code %%}.</li>
+     * </ol>
+     *
+     * @param input the argument; {@code null} becomes an empty argument
+     *
+     * @return the quoted argument, ready to place in an {@code Exec=} line
      */
-    // Package-private (widened from private) so DesktopShortcutManagerQuotingTest can
-    // exercise this injection defense directly.
-    static String desktopExecQuote( String input )
+    public static String desktopExecQuote( String input )
     {
         if ( input == null ) {
             return "\"\"";
@@ -895,10 +912,21 @@ public class DesktopShortcutManager
         sb.append( '"' );
         for ( int i = 0; i < input.length(); i++ ) {
             char c = input.charAt( i );
-            if ( c == '"' || c == '`' || c == '$' || c == '\\' ) {
-                sb.append( '\\' );
+            if ( c < 0x20 || c == 0x7F ) {
+                continue;
             }
-            sb.append( c );
+            if ( c == '"' || c == '`' || c == '$' || c == '\\' ) {
+                sb.append( "\\\\" );
+            }
+            if ( c == '\\' ) {
+                sb.append( "\\\\" );
+            }
+            else if ( c == '%' ) {
+                sb.append( "%%" );
+            }
+            else {
+                sb.append( c );
+            }
         }
         sb.append( '"' );
         return sb.toString();

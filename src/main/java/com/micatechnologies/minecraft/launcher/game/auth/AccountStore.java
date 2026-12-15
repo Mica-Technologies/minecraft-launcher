@@ -93,6 +93,28 @@ final class AccountStore
      */
     private static final Pattern SAFE_UUID = Pattern.compile( "[0-9a-fA-F-]{1,64}" );
 
+    /** The most an authentication file may expand to; real ones are a few kilobytes. */
+    static final int MAX_AUTH_FILE_BYTES = 1024 * 1024;
+
+    /**
+     * Whether a gzip stream expands to at most {@link #MAX_AUTH_FILE_BYTES} (the library that
+     * reads it next has no limit of its own).
+     *
+     * @param gzipped the gzip stream
+     *
+     * @return {@code false} when it is larger or not valid gzip
+     */
+    static boolean expandsWithinLimit( byte[] gzipped )
+    {
+        try ( java.util.zip.GZIPInputStream in = new java.util.zip.GZIPInputStream(
+                new java.io.ByteArrayInputStream( gzipped ) ) ) {
+            return in.readNBytes( MAX_AUTH_FILE_BYTES + 1 ).length <= MAX_AUTH_FILE_BYTES;
+        }
+        catch ( IOException e ) {
+            return false;
+        }
+    }
+
     /** GZIP magic bytes, for spotting a legacy unencrypted {@code player.mica}. */
     private static final byte GZIP_MAGIC_0 = (byte) 0x1F;
     private static final byte GZIP_MAGIC_1 = (byte) 0x8B;
@@ -203,21 +225,25 @@ final class AccountStore
     byte[] readAuthFile( String uuid )
     {
         Path file = folder( uuid ).resolve( AUTH_FILE );
-        return readAuthFileAt( file, cipher );
+        return readAuthFileAt( file, cipher, false );
     }
 
     /**
      * Reads and decrypts an authentication file at an arbitrary path. Shared with the
      * one-shot migration of the old flat layout, which reads {@code <config>/player.mica}.
+     * Only that migration may accept the unencrypted gzip form a pre-encryption install wrote;
+     * in an account folder an unencrypted file reads as absent. Either way the gzip stream must
+     * expand to at most {@link #MAX_AUTH_FILE_BYTES}.
      *
-     * @param file   the file to read
-     * @param cipher the cipher it was written with
+     * @param file           the file to read
+     * @param cipher         the cipher it was written with
+     * @param allowPlainGzip whether the legacy unencrypted form is accepted
      *
      * @return the gzip'd bytes, or {@code null} when missing, unreadable, or from another machine
      *
      * @since 2026.10
      */
-    static byte[] readAuthFileAt( Path file, AccountCipher cipher )
+    static byte[] readAuthFileAt( Path file, AccountCipher cipher, boolean allowPlainGzip )
     {
         try {
             if ( !Files.isRegularFile( file ) ) {
@@ -230,9 +256,18 @@ final class AccountStore
             // Pre-encryption installs wrote the gzip stream directly. Accept it; the next
             // write stores it encrypted.
             if ( bytes.length >= 2 && bytes[ 0 ] == GZIP_MAGIC_0 && bytes[ 1 ] == GZIP_MAGIC_1 ) {
-                return bytes;
+                if ( !allowPlainGzip ) {
+                    Logger.logWarningSilent( LocalizationManager.get( "log.accountStore.plainAuthRefused" ) );
+                    return null;
+                }
+                return expandsWithinLimit( bytes ) ? bytes : null;
             }
-            return cipher.decrypt( bytes );
+            byte[] plain = cipher.decrypt( bytes );
+            if ( plain != null && plain.length >= 2 && plain[ 0 ] == GZIP_MAGIC_0 && plain[ 1 ] == GZIP_MAGIC_1
+                    && !expandsWithinLimit( plain ) ) {
+                return null;
+            }
+            return plain;
         }
         catch ( Exception e ) {
             Logger.logWarningSilent( LocalizationManager.format( "log.authManager.loadAuthFileFailed",
@@ -379,21 +414,36 @@ final class AccountStore
         if ( raw == null || raw.isBlank() ) {
             return 0L;
         }
+        long parsed;
         try {
             String decrypted = decryptText( raw, cipher );
             if ( decrypted != null ) {
-                return Long.parseLong( decrypted.trim() );
+                return notInTheFuture( Long.parseLong( decrypted.trim() ) );
             }
         }
         catch ( Exception ignored ) {
             // Not ciphertext from this machine; try the legacy decimal form.
         }
         try {
-            return Long.parseLong( raw );
+            parsed = Long.parseLong( raw );
         }
         catch ( NumberFormatException e ) {
             return 0L;
         }
+        return notInTheFuture( parsed );
+    }
+
+    /**
+     * A renewal time later than now (plus a minute of clock slack) reads as never renewed, so a
+     * planted far-future value cannot stop the token from being renewed.
+     *
+     * @param ms the stored time
+     *
+     * @return {@code ms}, or {@code 0} if it is in the future
+     */
+    private static long notInTheFuture( long ms )
+    {
+        return ms > System.currentTimeMillis() + 60_000L ? 0L : ms;
     }
 
     /**
@@ -522,8 +572,7 @@ final class AccountStore
     private static void writeAtomically( Path target, byte[] bytes ) throws IOException
     {
         Path tmp = target.resolveSibling( target.getFileName() + ".tmp" );
-        Files.write( tmp, bytes );
-        FilePermissions.applyOwnerOnly( tmp );
+        FilePermissions.writeOwnerOnly( tmp, bytes );
         try {
             Files.move( tmp, target, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE );
         }

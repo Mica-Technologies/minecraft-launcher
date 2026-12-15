@@ -21,7 +21,6 @@ import com.micatechnologies.minecraft.launcher.consts.LauncherConstants;
 import com.micatechnologies.minecraft.launcher.consts.localization.LocalizationManager;
 import com.micatechnologies.minecraft.launcher.files.Logger;
 import org.apache.commons.io.FileUtils;
-import org.apache.commons.io.IOUtils;
 
 import com.micatechnologies.minecraft.launcher.config.ConfigManager;
 
@@ -66,6 +65,16 @@ public class NetworkUtilities
      * Maximum number of retry attempts for transient network failures.
      */
     private static final int MAX_RETRIES = 3;
+
+    /**
+     * Largest single file the launcher downloads (4 GiB). Far above any real mod, runtime or
+     * world file; it stops a hostile or broken server from filling the disk with one endless
+     * response.
+     */
+    static final long MAX_FILE_BYTES = 4L * 1024 * 1024 * 1024;
+
+    /** Largest text response read into memory by the unbounded string fetches (64 MiB). */
+    static final long MAX_STRING_BYTES = 64L * 1024 * 1024;
 
     /**
      * Base delay in milliseconds for exponential backoff between retries.
@@ -697,6 +706,10 @@ public class NetworkUtilities
                         connection.setRequestProperty( "Accept", acceptContentType );
                     }
                     long contentLength = connection.getContentLengthLong();
+                    if ( contentLength > MAX_FILE_BYTES ) {
+                        throw new IOException( LocalizationManager.format( "network.error.tooLarge", source,
+                                                                           MAX_FILE_BYTES / ( 1024 * 1024 ) ) );
+                    }
                     if ( tracker != null && !registered ) {
                         tracker.registerDownload( contentLength );
                         registered = true;
@@ -716,6 +729,10 @@ public class NetworkUtilities
                             if ( Thread.currentThread().isInterrupted() ) {
                                 throw new java.io.InterruptedIOException(
                                         "Download interrupted: " + source );
+                            }
+                            if ( attemptBytes + bytesRead > MAX_FILE_BYTES ) {
+                                throw new IOException( LocalizationManager.format( "network.error.tooLarge", source,
+                                                                                   MAX_FILE_BYTES / ( 1024 * 1024 ) ) );
                             }
                             os.write( buffer, 0, bytesRead );
                             attemptBytes += bytesRead;
@@ -926,7 +943,7 @@ public class NetworkUtilities
         try {
             applyDefaults( connection );
             try ( InputStream is = connection.getInputStream() ) {
-                String body = IOUtils.toString( is, StandardCharsets.UTF_8 );
+                String body = readTextCapped( is, MAX_STRING_BYTES, source );
                 noteNetworkSuccess();
                 return body;
             }
@@ -960,7 +977,7 @@ public class NetworkUtilities
             connection.setDoInput( true );
             connection.setRequestProperty( "Accept", responseContentType );
             try ( InputStream is = connection.getInputStream() ) {
-                String body = IOUtils.toString( is, StandardCharsets.UTF_8 );
+                String body = readTextCapped( is, MAX_STRING_BYTES, source );
                 noteNetworkSuccess();
                 return body;
             }
@@ -973,6 +990,33 @@ public class NetworkUtilities
                 httpConnection.disconnect();
             }
         }
+    }
+
+    /**
+     * Reads a response body as UTF-8 text, failing once it passes {@code maxBytes}.
+     *
+     * @param is       the body
+     * @param maxBytes the most bytes to read
+     * @param source   the URL, for the error message
+     *
+     * @return the text
+     *
+     * @throws IOException when the body is larger than {@code maxBytes} or cannot be read
+     */
+    static String readTextCapped( InputStream is, long maxBytes, Object source ) throws IOException
+    {
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        byte[] buffer = new byte[ 8192 ];
+        long total = 0;
+        for ( int read; ( read = is.read( buffer ) ) != -1; ) {
+            total += read;
+            if ( total > maxBytes ) {
+                throw new IOException( LocalizationManager.format( "network.error.tooLarge", source,
+                                                                   maxBytes / ( 1024 * 1024 ) ) );
+            }
+            out.write( buffer, 0, read );
+        }
+        return out.toString( StandardCharsets.UTF_8 );
     }
 
     /**

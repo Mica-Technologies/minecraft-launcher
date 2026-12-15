@@ -444,6 +444,28 @@ public final class AppConfig
         ConfigStore.scheduleWrite();
     }
 
+    /** The authentication code stored beside the MCP tool policies; empty when none.
+     *  @since 2026.12 */
+    public static synchronized String getMcpToolPoliciesMac() {
+        return ConfigStore.getOrInitString( ConfigConstants.MCP_TOOL_POLICIES_MAC_KEY, "" );
+    }
+
+    /**
+     * Stores the MCP tool policies together with their authentication code, in one change,
+     * and schedules a debounced disk flush.
+     *
+     * @param policiesJson a JSON object mapping tool name to policy name
+     * @param mac          the policies' authentication code
+     *
+     * @since 2026.12
+     */
+    public static synchronized void setMcpToolPoliciesSigned( String policiesJson, String mac ) {
+        com.google.gson.JsonObject root = ConfigStore.ensureLoaded();
+        root.addProperty( ConfigConstants.MCP_TOOL_POLICIES_KEY, policiesJson == null ? "" : policiesJson );
+        root.addProperty( ConfigConstants.MCP_TOOL_POLICIES_MAC_KEY, mac == null ? "" : mac );
+        ConfigStore.scheduleWrite();
+    }
+
     /** Whether the MCP server exposes state-changing tools. Defaults to false,
      *  so enabling the server alone yields a read-only server. */
     public static synchronized boolean getMcpAllowStateChanges() {

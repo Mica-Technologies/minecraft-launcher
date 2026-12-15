@@ -33,9 +33,10 @@ import java.nio.file.Path;
  * content." Drives the {@link LaunchVerifyMode#FAST_PATH} eligibility
  * decision on subsequent launches.
  *
- * <p>Stored as JSON at {@code <packRoot>/.verify_state.json}, alongside the
- * existing {@code .installed_version}, {@code .launch_history}, and
- * {@code .image_cache} sidecars. Schema:</p>
+ * <p>Stored as JSON under the launcher's metadata folder, in
+ * {@code verify_state/<sha256 of the pack folder path>.json}: not in the pack folder, which
+ * the game and the pack can write to. (Before 2026.12 it was {@code <packRoot>/.verify_state.json};
+ * such a file is ignored, so each pack is verified and scanned once more.) Schema:</p>
  *
  * <pre>
  * {
@@ -87,11 +88,17 @@ public final class VerifyState
      *  changed → re-scan" without the full verify pass having to fire. */
     public String lastScannedManifestSha256;
 
+    /**
+     * {@link #modsListingDigest} of the {@code mods/} folder when it was last scanned.
+     *
+     * @since 2026.12
+     */
+    public String lastScannedModsDigest;
+
     // ===== load / save =====
 
     /**
-     * Resolves the sidecar path {@code <packRoot>/.verify_state.json} for
-     * the given pack.
+     * Resolves the record's path for the given pack, under the launcher's metadata folder.
      *
      * @param pack the modpack whose pack root is used
      *
@@ -99,10 +106,61 @@ public final class VerifyState
      */
     private static Path sidecarPath( GameModPack pack )
     {
-        return Path.of( pack.getPackRootFolder(), VERIFY_STATE_FILE );
+        // Kept outside the pack folder, which the game and the pack itself can write to, so
+        // neither can mark the pack as already verified or scanned. Named by the pack folder
+        // path so two packs never share a record.
+        String key = computeManifestSha256( Path.of( pack.getPackRootFolder() ).toAbsolutePath()
+                                                .normalize().toString().toLowerCase( java.util.Locale.ROOT ) );
+        return Path.of( com.micatechnologies.minecraft.launcher.files.LocalPathManager.getLauncherMetadataFolderPath(),
+                        VERIFY_STATE_FOLDER, ( key == null ? "unknown" : key ) + ".json" );
     }
 
-    /** Reads the sidecar from {@code <packRoot>/.verify_state.json}, or
+    /** The folder under the launcher's metadata folder that holds every pack's record. */
+    static final String VERIFY_STATE_FOLDER = "verify_state";
+
+    /** The most files counted in a {@code mods/} listing; past this the digest marks it changed. */
+    static final int MAX_LISTED_MOD_FILES = 20_000;
+
+    /**
+     * A digest of what is in a pack's {@code mods/} folder: every file's relative path, size
+     * and modified time. A jar added, removed or replaced without a manifest change (dropped in
+     * by hand, or fetched by a mod at run time) changes it, so the scan runs again.
+     *
+     * @param packRoot the pack folder
+     *
+     * @return the hex digest, or {@code null} if the folder cannot be read (treated as changed)
+     */
+    public static String modsListingDigest( Path packRoot )
+    {
+        Path mods = packRoot.resolve( "mods" );
+        if ( !Files.isDirectory( mods ) ) {
+            return computeManifestSha256( "no-mods-folder" );
+        }
+        java.util.List< String > lines = new java.util.ArrayList<>();
+        try ( java.util.stream.Stream< Path > walk = Files.walk( mods ) ) {
+            java.util.Iterator< Path > it = walk.iterator();
+            while ( it.hasNext() ) {
+                Path p = it.next();
+                java.nio.file.attribute.BasicFileAttributes a = Files.readAttributes(
+                        p, java.nio.file.attribute.BasicFileAttributes.class, java.nio.file.LinkOption.NOFOLLOW_LINKS );
+                if ( a.isDirectory() ) {
+                    continue;
+                }
+                if ( lines.size() >= MAX_LISTED_MOD_FILES ) {
+                    return null;
+                }
+                lines.add( mods.relativize( p ).toString().replace( '\\', '/' ) + "|" + a.size() + "|"
+                                   + a.lastModifiedTime().toMillis() );
+            }
+        }
+        catch ( IOException | RuntimeException e ) {
+            return null;
+        }
+        java.util.Collections.sort( lines );
+        return computeManifestSha256( String.join( "\n", lines ) );
+    }
+
+    /** Reads the pack's record (see {@link #sidecarPath}), or
      *  returns {@code null} if absent / unreadable. Treating any read
      *  failure as "no state" forces a full verify on the next launch,
      *  which is the safe default — the cost is one slow launch.
@@ -265,9 +323,25 @@ public final class VerifyState
      *  @since 2026.3 */
     public static VerifyState successfulScan( VerifyState existing, String manifestSha256 )
     {
+        return successfulScan( existing, manifestSha256, null );
+    }
+
+    /**
+     * {@link #successfulScan(VerifyState, String)} that also records the {@code mods/} listing
+     * digest the scan covered.
+     *
+     * @param existing       the prior state, or {@code null}
+     * @param manifestSha256 the fingerprint in effect at scan time
+     * @param modsDigest     {@link #modsListingDigest} at scan time, or {@code null}
+     *
+     * @return the updated state
+     */
+    public static VerifyState successfulScan( VerifyState existing, String manifestSha256, String modsDigest )
+    {
         VerifyState s = existing != null ? existing : new VerifyState();
         s.lastScannedAt = System.currentTimeMillis();
         s.lastScannedManifestSha256 = manifestSha256;
+        s.lastScannedModsDigest = modsDigest;
         s.launcherVersion = LauncherConstants.LAUNCHER_APPLICATION_VERSION;
         return s;
     }

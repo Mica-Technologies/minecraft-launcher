@@ -122,6 +122,40 @@ public enum ScanFrequency
                                        VerifyState state,
                                        String currentManifestSha256 )
     {
+        return shouldScan( frequency, state, currentManifestSha256, null, false );
+    }
+
+    /**
+     * {@link #shouldScan(ScanFrequency, VerifyState, String)} that also scans whenever the
+     * {@code mods/} folder differs from what the last scan covered, for the frequencies that
+     * would otherwise skip: a jar added without a manifest change is scanned at the next launch.
+     *
+     * @param frequency             the effective frequency for this pack
+     * @param state                 the last-scan state, or null
+     * @param currentManifestSha256 the fingerprint for this launch
+     * @param currentModsDigest     {@link VerifyState#modsListingDigest} now, or null if unknown
+     * @param checkMods             whether to compare the {@code mods/} listing
+     *
+     * @return {@code true} if the scan should run
+     */
+    public static boolean shouldScan( ScanFrequency frequency,
+                                       VerifyState state,
+                                       String currentManifestSha256,
+                                       String currentModsDigest,
+                                       boolean checkMods )
+    {
+        if ( checkMods && frequency != DISABLED && frequency != EVERY_TIME
+                && ( state == null || currentModsDigest == null || state.lastScannedModsDigest == null
+                        || !currentModsDigest.equals( state.lastScannedModsDigest ) ) ) {
+            return true;
+        }
+        return shouldScanByManifest( frequency, state, currentManifestSha256 );
+    }
+
+    private static boolean shouldScanByManifest( ScanFrequency frequency,
+                                                 VerifyState state,
+                                                 String currentManifestSha256 )
+    {
         if ( frequency == null ) frequency = DEFAULT;
         switch ( frequency ) {
             case DISABLED:

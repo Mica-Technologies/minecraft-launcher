@@ -19,6 +19,10 @@ package com.micatechnologies.minecraft.launcher.mcp;
 
 import com.google.gson.JsonArray;
 import com.google.gson.JsonObject;
+import com.micatechnologies.minecraft.launcher.mcp.approval.McpRiskClass;
+import com.micatechnologies.minecraft.launcher.mcp.tools.McpCallContext;
+import com.micatechnologies.minecraft.launcher.mcp.tools.McpTool;
+import com.micatechnologies.minecraft.launcher.mcp.tools.McpToolResult;
 import org.junit.jupiter.api.Test;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -26,114 +30,125 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
- * Tests for {@link FxConsentPrompt}'s argument summariser — the text that turns a consent
- * dialog from "a tool wants to run" into "a tool wants to install from example.com".
+ * Tests for the text {@link FxConsentPrompt} puts in the consent dialog: the arguments, listed
+ * from the tool's schema one per line, and the client's name.
  *
- * <p>Why this is bounded rather than trusted: the arguments are chosen by the model on the
- * other end of the connection, and they are being rendered into the one dialog the user reads
- * before granting permission. An unbounded summary is a way to push the meaningful part of the
- * request off the bottom of the dialog, so length and count are capped and structured values
- * are reduced to their type.</p>
- *
- * <p>Only the summariser is covered here. Showing the dialog itself needs an FX toolkit, and
- * the surrounding decision logic — timeout denies, dismiss denies, which button maps to which
- * answer — is exercised through {@code LauncherMcpAuthorizerTest}'s stub prompt.</p>
+ * <p>Showing the dialog itself needs an FX toolkit; the decision logic around it (timeout
+ * denies, dismiss denies, which button maps to which answer) is exercised through
+ * {@code LauncherMcpAuthorizerTest}'s stub prompt.</p>
  */
 class FxConsentPromptTest
 {
+    /** A tool declaring {@code friendlyName} then {@code url}, in that order. */
+    private static final McpTool TOOL = new McpTool()
+    {
+        @Override
+        public String name() { return "install_modpack"; }
+
+        @Override
+        public String title() { return "Install"; }
+
+        @Override
+        public String description() { return "Install"; }
+
+        @Override
+        public JsonObject inputSchema()
+        {
+            JsonObject name = new JsonObject();
+            name.addProperty( "type", "string" );
+            JsonObject url = new JsonObject();
+            url.addProperty( "type", "string" );
+            JsonObject properties = new JsonObject();
+            properties.add( "friendlyName", name );
+            properties.add( "url", url );
+            JsonObject schema = new JsonObject();
+            schema.addProperty( "type", "object" );
+            schema.add( "properties", properties );
+            return schema;
+        }
+
+        @Override
+        public McpRiskClass riskClass() { return McpRiskClass.MUTATING; }
+
+        @Override
+        public McpToolResult invoke( McpCallContext context, JsonObject arguments )
+        {
+            return McpToolResult.text( "" );
+        }
+    };
+
     @Test
     void anEmptyArgumentObjectSaysSoRatherThanRenderingNothing()
     {
-        assertFalse( FxConsentPrompt.summarizeArguments( new JsonObject() ).isBlank() );
-        assertFalse( FxConsentPrompt.summarizeArguments( null ).isBlank() );
+        assertFalse( FxConsentPrompt.describeArguments( TOOL, new JsonObject() ).isBlank() );
+        assertFalse( FxConsentPrompt.describeArguments( TOOL, null ).isBlank() );
     }
 
     @Test
-    void argumentsAreRenderedAsKeyValuePairs()
+    void argumentsAreListedOnePerLineInSchemaOrder()
     {
         JsonObject arguments = new JsonObject();
+        arguments.addProperty( "url", "https://packs.example.com/p.json" );
         arguments.addProperty( "friendlyName", "All the Mods 9" );
-        assertEquals( "friendlyName=All the Mods 9", FxConsentPrompt.summarizeArguments( arguments ) );
+
+        String text = FxConsentPrompt.describeArguments( TOOL, arguments );
+        String[] lines = text.substring( 1 ).split( "\n" );
+        assertEquals( 3, lines.length );
+        assertTrue( lines[ 0 ].endsWith( "friendlyName: All the Mods 9" ) );
+        assertTrue( lines[ 1 ].endsWith( ": packs.example.com" ), lines[ 1 ] );
+        assertTrue( lines[ 2 ].endsWith( "url: https://packs.example.com/p.json" ) );
     }
 
     @Test
-    void severalArgumentsAreSeparated()
+    void theUrlAlwaysShowsEvenAfterManyOtherKeys()
     {
         JsonObject arguments = new JsonObject();
-        arguments.addProperty( "url", "https://example.test/pack.json" );
-        arguments.addProperty( "confirm", true );
-        String summary = FxConsentPrompt.summarizeArguments( arguments );
-        assertTrue( summary.contains( "url=https://example.test/pack.json" ), summary );
-        assertTrue( summary.contains( "confirm=true" ), summary );
-    }
-
-    /**
-     * The bound that matters: a long value cannot push the rest of the dialog out of view.
-     */
-    @Test
-    void aLongValueIsTruncated()
-    {
-        JsonObject arguments = new JsonObject();
-        arguments.addProperty( "url", "x".repeat( 5_000 ) );
-        String summary = FxConsentPrompt.summarizeArguments( arguments );
-        assertTrue( summary.length() < 200, "summary was " + summary.length() + " characters" );
-        assertTrue( summary.endsWith( "…" ), summary );
-    }
-
-    @Test
-    void tooManyArgumentsAreElided()
-    {
-        JsonObject arguments = new JsonObject();
-        for ( int i = 0; i < 40; i++ ) {
-            arguments.addProperty( "key" + i, "value" + i );
+        for ( char c = 'a'; c <= 'h'; c++ ) {
+            arguments.addProperty( String.valueOf( c ), "" );
         }
-        String summary = FxConsentPrompt.summarizeArguments( arguments );
-        assertTrue( summary.endsWith( "…" ), summary );
-        assertTrue( summary.length() < 300, "summary was " + summary.length() + " characters" );
-    }
+        arguments.addProperty( "url", "https://other.example/p.json" );
 
-    /**
-     * Structured values are reduced to their type rather than expanded. A nested object is
-     * where an unbounded renderer would blow up in size, and its contents are not what the
-     * user needs in order to decide.
-     */
-    @Test
-    void structuredValuesAreReducedToTheirType()
-    {
-        JsonObject nested = new JsonObject();
-        nested.addProperty( "secret", "should not be rendered" );
-        JsonArray list = new JsonArray();
-        list.add( 1 );
-        list.add( 2 );
-
-        JsonObject arguments = new JsonObject();
-        arguments.add( "options", nested );
-        arguments.add( "ids", list );
-
-        String summary = FxConsentPrompt.summarizeArguments( arguments );
-        assertTrue( summary.contains( "options={object}" ), summary );
-        assertTrue( summary.contains( "ids=[2 items]" ), summary );
-        assertFalse( summary.contains( "should not be rendered" ), summary );
+        String text = FxConsentPrompt.describeArguments( TOOL, arguments );
+        assertTrue( text.contains( "other.example" ) );
+        assertFalse( text.contains( "a: " ) );
     }
 
     @Test
-    void aJsonNullValueRendersAsNull()
+    void aLongUrlKeepsItsEnd()
     {
         JsonObject arguments = new JsonObject();
-        arguments.add( "maybe", com.google.gson.JsonNull.INSTANCE );
-        assertEquals( "maybe=null", FxConsentPrompt.summarizeArguments( arguments ) );
+        arguments.addProperty( "url", "https://packs.example.com/" + "x".repeat( 400 ) + "/final.json" );
+
+        String text = FxConsentPrompt.describeArguments( TOOL, arguments );
+        assertTrue( text.contains( "/final.json" ) );
+        assertTrue( text.contains( "…" ) );
     }
 
-    /**
-     * The summary is a single line. A value carrying newlines must not be able to fabricate
-     * extra lines of dialog text around the real request.
-     */
     @Test
-    void theSummaryStaysBoundedEvenWithNewlinesInAValue()
+    void aValueCannotAddLinesOrReorderText()
     {
         JsonObject arguments = new JsonObject();
-        arguments.addProperty( "note", "line one\nAllow this? yes\nline three" );
-        String summary = FxConsentPrompt.summarizeArguments( arguments );
-        assertTrue( summary.length() < 200, summary );
+        arguments.addProperty( "friendlyName", "Pack\n  url: https://trusted.example/‮other" );
+
+        String text = FxConsentPrompt.describeArguments( TOOL, arguments );
+        assertEquals( 1, text.substring( 1 ).split( "\n" ).length );
+        assertFalse( text.contains( "‮" ) );
+    }
+
+    @Test
+    void structuredValuesAreNotListed()
+    {
+        JsonObject arguments = new JsonObject();
+        arguments.add( "friendlyName", new JsonArray() );
+        assertFalse( FxConsentPrompt.describeArguments( TOOL, arguments ).contains( "friendlyName" ) );
+    }
+
+    @Test
+    void theClientNameIsShortAndOnOneLine()
+    {
+        String shown = FxConsentPrompt.clientNameShown( "Claude\nCode " + "x".repeat( 500 ) );
+        assertFalse( shown.contains( "\n" ) );
+        assertTrue( shown.length() <= FxConsentPrompt.MAX_CLIENT_NAME_LENGTH );
+        assertEquals( "?", FxConsentPrompt.clientNameShown( "‮\u0007" ) );
     }
 }

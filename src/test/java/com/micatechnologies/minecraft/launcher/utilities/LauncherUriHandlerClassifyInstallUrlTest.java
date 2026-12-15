@@ -53,6 +53,15 @@ class LauncherUriHandlerClassifyInstallUrlTest
     }
 
     @Test
+    void aUserNameBeforeTheHostIsRejected()
+    {
+        assertEquals( REJECT, classifyInstallUrl( "https://a:b@packs.example.com/x.json" ) );
+        assertEquals( REJECT, classifyInstallUrl(
+                "https://micauseaststorage.blob.core.windows.net:" + "1".repeat( 120 ) + "@packs.example.com/p.json" ) );
+        assertEquals( REJECT, classifyInstallUrl( "https://user@micauseaststorage.blob.core.windows.net/p.json" ) );
+    }
+
+    @Test
     void emptyUrlIsRejected()
     {
         assertEquals( REJECT, classifyInstallUrl( "" ) );

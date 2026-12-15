@@ -18,6 +18,7 @@
 
 package com.micatechnologies.minecraft.launcher.game.session;
 
+import com.micatechnologies.minecraft.launcher.consts.localization.LocalizationManager;
 import com.micatechnologies.minecraft.launcher.gui.LogTrimPolicy;
 import com.micatechnologies.minecraft.launcher.utilities.FilePermissions;
 import com.micatechnologies.minecraft.launcher.utilities.SensitiveDataRedactor;
@@ -121,6 +122,15 @@ public final class GameLog
     static final int CLOSED_TAIL_CHARS = 256 * 1024;
 
     private final Path                              file;
+    /** Longest line kept as one line; a longer run without a line break is split (16 KiB). */
+    static final int MAX_LINE_CHARS = 16 * 1024;
+
+    /** Most text written to a session's log file (256 MiB); later output stays in memory only. */
+    static final long MAX_FILE_CHARS = 256L * 1024 * 1024;
+
+    /** Characters written to the log file so far. Guarded by {@code writerLock}. */
+    private long fileChars;
+
     private final int                               triggerChars;
     private final int                               retainChars;
     private final int                               closedTailChars;
@@ -272,7 +282,7 @@ public final class GameLog
         }
         if ( file != null && isClosed() && fileComplete ) {
             try {
-                String all = Files.readString( file, StandardCharsets.UTF_8 );
+                String all = readTail( file, (long) triggerChars * 4 );
                 int dropTo = LogTrimPolicy.fullLogDropOffset( all, triggerChars, retainChars );
                 return dropTo > 0 ? all.substring( dropTo ) : all;
             }
@@ -281,6 +291,36 @@ public final class GameLog
             }
         }
         return text();
+    }
+
+    /**
+     * Reads the last {@code maxBytes} of a file as UTF-8, starting at a line boundary when it
+     * had to skip the beginning.
+     *
+     * @param file     the file
+     * @param maxBytes the most bytes to read
+     *
+     * @return the text
+     *
+     * @throws IOException when the file cannot be read
+     */
+    static String readTail( Path file, long maxBytes ) throws IOException
+    {
+        try ( java.nio.channels.SeekableByteChannel ch = Files.newByteChannel( file ) ) {
+            long size = ch.size();
+            long start = Math.max( 0, size - maxBytes );
+            ch.position( start );
+            java.nio.ByteBuffer buf = java.nio.ByteBuffer.allocate( (int) Math.min( size - start, Integer.MAX_VALUE - 8 ) );
+            while ( buf.hasRemaining() && ch.read( buf ) > 0 ) {
+                // keep reading
+            }
+            String text = new String( buf.array(), 0, buf.position(), StandardCharsets.UTF_8 );
+            if ( start > 0 ) {
+                int nl = text.indexOf( '\n' );
+                text = nl >= 0 ? text.substring( nl + 1 ) : text;
+            }
+            return text;
+        }
     }
 
     /**
@@ -418,11 +458,44 @@ public final class GameLog
         }
     }
 
+    /**
+     * Reads one line, or the next {@code max} characters of a longer one: game output with no
+     * line break never grows a single string without limit.
+     *
+     * @param reader the output
+     * @param max    the most characters to return
+     *
+     * @return the line without its line break, or {@code null} at the end of the output
+     *
+     * @throws IOException when the output cannot be read
+     */
+    static String readBoundedLine( BufferedReader reader, int max ) throws IOException
+    {
+        StringBuilder line = new StringBuilder();
+        int c;
+        while ( ( c = reader.read() ) != -1 ) {
+            if ( c == '\n' ) {
+                return stripCarriageReturn( line );
+            }
+            line.append( (char) c );
+            if ( line.length() >= max ) {
+                return line.toString();
+            }
+        }
+        return line.isEmpty() ? null : stripCarriageReturn( line );
+    }
+
+    private static String stripCarriageReturn( StringBuilder line )
+    {
+        int n = line.length();
+        return n > 0 && line.charAt( n - 1 ) == '\r' ? line.substring( 0, n - 1 ) : line.toString();
+    }
+
     private void read( InputStream stream )
     {
         try ( BufferedReader reader = new BufferedReader( new InputStreamReader( stream, StandardCharsets.UTF_8 ) ) ) {
             String line;
-            while ( ( line = reader.readLine() ) != null ) {
+            while ( ( line = readBoundedLine( reader, MAX_LINE_CHARS ) ) != null ) {
                 String safe = SensitiveDataRedactor.redact( line );
                 synchronized ( buffer ) {
                     buffer.append( safe ).append( '\n' );
@@ -524,6 +597,8 @@ public final class GameLog
         }
         try {
             Files.createDirectories( file.getParent() );
+            // Game logs can carry user names and mod debug output: owner-only from creation.
+            FilePermissions.createOwnerOnly( file );
             synchronized ( writerLock ) {
                 writer = Files.newBufferedWriter( file, StandardCharsets.UTF_8 );
                 fileComplete = true;
@@ -544,7 +619,18 @@ public final class GameLog
             if ( writer == null ) {
                 return;
             }
+            if ( fileChars > MAX_FILE_CHARS ) {
+                return;
+            }
             try {
+                fileChars += line.length() + 1;
+                if ( fileChars > MAX_FILE_CHARS ) {
+                    // The file is full: say so once and keep the rest in memory only.
+                    writer.write( LocalizationManager.format( "gameLog.fileFull", MAX_FILE_CHARS / ( 1024 * 1024 ) ) );
+                    writer.newLine();
+                    fileComplete = false;
+                    return;
+                }
                 writer.write( line );
                 writer.newLine();
             }

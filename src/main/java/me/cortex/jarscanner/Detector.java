@@ -36,20 +36,50 @@ public class Detector {
      * @return {@code true} if a signature match was found, otherwise {@code false}.
      */
     public static boolean scan(JarFile file, Path path, Function<String, String> output) {
+        return scan(file, path, output, unreadable -> { });
+    }
+
+    /**
+     * Scans like {@link #scan(JarFile, Path, Function)} and also reports each class (as
+     * {@code jar!entry}) or jar that could not be read, so the caller can treat the scan as
+     * incomplete. A class that cannot be read does not stop the rest of the jar being scanned.
+     *
+     * @param file       the {@link JarFile} to scan
+     * @param path       the jar's path
+     * @param output     log output
+     * @param unreadable called with each class or jar that could not be read
+     * @return {@code true} if a signature match was found, otherwise {@code false}
+     */
+    public static boolean scan(JarFile file, Path path, Function<String, String> output,
+                               java.util.function.Consumer<String> unreadable) {
         // Create boolean to store whether a signature match was found
         boolean signatureMatchFound = false;
 
         // Check Jar file for infection signatures
         try {
+            // Scan archives nested in this jar (jar-in-jar libraries and the like) first-class:
+            // the same signatures, the same incomplete-scan reporting.
+            long[] budget = { NestedArchives.MAX_TOTAL_BYTES };
+            for (java.util.jar.JarEntry entry : java.util.Collections.list(file.entries())) {
+                if (entry.isDirectory() || !NestedArchives.isNestedArchive(entry.getName())) {
+                    continue;
+                }
+                if (scanNestedEntry(file, entry, path + "!" + entry.getName(), 1, budget, output, unreadable)) {
+                    signatureMatchFound = true;
+                    break;
+                }
+            }
+
             // Scan .class files for signatures
-            signatureMatchFound = file.stream()
+            signatureMatchFound = signatureMatchFound || file.stream()
                     .filter(entry -> entry.getName().endsWith(Constants.CLASS_FILE_EXTENSION))
                     .anyMatch(entry -> {
                         try {
-                            return scanClass(getByteArray(file.getInputStream(entry)));
-                        } catch (IOException e) {
+                            return scanClassOrThrow(getByteArray(file.getInputStream(entry)));
+                        } catch (IOException | UnreadableClassException e) {
                             output.apply("Failed to scan class in Jar file [" + path + "] due to an IO error: " + entry.getName());
                             output.apply("Error:" + e.getMessage());
+                            unreadable.accept(path + "!" + entry.getName());
                             return false;
                         } catch (IllegalArgumentException e) {
                             output.apply("Failed to scan class in Jar file [" + path + "] due to a parsing error: " + entry.getName());
@@ -58,11 +88,17 @@ public class Detector {
                             output.apply("Error:" + e.getMessage());
 
                             return false;
+                        } catch (RuntimeException e) {
+                            // A truncated or broken class: skip it, keep scanning the jar.
+                            output.apply("Failed to scan class in Jar file [" + path + "]: " + entry.getName());
+                            unreadable.accept(path + "!" + entry.getName());
+                            return false;
                         }
                     });
         } catch (Exception e) {
             output.apply("Failed to scan Jar file: " + path);
             output.apply("Error:" + e.getMessage());
+            unreadable.accept(path.toString());
         } finally {
             // Close Jar file
             try {
@@ -75,6 +111,80 @@ public class Detector {
 
         // Return whether a signature match was found
         return signatureMatchFound;
+    }
+
+    /**
+     * Scans an archive found inside another archive for signatures, and the archives inside it,
+     * up to {@link NestedArchives#MAX_DEPTH} levels deep. The archive is copied to a temporary
+     * file and opened by its central directory, as loaders open it. One that is too large, too
+     * deep or cannot be opened is reported as unreadable, so the scan counts as incomplete.
+     *
+     * @param container  the archive holding it
+     * @param entry      its entry there
+     * @param label      where it is, as {@code outer.jar!inner.jar}, for reporting
+     * @param depth      its nesting level (1 for an entry of a top-level file)
+     * @param budget     nested bytes still allowed for the top-level file
+     * @param output     log output
+     * @param unreadable called with each class or archive that could not be read
+     * @return {@code true} if a signature match was found
+     */
+    static boolean scanNestedEntry(java.util.zip.ZipFile container, java.util.zip.ZipEntry entry, String label,
+                                   int depth, long[] budget, Function<String, String> output,
+                                   java.util.function.Consumer<String> unreadable) {
+        if (depth > NestedArchives.MAX_DEPTH) {
+            unreadable.accept(label);
+            return false;
+        }
+        Path tmp = null;
+        try {
+            try (InputStream in = container.getInputStream(entry)) {
+                tmp = NestedArchives.spill(in, budget);
+            }
+            if (tmp == null) {
+                output.apply("Nested archive too large to scan: " + label);
+                unreadable.accept(label);
+                return false;
+            }
+            try (java.util.zip.ZipFile zip = new java.util.zip.ZipFile(tmp.toFile())) {
+                for (java.util.zip.ZipEntry inner : java.util.Collections.list(zip.entries())) {
+                    if (inner.isDirectory()) {
+                        continue;
+                    }
+                    String name = inner.getName();
+                    String innerLabel = label + "!" + name;
+                    if (NestedArchives.isNestedArchive(name)) {
+                        if (scanNestedEntry(zip, inner, innerLabel, depth + 1, budget, output, unreadable)) {
+                            return true;
+                        }
+                    } else if (name.endsWith(Constants.CLASS_FILE_EXTENSION)) {
+                        byte[] bytes;
+                        try (InputStream in = zip.getInputStream(inner)) {
+                            bytes = NestedArchives.readCapped(in, budget);
+                        }
+                        if (bytes == null) {
+                            unreadable.accept(innerLabel);
+                            continue;
+                        }
+                        try {
+                            if (scanClassOrThrow(bytes)) {
+                                return true;
+                            }
+                        } catch (IllegalArgumentException e) {
+                            // Same as a top-level class the matcher cannot handle.
+                        } catch (RuntimeException e) {
+                            unreadable.accept(innerLabel);
+                        }
+                    }
+                }
+            }
+        } catch (Throwable e) {
+            // Including errors such as running out of memory: the archive was not scanned.
+            output.apply("Failed to scan nested archive: " + label);
+            unreadable.accept(label);
+        } finally {
+            NestedArchives.delete(tmp);
+        }
+        return false;
     }
 
     private static byte[] getByteArray(InputStream inputStream) throws IOException {
@@ -90,7 +200,7 @@ public class Detector {
         return buffer.toByteArray();
     }
 
-    private static final AbstractInsnNode[] SIG1 = new AbstractInsnNode[] {
+    static final AbstractInsnNode[] SIG1 = new AbstractInsnNode[] {
             new TypeInsnNode(NEW, "java/lang/String"),
             new MethodInsnNode(INVOKESPECIAL, "java/lang/String", "<init>", "([B)V"),
             new TypeInsnNode(NEW, "java/lang/String"),
@@ -199,7 +309,27 @@ public class Detector {
         throw new IllegalArgumentException("TYPE NOT ADDED");
     }
 
+    /** A class whose header parsed but whose body could not be read. */
+    static final class UnreadableClassException extends RuntimeException {
+        UnreadableClassException(Throwable cause) {
+            super(String.valueOf(cause), cause);
+        }
+    }
+
     public static boolean scanClass(byte[] clazz) {
+        try {
+            return scanClassOrThrow(clazz);
+        } catch (RuntimeException e) {
+            return false;
+        }
+    }
+
+    /**
+     * Like {@link #scanClass}, but a class that cannot be read throws instead of counting as
+     * clean. A class built for a newer Java than the bundled ASM reads still counts as clean,
+     * as before, so newer mods do not leave every scan incomplete.
+     */
+    static boolean scanClassOrThrow(byte[] clazz) {
         ClassReader reader;
         try {
             reader = new ClassReader(clazz);
@@ -212,7 +342,7 @@ public class Detector {
         try {
             reader.accept(node, 0);
         } catch (Exception e) {
-            return false;// Yes this is very hacky but should never happen with valid clasees
+            throw new UnreadableClassException(e);
         }
         for (MethodNode method : node.methods) {
             {
@@ -318,13 +448,26 @@ public class Detector {
      * https://github.com/fractureiser-investigation/fractureiser#am-i-infected
      */
     public static List<String> checkForStage2() {
+        Path appData = Objects.isNull(System.getenv("APPDATA"))
+                ? Paths.get(System.getProperty("user.home"), "AppData", "Roaming")
+                : Paths.get(System.getenv("APPDATA"), new String[0]);
+        return checkForStage2(appData, Paths.get(System.getProperty("user.home")),
+                System.getProperty("os.name").toLowerCase( java.util.Locale.ROOT ).contains("linux"));
+    }
+
+    /**
+     * The stage 2 machine check against the given roaming app-data folder and home folder.
+     *
+     * @param appData the roaming app-data folder (Windows {@code APPDATA})
+     * @param home    the user home folder
+     * @param linux   whether to run the Linux check
+     * @return paths of suspicious files found
+     */
+    static List<String> checkForStage2(Path appData, Path home, boolean linux) {
         // Create list to store suspicious files found
         List<String> suspiciousFilesFound = new ArrayList<>();
 
-        // windows checks
-        Path windowsStartupDirectory = (Objects.isNull(System.getenv("APPDATA"))
-                ? Paths.get(System.getProperty("user.home"), "AppData", "Roaming")
-                : Paths.get(System.getenv("APPDATA"), new String[0]))
+        Path windowsStartupDirectory = appData
                 .resolve(Paths.get("Microsoft", "Windows", "Start Menu", "Programs", "Startup"));
         boolean windows = Files.isDirectory(windowsStartupDirectory, new LinkOption[0])
                 && Files.isWritable(windowsStartupDirectory);
@@ -339,17 +482,17 @@ public class Detector {
 
         if (windows) {
             // only checking for the folder because the file can be renamed
-            File edgeFolder = new File(System.getenv("APPDATA") + "\\Microsoft Edge");
+            File edgeFolder = appData.resolve("Microsoft Edge").toFile();
             if (edgeFolder.exists()) {
                 suspiciousFilesFound.add(edgeFolder.getAbsolutePath());
             }
 
-            File startFolder = new File("Microsoft\\Windows\\Start Menu\\Programs\\Startup");
+            File startFolder = windowsStartupDirectory.toFile();
             // get all files in the startup folder, and check if they match the malicious
             if (startFolder.exists() && startFolder.isDirectory()) {
                 File[] startFiles = startFolder.listFiles();
 
-                for (int i = 0; i < startFiles.length; i++) {
+                for (int i = 0; startFiles != null && i < startFiles.length; i++) {
 
                     for (int j = 0; j < maliciousFiles.length; j++) {
                         if (startFiles[i].getName().equals(maliciousFiles[j])) {
@@ -361,8 +504,8 @@ public class Detector {
         }
 
         // linux checks
-        if (System.getProperty("os.name").toLowerCase( java.util.Locale.ROOT ).contains("linux")) {
-            File file = new File("~/.config/.data/lib.jar");
+        if (linux) {
+            File file = home.resolve(Paths.get(".config", ".data", "lib.jar")).toFile();
             if (file.exists()) {
                 suspiciousFilesFound.add(file.getAbsolutePath());
             }

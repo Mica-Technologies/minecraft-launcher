@@ -178,4 +178,18 @@ public interface McpResource
         descriptor.addProperty( "mimeType", mimeType() );
         return descriptor;
     }
+
+    /**
+     * Names where this resource's text comes from when it is third-party content (a pack
+     * manifest, a crash report). The server then sends it inside the untrusted-content
+     * envelope, as JSON, rather than as bare text.
+     *
+     * @return a short source description, or {@code null} when the text is the launcher's own
+     *
+     * @since 2026.12
+     */
+    default String untrustedSource()
+    {
+        return null;
+    }
 }

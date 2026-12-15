@@ -167,6 +167,8 @@ public class LauncherCore
      */
     public static void main( String[] args ) {
         ColdStartProfiler.mark( "main_entry" );
+        // Keep tokens and keys out of core dumps (Linux, macOS) before any account is read.
+        com.micatechnologies.minecraft.launcher.utilities.CoreDumpGuard.apply();
 
         // Before anything that can fail: the main log only exists once the session starts, so a
         // launch that ends earlier would otherwise leave no trace (see StartupDiagnostics).
@@ -308,6 +310,10 @@ public class LauncherCore
             fxToolkitPrestart.start();
         }
 
+        // The first session acts on everything argv asked for; a session started by an
+        // in-process restart keeps the launch mode but does not repeat one-time actions
+        // (open a link, launch a pack straight away).
+        String[] sessionArgs = args;
         while ( restartFlag ) {
             // Reset restart flag and create a new session for this lifecycle iteration
             String previousRestartError = restartError;
@@ -333,8 +339,9 @@ public class LauncherCore
                                                  + "forwarding may be unavailable this session." );
             }
 
-            currentSession = new LauncherSession( args, previousRestartError );
+            currentSession = new LauncherSession( sessionArgs, previousRestartError );
             currentSession.run();
+            sessionArgs = LauncherArgs.forRestart( args );
         }
     }
 

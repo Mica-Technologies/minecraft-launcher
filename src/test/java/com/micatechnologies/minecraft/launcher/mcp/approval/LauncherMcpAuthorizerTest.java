@@ -118,7 +118,17 @@ class LauncherMcpAuthorizerTest
         public String description() { return name; }
 
         @Override
-        public JsonObject inputSchema() { return new JsonObject(); }
+        public JsonObject inputSchema()
+        {
+            JsonObject name = new JsonObject();
+            name.addProperty( "type", "string" );
+            JsonObject properties = new JsonObject();
+            properties.add( "friendlyName", name );
+            JsonObject schema = new JsonObject();
+            schema.addProperty( "type", "object" );
+            schema.add( "properties", properties );
+            return schema;
+        }
 
         @Override
         public McpToolResult invoke( McpCallContext context, JsonObject arguments )
@@ -343,7 +353,87 @@ class LauncherMcpAuthorizerTest
         assertEquals( 2, prompt.askCount );
     }
 
+    /** A grant covers the argument values it was given for, not the tool with any values. */
+    @Test
+    void aGrantDoesNotSpreadToOtherArgumentValues()
+    {
+        prompt.answer = LauncherMcpAuthorizer.Answer.ALLOW_FOR_SESSION;
+        assertTrue( authorizer().authorize( mutatingTool(), CALLER, packArgs( "Pack A" ) ) );
+        assertTrue( authorizer().authorize( mutatingTool(), CALLER, packArgs( "Pack A" ) ) );
+        assertEquals( 1, prompt.askCount );
+
+        prompt.answer = LauncherMcpAuthorizer.Answer.DENY;
+        assertFalse( authorizer().authorize( mutatingTool(), CALLER, packArgs( "Pack B" ) ) );
+        assertEquals( 2, prompt.askCount );
+    }
+
+    /** A new session is asked again even when its client gives the same name. */
+    @Test
+    void aGrantDoesNotSpreadToANewSessionWithTheSameClientName()
+    {
+        prompt.answer = LauncherMcpAuthorizer.Answer.ALLOW_FOR_SESSION;
+        assertTrue( authorize( mutatingTool() ) );
+
+        prompt.answer = LauncherMcpAuthorizer.Answer.DENY;
+        assertFalse( authorizer().authorize( mutatingTool(), new McpCallContext( "Claude Code", "session-9" ),
+                                             new JsonObject() ) );
+    }
+
+    /** A grant ends when its session ends. */
+    @Test
+    void aGrantEndsWithItsSession()
+    {
+        prompt.answer = LauncherMcpAuthorizer.Answer.ALLOW_FOR_SESSION;
+        assertTrue( authorize( mutatingTool() ) );
+        grants.revokeSession( CALLER.sessionId() );
+
+        prompt.answer = LauncherMcpAuthorizer.Answer.DENY;
+        assertFalse( authorize( mutatingTool() ) );
+    }
+
+    /** Tools that start code or delete data are asked about on every call. */
+    @Test
+    void executeAndDestructiveToolsNeverOfferASessionGrant()
+    {
+        for ( McpRiskClass risk : new McpRiskClass[]{ McpRiskClass.EXECUTE, McpRiskClass.DESTRUCTIVE } ) {
+            grants.revokeAll();
+            prompt.askCount = 0;
+            prompt.answer = LauncherMcpAuthorizer.Answer.ALLOW_FOR_SESSION;
+            McpTool tool = new StubTool( "tool_" + risk.name().toLowerCase(), risk );
+            assertTrue( authorize( tool ) );
+            assertEquals( Boolean.FALSE, prompt.lastOfferedSessionGrant );
+            assertEquals( 0, grants.size() );
+            assertTrue( authorize( tool ) );
+            assertEquals( 2, prompt.askCount );
+        }
+    }
+
+    /** A call outside any session cannot be granted for one. */
+    @Test
+    void noGrantWithoutASession()
+    {
+        prompt.answer = LauncherMcpAuthorizer.Answer.ALLOW_FOR_SESSION;
+        McpCallContext sessionless = new McpCallContext( "Claude Code", "" );
+        assertTrue( authorizer().authorize( mutatingTool(), sessionless, new JsonObject() ) );
+        assertEquals( Boolean.FALSE, prompt.lastOfferedSessionGrant );
+        assertEquals( 0, grants.size() );
+    }
+
     // endregion
+
+    @Test
+    void allowsWithoutPromptNeverAsksAndMatchesTheDecision()
+    {
+        prompt.answer = LauncherMcpAuthorizer.Answer.ALLOW_ONCE;
+        assertTrue( authorizer().allowsWithoutPrompt( readOnlyTool(), CALLER, new JsonObject() ) );
+        assertFalse( authorizer().allowsWithoutPrompt( mutatingTool(), CALLER, new JsonObject() ) );
+        settings.policy = McpApprovalPolicy.DISABLED;
+        assertFalse( authorizer().allowsWithoutPrompt( readOnlyTool(), CALLER, new JsonObject() ) );
+        settings.policy = null;
+        settings.autoApprove = false;
+        assertFalse( authorizer().allowsWithoutPrompt( readOnlyTool(), CALLER, new JsonObject() ) );
+        assertEquals( 0, prompt.askCount, "the check must never prompt" );
+    }
 
     private LauncherMcpAuthorizer authorizer()
     {
@@ -362,6 +452,13 @@ class LauncherMcpAuthorizerTest
 
     private static McpTool mutatingTool()
     {
-        return new StubTool( "install_modpack", McpRiskClass.MUTATING );
+        return new StubTool( "remove_mod_from_modpack", McpRiskClass.MUTATING );
+    }
+
+    private static JsonObject packArgs( String friendlyName )
+    {
+        JsonObject arguments = new JsonObject();
+        arguments.addProperty( "friendlyName", friendlyName );
+        return arguments;
     }
 }

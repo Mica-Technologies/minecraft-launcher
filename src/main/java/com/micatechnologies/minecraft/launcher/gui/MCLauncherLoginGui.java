@@ -83,6 +83,18 @@ public class MCLauncherLoginGui extends MCLauncherAbstractGui
     RowConstraints announcementRow;
 
     /**
+     * Box in the announcement row stacking the end-of-life banner above the announcement.
+     *
+     * @since 2026.12
+     */
+    @SuppressWarnings( "unused" )
+    @FXML
+    javafx.scene.layout.VBox bannerStack;
+
+    /** End-of-life banner at the top of {@link #bannerStack}. */
+    private EndOfLifeBanner endOfLifeBanner;
+
+    /**
      * One-shot latch that is counted down when a Microsoft sign-in completes successfully and the resulting account has
      * been registered with the launcher. Callers of {@link #waitForLoginSuccess()} block on this latch until login
      * succeeds, allowing the launcher boot sequence to gate on the user authenticating.
@@ -173,20 +185,36 @@ public class MCLauncherLoginGui extends MCLauncherAbstractGui
         // several redemptions of a single-use code.
         attachOAuthCallbackListener();
 
-        // Display announcements if present
-        String announcementText = AnnouncementManager.getAnnouncementLogin();
-        if ( announcementText.length() > 0 ) {
-            announcement.setText( announcementText );
-            announcement.setMinHeight( 40 );
-            announcementRow.setMinHeight( 40 );
-        }
-        else {
-            announcement.setMaxHeight( 0 );
-            announcementRow.setMaxHeight( 0 );
-        }
+        // Display announcements if present: the end-of-life notice above the login announcement.
+        // This is usually the first screen, so the background check may still be running:
+        // re-render once it settles.
+        endOfLifeBanner = EndOfLifeBanner.attach( bannerStack );
+        applyAnnouncementBanners();
+        EndOfLifeBanner.whenAnnouncementsChecked( this::applyAnnouncementBanners );
 
         // Configure exit button
         signIn.dismissButton().setOnAction( event -> LauncherCore.closeApp() );
+    }
+
+    /**
+     * Shows the end-of-life banner and the login announcement from the current announcement values and
+     * sizes their row. Safe to call again on the JavaFX thread.
+     */
+    private void applyAnnouncementBanners()
+    {
+        if ( endOfLifeBanner != null ) {
+            endOfLifeBanner.refresh();
+        }
+        String announcementText = AnnouncementManager.getAnnouncementLogin();
+        boolean shown = announcementText != null && !announcementText.isEmpty();
+        announcement.setText( shown ? announcementText : "" );
+        announcement.setVisible( shown );
+        // The login announcement may wrap: at least 40 px, taller when its text needs it.
+        announcement.setMinHeight( shown ? 40 : 0 );
+        announcement.setPrefHeight( shown ? javafx.scene.layout.Region.USE_COMPUTED_SIZE : 0 );
+        announcement.setMaxHeight( shown ? Double.MAX_VALUE : 0 );
+        EndOfLifeBanner.sizeRow( endOfLifeBanner, announcementRow, width -> shown
+                ? Math.max( 40, Math.ceil( announcement.prefHeight( width ) ) ) : 0 );
     }
 
     /**
@@ -259,10 +287,9 @@ public class MCLauncherLoginGui extends MCLauncherAbstractGui
                     Logger.logDebug( LocalizationManager.get( "log.login.userCancelled" ) );
                 }
                 else {
+                    MicrosoftSignIn.logErrorDetail( callback );
                     Logger.logError( LocalizationManager.format( "log.login.msLoginError",
-                                                                 callback.error().isEmpty()
-                                                                 ? LocalizationManager.get( "login.error.unknown" )
-                                                                 : callback.error() ) );
+                                                                 MicrosoftSignIn.errorForDisplay() ) );
                 }
                 // The WebView is on about:blank now; reload the sign-in page so the user isn't
                 // left on a blank screen. A cancellation isn't an error worth showing.

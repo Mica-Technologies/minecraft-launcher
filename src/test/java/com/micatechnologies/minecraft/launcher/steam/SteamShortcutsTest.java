@@ -154,4 +154,50 @@ class SteamShortcutsTest
                       "Windows command line" );
         assertEquals( "--steam \"AB\"", SteamShortcuts.packOptions( "A\nB", false ), "line breaks dropped" );
     }
+
+    /** Splits a command line with the Windows (CommandLineToArgvW) rules. */
+    private static java.util.List< String > windowsArgv( String line )
+    {
+        java.util.List< String > out = new java.util.ArrayList<>();
+        StringBuilder cur = new StringBuilder();
+        boolean inQuotes = false, any = false;
+        int i = 0;
+        while ( i < line.length() ) {
+            char c = line.charAt( i );
+            if ( c == '\\' ) {
+                int n = 0;
+                while ( i < line.length() && line.charAt( i ) == '\\' ) { n++; i++; }
+                if ( i < line.length() && line.charAt( i ) == '"' ) {
+                    cur.append( "\\".repeat( n / 2 ) );
+                    if ( n % 2 == 1 ) { cur.append( '"' ); i++; }
+                }
+                else {
+                    cur.append( "\\".repeat( n ) );
+                }
+                any = true;
+                continue;
+            }
+            if ( c == '"' ) { inQuotes = !inQuotes; any = true; i++; continue; }
+            if ( c == ' ' && !inQuotes ) {
+                if ( any ) { out.add( cur.toString() ); cur.setLength( 0 ); any = false; }
+                i++;
+                continue;
+            }
+            cur.append( c );
+            any = true;
+            i++;
+        }
+        if ( any ) out.add( cur.toString() );
+        return out;
+    }
+
+    @Test
+    void windowsOptionsRoundTripBackslashesAndQuotes()
+    {
+        for ( String name : new String[] { "Alto", "a\\\"b", "a\\", "a\\\\", "x\" --mcp \"", "C:\\Packs\\", "q\"\\\"" } ) {
+            String options = SteamShortcuts.packOptions( name, true );
+            org.junit.jupiter.api.Assertions.assertEquals( java.util.List.of( "--steam", name ), windowsArgv( options ),
+                                                           () -> "for " + name + ": " + options );
+        }
+    }
 }

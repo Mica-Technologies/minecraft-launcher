@@ -55,4 +55,19 @@ public interface McpAuthorizer
      * @since 3.0
      */
     boolean authorize( McpTool tool, McpCallContext context, JsonObject arguments );
+
+    /**
+     * Whether a call would be allowed right now without asking the user: used to decide what a
+     * client may learn from listings and refusals. Never prompts. The default allows nothing.
+     *
+     * @param tool      the tool
+     * @param context   the calling session
+     * @param arguments the call's arguments
+     *
+     * @return {@code true} only if {@link #authorize} would allow it without a prompt
+     */
+    default boolean allowsWithoutPrompt( McpTool tool, McpCallContext context, JsonObject arguments )
+    {
+        return false;
+    }
 }

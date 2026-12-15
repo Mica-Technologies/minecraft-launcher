@@ -186,6 +186,23 @@ public interface McpTool
     }
 
     /**
+     * Reports whether the consent prompt may offer "Allow for this session" for this tool.
+     * <p>
+     * Tools that start code ({@link McpRiskClass#EXECUTE}) or delete data
+     * ({@link McpRiskClass#DESTRUCTIVE}) never offer it: each such call is asked about on its
+     * own. Tools that fetch a pack to install override this to {@code false} as well.
+     *
+     * @return {@code true} when a session grant may be offered
+     *
+     * @since 2026.12
+     */
+    default boolean offersSessionGrant()
+    {
+        McpRiskClass risk = riskClass();
+        return risk == McpRiskClass.READ_ONLY || risk == McpRiskClass.MUTATING;
+    }
+
+    /**
      * Builds this tool's entry in a {@code tools/list} response.
      *
      * @return the descriptor object

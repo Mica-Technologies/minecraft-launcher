@@ -82,6 +82,85 @@ public final class ImageFormatUtilities
         return matchesJavaFxNativeMagic( head );
     }
 
+    /** Largest width or height a pack image may have. */
+    static final int MAX_IMAGE_SIDE = 8192;
+
+    /** Largest pixel count a pack image may have (8K UHD fits; about 160 MB decoded). */
+    static final long MAX_IMAGE_PIXELS = 40L * 1024 * 1024;
+
+    /**
+     * Whether an image's header declares a size the launcher is willing to decode. Reads only
+     * the header, so a tiny file that declares an enormous image is refused before any pixels
+     * are allocated. A file no reader recognises is refused too.
+     *
+     * @param file the image file
+     *
+     * @return {@code true} when it is a readable image within {@link #MAX_IMAGE_SIDE} and
+     *         {@link #MAX_IMAGE_PIXELS}
+     *
+     * @since 2026.12
+     */
+    public static boolean hasSafeDimensions( File file )
+    {
+        if ( file == null || !file.isFile() ) return false;
+        try ( javax.imageio.stream.ImageInputStream in = ImageIO.createImageInputStream( file ) ) {
+            if ( in == null ) return false;
+            java.util.Iterator< javax.imageio.ImageReader > readers = ImageIO.getImageReaders( in );
+            if ( !readers.hasNext() ) return false;
+            javax.imageio.ImageReader reader = readers.next();
+            try {
+                reader.setInput( in, true, true );
+                long width = reader.getWidth( 0 );
+                long height = reader.getHeight( 0 );
+                return width > 0 && height > 0 && width <= MAX_IMAGE_SIDE && height <= MAX_IMAGE_SIDE
+                        && width * height <= MAX_IMAGE_PIXELS;
+            }
+            finally {
+                reader.dispose();
+            }
+        }
+        catch ( IOException | RuntimeException e ) {
+            return false;
+        }
+    }
+
+    /**
+     * Refuses a downloaded pack image whose size is unsafe to decode (see
+     * {@link #hasSafeDimensions(File)}).
+     *
+     * @param file the downloaded image
+     *
+     * @throws IOException when it is not a readable image of a safe size
+     *
+     * @since 2026.12
+     */
+    public static void requireSafeDimensions( File file ) throws IOException
+    {
+        if ( !hasSafeDimensions( file ) ) {
+            throw new IOException( LocalizationManager.format( "image.error.tooLarge", MAX_IMAGE_SIDE ) );
+        }
+    }
+
+    /**
+     * Reads an image only if its declared size is safe to decode.
+     *
+     * @param file the image file
+     *
+     * @return the image, or {@code null} when it is unreadable or too large
+     *
+     * @since 2026.12
+     */
+    public static BufferedImage readBounded( File file )
+    {
+        if ( !hasSafeDimensions( file ) ) return null;
+        try {
+            return ImageIO.read( file );
+        }
+        catch ( IOException | RuntimeException e ) {
+            return null;
+        }
+    }
+
     /**
      * Ensures {@code file} is in a format {@link javafx.scene.image.Image}
      * can decode. If the file already passes {@link #isJavaFxDecodable},
@@ -104,6 +183,7 @@ public final class ImageFormatUtilities
     {
         if ( file == null || !file.isFile() ) return false;
         if ( isJavaFxDecodable( file ) ) return true;
+        if ( !hasSafeDimensions( file ) ) return false;
 
         // ImageIO.read returns null for any input no registered reader claims;
         // it does NOT throw IIOException on unknown formats. Treat null as
@@ -113,7 +193,7 @@ public final class ImageFormatUtilities
         try {
             img = ImageIO.read( file );
         }
-        catch ( IOException e ) {
+        catch ( IOException | RuntimeException e ) {
             Logger.logWarningSilent( LocalizationManager.format( "log.imageFormat.readFailed", file, e.getMessage() ) );
             return false;
         }

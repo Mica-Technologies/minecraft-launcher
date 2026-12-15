@@ -743,7 +743,10 @@ public final class ConfigStore
             java.nio.file.Path parent = target.getParent();
             if ( parent != null ) {
                 java.nio.file.Files.createDirectories( parent );
+                FilePermissions.restrictDirectoryOnPosix( parent );
             }
+            // Create the temp file owner-only before any bytes go into it.
+            FilePermissions.createOwnerOnly( tmp );
 
             // Write + fsync the temp file. fsync is what guarantees the
             // bytes are durable before the rename; without it Windows /

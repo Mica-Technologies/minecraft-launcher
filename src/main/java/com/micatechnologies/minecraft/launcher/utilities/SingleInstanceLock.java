@@ -118,6 +118,56 @@ public class SingleInstanceLock
      *  crashed, or one this holder couldn't write). */
     static final String REPLY_REJECTED = "REJECTED";
 
+    /** First line of a sender that wants the holder to prove it is this launcher: {@code PROVE <nonce>}. */
+    static final String PROVE = "PROVE";
+
+    /** The holder's answer to {@link #PROVE}: {@code PROOF <hex HMAC>}. */
+    static final String PROOF = "PROOF";
+
+    /** Bound into every proof so it cannot be reused by another protocol keyed on the same token. */
+    private static final String PROOF_LABEL = "mmcl-single-instance-proof-v1|";
+
+    /**
+     * The proof a holder gives for a nonce: hex HMAC-SHA256 keyed with the token over a fixed
+     * label and the nonce. Only a process that knows the token can produce it, and the token
+     * itself never leaves the sender until the proof checks out. Package-private for tests.
+     *
+     * @param token the shared token
+     * @param nonce the sender's nonce
+     *
+     * @return the lowercase hex proof
+     */
+    static String proofFor( String token, String nonce )
+    {
+        try {
+            javax.crypto.Mac mac = javax.crypto.Mac.getInstance( "HmacSHA256" );
+            mac.init( new javax.crypto.spec.SecretKeySpec( token.getBytes( StandardCharsets.UTF_8 ), "HmacSHA256" ) );
+            byte[] out = mac.doFinal( ( PROOF_LABEL + nonce ).getBytes( StandardCharsets.UTF_8 ) );
+            return java.util.HexFormat.of().formatHex( out );
+        }
+        catch ( java.security.GeneralSecurityException e ) {
+            throw new IllegalStateException( e );
+        }
+    }
+
+    /**
+     * Whether a holder's reply line is the right proof for {@code nonce}. Package-private for tests.
+     *
+     * @param token the shared token
+     * @param nonce the nonce that was sent
+     * @param reply the holder's reply line, or {@code null}
+     *
+     * @return {@code true} only for {@code PROOF <the expected HMAC>}
+     */
+    static boolean isValidProof( String token, String nonce, String reply )
+    {
+        if ( reply == null ) {
+            return false;
+        }
+        String[] words = reply.trim().split( " " );
+        return words.length == 2 && PROOF.equals( words[ 0 ] ) && slowEquals( proofFor( token, nonce ), words[ 1 ] );
+    }
+
     /**
      * What happened when a second launch handed its request to the copy holding the lock.
      *
@@ -243,11 +293,11 @@ public class SingleInstanceLock
             hex.append( String.format( "%02x", b ) );
         }
         String token = hex.toString();
+        SensitiveDataRedactor.registerSecret( token );
         try {
             Path tokenPath = ipcTokenPath();
             Files.createDirectories( tokenPath.getParent() );
-            Files.writeString( tokenPath, token, StandardCharsets.UTF_8 );
-            applyOwnerOnlyPermissions( tokenPath );
+            FilePermissions.writeOwnerOnly( tokenPath, token.getBytes( StandardCharsets.UTF_8 ) );
         }
         catch ( IOException e ) {
             Logger.logWarningSilent( LocalizationManager.format( "log.singleInstance.tokenPersistFailed",
@@ -339,7 +389,29 @@ public class SingleInstanceLock
               BufferedReader reader = new BufferedReader(
                       new InputStreamReader( socket.getInputStream(), StandardCharsets.UTF_8 ) ) ) {
             socket.setSoTimeout( 2000 );
-            // Protocol: line 1 = token, line 2 = payload; the holder answers with one line.
+            // First the holder proves it knows the token, so nothing that merely holds the port
+            // sees the token or the payload, or gets a "not responding" answer believed.
+            byte[] nonceBytes = new byte[ 32 ];
+            new SecureRandom().nextBytes( nonceBytes );
+            String nonce = java.util.HexFormat.of().formatHex( nonceBytes );
+            writer.write( PROVE + " " + nonce + "\n" );
+            writer.flush();
+            String proof;
+            try {
+                proof = readCappedLine( reader, MAX_LINE_CHARS, System.nanoTime() + CONNECTION_DEADLINE_MS * 1_000_000L );
+            }
+            catch ( IOException e ) {
+                proof = null;
+            }
+            if ( proof != null && REPLY_REJECTED.equals( proof.trim() ) ) {
+                // A launcher from before this check: it read the challenge as a wrong token.
+                return ForwardResult.REJECTED;
+            }
+            if ( !isValidProof( token, nonce, proof ) ) {
+                hungHolderPid = -1;
+                return ForwardResult.UNREACHABLE;
+            }
+            // Then, as before: line 1 = token, line 2 = payload; the holder answers with one line.
             writer.write( token );
             writer.write( '\n' );
             writer.write( safePayload );
@@ -358,8 +430,16 @@ public class SingleInstanceLock
                 // Reset as an older launcher closed its end: same as hanging up.
                 reply = null;
             }
-            hungHolderPid = parseHungPid( reply );
-            return parseReply( reply );
+            ForwardResult result = parseReply( reply );
+            long named = parseHungPid( reply );
+            if ( result == ForwardResult.HOLDER_NOT_RESPONDING && !isOwnLauncherProcess( named ) ) {
+                // Whatever answered named a process that is not this launcher run by this user:
+                // never offer to end it.
+                hungHolderPid = -1;
+                return ForwardResult.UNREACHABLE;
+            }
+            hungHolderPid = named;
+            return result;
         }
         catch ( IOException e ) {
             // Nothing is listening on the port, so whatever holds it isn't a launcher.
@@ -478,6 +558,49 @@ public class SingleInstanceLock
     }
 
     /**
+     * Whether a process is another copy of this launcher, run by this OS user: the same
+     * executable as this process, and the same user. Only such a process may be offered for
+     * ending when a hand-off reports it frozen.
+     *
+     * @param pid the process id from the reply
+     *
+     * @return {@code true} when it is
+     */
+    static boolean isOwnLauncherProcess( long pid )
+    {
+        if ( pid <= 0 || pid == ProcessHandle.current().pid() ) {
+            return false;
+        }
+        java.util.Optional< ProcessHandle > other = ProcessHandle.of( pid );
+        return other.isPresent() && other.get().isAlive()
+                && sameProgramAndUser( other.get().info(), ProcessHandle.current().info() );
+    }
+
+    /**
+     * Whether two processes run the same executable as the same user. A process whose details
+     * the OS does not reveal (as for another user's process) never matches.
+     *
+     * @param other the other process
+     * @param self  this process
+     *
+     * @return {@code true} when both are known and equal
+     */
+    static boolean sameProgramAndUser( ProcessHandle.Info other, ProcessHandle.Info self )
+    {
+        java.util.Optional< String > otherCommand = other.command();
+        java.util.Optional< String > selfCommand = self.command();
+        java.util.Optional< String > otherUser = other.user();
+        java.util.Optional< String > selfUser = self.user();
+        if ( otherCommand.isEmpty() || selfCommand.isEmpty() || otherUser.isEmpty() || selfUser.isEmpty() ) {
+            return false;
+        }
+        boolean windows = System.getProperty( "os.name", "" ).toLowerCase( java.util.Locale.ROOT ).startsWith( "windows" );
+        boolean sameCommand = windows ? otherCommand.get().equalsIgnoreCase( selfCommand.get() )
+                                      : otherCommand.get().equals( selfCommand.get() );
+        return sameCommand && otherUser.get().equals( selfUser.get() );
+    }
+
+    /**
      * The process id named by the last forward that returned
      * {@link ForwardResult#HOLDER_NOT_RESPONDING}.
      *
@@ -490,17 +613,69 @@ public class SingleInstanceLock
         return hungHolderPid;
     }
 
+    /** Longest line read from a hand-off connection (8 KiB); a longer one ends the connection. */
+    static final int MAX_LINE_CHARS = 8 * 1024;
+
+    /** Longest a hand-off connection may take in all, however slowly it sends. */
+    private static final long CONNECTION_DEADLINE_MS = 3_000;
+
+    /** Hand-off connections handled at once; more are closed straight away. */
+    private static final java.util.concurrent.Semaphore CONNECTION_SLOTS = new java.util.concurrent.Semaphore( 8 );
+
+    /**
+     * Reads one line of at most {@code max} characters before {@code deadlineNanos}.
+     *
+     * @param reader        the connection
+     * @param max           the most characters
+     * @param deadlineNanos when to give up, as {@link System#nanoTime()}
+     *
+     * @return the line without its line break, or {@code null} when the connection ended first
+     *
+     * @throws IOException when the line is too long, the deadline passes or the read fails
+     */
+    static String readCappedLine( java.io.Reader reader, int max, long deadlineNanos ) throws IOException
+    {
+        StringBuilder line = new StringBuilder();
+        int c;
+        while ( ( c = reader.read() ) != -1 ) {
+            if ( c == '\n' ) {
+                return line.toString();
+            }
+            if ( line.length() >= max || System.nanoTime() - deadlineNanos > 0 ) {
+                throw new IOException( "Hand-off line too long or too slow" );
+            }
+            line.append( (char) c );
+        }
+        return line.isEmpty() ? null : line.toString();
+    }
+
     private static void acceptLoop()
     {
         ServerSocket server = lockSocket;
         while ( server != null && !server.isClosed() ) {
             try {
                 Socket client = server.accept();
+                if ( !CONNECTION_SLOTS.tryAcquire() ) {
+                    try {
+                        client.close();
+                    }
+                    catch ( IOException ignored ) {
+                        // Closing a refused connection; nothing to do.
+                    }
+                    continue;
+                }
                 // One short-lived thread per connection. Caps per-instance memory but lets
                 // multiple URI hand-offs in quick succession not block each other. Inline
                 // would also work, but the lambda + spawnNewTask pattern matches the rest
                 // of the launcher's threading model.
-                SystemUtilities.spawnNewTask( () -> handleIncoming( client ) );
+                SystemUtilities.spawnNewTask( () -> {
+                    try {
+                        handleIncoming( client );
+                    }
+                    finally {
+                        CONNECTION_SLOTS.release();
+                    }
+                } );
             }
             catch ( IOException e ) {
                 // Socket closed (release() ran) or other accept error — exit the loop.
@@ -518,14 +693,25 @@ public class SingleInstanceLock
               OutputStreamWriter writer = new OutputStreamWriter( client.getOutputStream(),
                                                                   StandardCharsets.UTF_8 ) ) {
             client.setSoTimeout( 2000 );
+            long deadline = System.nanoTime() + CONNECTION_DEADLINE_MS * 1_000_000L;
 
             // Protocol: line 1 = shared-secret token, line 2 = payload. Refuse if the
             // token line is missing or doesn't match — same-UID-only file perms on the
             // token file mean any process that knows the token already has the OS-level
             // ability to act as us. Other UIDs on the box can connect to the loopback
             // port but cannot read the token, so this gate stops cross-UID injection.
-            String tokenLine = reader.readLine();
+            String tokenLine = readCappedLine( reader, MAX_LINE_CHARS, deadline );
             String expected = ipcToken;
+            // A sender may first ask for proof that this is the launcher (see forwardToRunningInstance).
+            if ( tokenLine != null && expected != null && tokenLine.startsWith( PROVE + " " ) ) {
+                String nonce = tokenLine.substring( PROVE.length() + 1 ).trim();
+                if ( !nonce.matches( "[0-9a-f]{64}" ) ) {
+                    reply( writer, REPLY_REJECTED );
+                    return;
+                }
+                reply( writer, PROOF + " " + proofFor( expected, nonce ) );
+                tokenLine = readCappedLine( reader, MAX_LINE_CHARS, deadline );
+            }
             if ( expected == null || tokenLine == null
                     || !slowEquals( expected, tokenLine.trim() ) ) {
                 Logger.logWarningSilent( LocalizationManager.get( "log.singleInstance.badToken" ) );
@@ -535,7 +721,7 @@ public class SingleInstanceLock
                 return;
             }
 
-            String line = reader.readLine();
+            String line = readCappedLine( reader, MAX_LINE_CHARS, deadline );
             if ( line == null || line.isBlank() ) {
                 return;
             }

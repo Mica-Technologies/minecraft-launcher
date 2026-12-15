@@ -27,9 +27,18 @@ public class Main
 {
 
     /**
-     * The executor service used to scan jars in parallel.
+     * The executor services of the scans that are running now, one per scan, so two scans
+     * at once neither share nor replace each other's pool, and a cancel stops them all.
      */
-    private static ExecutorService executorService;
+    private static final java.util.Map< ExecutorService, Thread > RUNNING_SCANS =
+            new java.util.concurrent.ConcurrentHashMap<>();
+
+    /**
+     * Running scans that {@link #cancelScanIfRunning()} stopped; such a scan ends with an
+     * {@link InterruptedException} instead of returning partial results.
+     */
+    private static final java.util.Set< ExecutorService > CANCELLED_SCANS =
+            java.util.concurrent.ConcurrentHashMap.newKeySet();
 
     /**
      * Runs a check and scans a folder for jars with malicious code signatures. An object containing lists of infected
@@ -85,7 +94,34 @@ public class Main
         }
 
         // Create executor service with number of threads
-        executorService = Executors.newFixedThreadPool( nThreads );
+        final ExecutorService executorService = Executors.newFixedThreadPool( nThreads );
+        RUNNING_SCANS.put( executorService, Thread.currentThread() );
+        try {
+            return runWith( executorService, dirToCheck, emitWalkErrors, safeExcludeFolders, logOutput,
+                            progessOutput, startTime );
+        }
+        catch ( java.util.concurrent.RejectedExecutionException e ) {
+            // Cancelled while the folder was still being walked.
+            if ( CANCELLED_SCANS.contains( executorService ) ) {
+                throw new InterruptedException( "Scan cancelled" );
+            }
+            throw e;
+        }
+        finally {
+            executorService.shutdownNow();
+            RUNNING_SCANS.remove( executorService );
+            CANCELLED_SCANS.remove( executorService );
+        }
+    }
+
+    private static Results runWith( ExecutorService executorService,
+                                    Path dirToCheck,
+                                    boolean emitWalkErrors,
+                                    List< String > safeExcludeFolders,
+                                    Function< String, String > logOutput,
+                                    Function< Progress, Progress > progessOutput,
+                                    long startTime ) throws IOException, InterruptedException
+    {
 
         // Scan all jars in path
         final double[] progress = { 0.0, 0.0 };
@@ -105,6 +141,7 @@ public class Main
         long stage1StartTime = System.currentTimeMillis();
         logOutput.apply( Constants.ANSI_GREEN + "Running Stage 1 Scan..." + Constants.ANSI_RESET );
         final List< String > stage1InfectionsList = new ArrayList<>();
+        final List< String > unreadableList = java.util.Collections.synchronizedList( new ArrayList<>() );
         Files.walkFileTree( dirToCheck, new FileVisitor< Path >()
         {
             /**
@@ -138,7 +175,7 @@ public class Main
                 }
 
                 // Check if file is a scannable Jar file
-                boolean isScannable = file.toString().toLowerCase( java.util.Locale.ROOT ).endsWith( Constants.JAR_FILE_EXTENSION );
+                boolean isScannable = NestedArchives.isScannedFile( dirToCheck, file );
 
                 // If file is scannable, submit it to the executor service for scanning
                 progress[ 0 ]++;
@@ -146,14 +183,17 @@ public class Main
                     executorService.submit( () -> {
                         try ( JarFile scannableJarFile = new JarFile( file.toFile() ) ) {
                             logOutput.apply( "Scanning Jar file for infection: " + file.getFileName() );
-                            boolean infectionDetected = Detector.scan( scannableJarFile, file, logOutput );
+                            boolean infectionDetected = Detector.scan( scannableJarFile, file, logOutput,
+                                                                       unreadableList::add );
                             if ( infectionDetected ) {
                                 synchronized ( stage1InfectionsList ) {
                                     stage1InfectionsList.add( file.toString() );
                                 }
                             }
                         }
-                        catch ( Exception e ) {
+                        catch ( Throwable e ) {
+                            // Including errors such as running out of memory: the file was not scanned.
+                            unreadableList.add( file.toString() );
                             if ( emitWalkErrors ) {
                                 logOutput.apply( "Failed to scan Jar file: " + file );
                                 e.printStackTrace();
@@ -208,10 +248,18 @@ public class Main
         } );
 
         // Shutdown executor service and wait for all tasks to complete
+        if ( CANCELLED_SCANS.contains( executorService ) ) {
+            throw new InterruptedException( "Scan cancelled" );
+        }
         executorService.shutdown();
         boolean timedOut = !executorService.awaitTermination( 100000, TimeUnit.DAYS );
         if ( timedOut ) {
             logOutput.apply( "Timed out while waiting for Jar scanning to complete." );
+            throw new InterruptedException( "Scan did not finish" );
+        }
+        // A cancelled scan stopped part-way, so its results are not a complete scan.
+        if ( CANCELLED_SCANS.contains( executorService ) ) {
+            throw new InterruptedException( "Scan cancelled" );
         }
         long stage1EndTime = System.currentTimeMillis();
         long stage1Time = stage1EndTime - stage1StartTime;
@@ -242,16 +290,32 @@ public class Main
                 Constants.ANSI_GREEN + "All Scans Complete - " + Constants.ANSI_RESET + "Total " + totalTime + "ms." );
 
         // Build results and return
-        return new Results( stage1InfectionsList, stage2InfectionsList );
+        return new Results( stage1InfectionsList, stage2InfectionsList, new ArrayList<>( unreadableList ) );
     }
 
     /**
      * Cancels the current scan, if one is running, by shutting down the executor service.
      */
     public static void cancelScanIfRunning() {
-        if ( executorService != null ) {
-            executorService.shutdownNow();
+        for ( ExecutorService running : RUNNING_SCANS.keySet() ) {
+            CANCELLED_SCANS.add( running );
+            running.shutdownNow();
         }
+    }
+
+    /**
+     * Cancels only the scans that {@code caller} started (the thread that called {@link #run}),
+     * so cancelling one scan leaves any other running scan, such as a launch's, untouched.
+     *
+     * @param caller the thread that is running the scan to cancel
+     */
+    public static void cancelScansStartedBy( Thread caller ) {
+        RUNNING_SCANS.forEach( ( running, owner ) -> {
+            if ( owner == caller ) {
+                CANCELLED_SCANS.add( running );
+                running.shutdownNow();
+            }
+        } );
     }
 
     private static String normalizeExcludedPath( String exclusion ) {

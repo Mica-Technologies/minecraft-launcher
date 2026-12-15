@@ -70,7 +70,7 @@
   <!-- registries -->
   <rect x="512" y="264" width="240" height="70" rx="5" fill="#ffffff" stroke="#d9dce2"/>
   <text x="526" y="283" font-size="12" font-weight="700" fill="#16181d">Tool + resource registries</text>
-  <text x="526" y="300" font-size="10" fill="#6b7280">6 read-only tools · 8 state-changing</text>
+  <text x="526" y="300" font-size="10" fill="#6b7280">8 read-only tools · 9 state-changing</text>
   <text x="526" y="316" font-size="10" fill="#6b7280">3 mica:// resources</text>
   <text x="526" y="330" font-size="10" fill="#2f5d50">every text block redacted on exit</text>
 

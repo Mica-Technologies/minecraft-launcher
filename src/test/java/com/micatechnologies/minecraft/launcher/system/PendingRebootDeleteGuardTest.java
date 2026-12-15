@@ -157,12 +157,39 @@ class PendingRebootDeleteGuardTest
     }
 
     @Test
-    void removalScriptTargetsSessionManagerAndBothValues()
+    void removalScriptTargetsSessionManagerAndBothValues() throws Exception
     {
-        String script = PendingRebootDeleteGuard.removalScript();
+        String script = PendingRebootDeleteGuard.removalScript( List.of( INSTALL.resolve( "runtime\\lib\\modules" ) ) );
+        assertFalse( script.contains( "$ListFile" ), "nothing is read from a file" );
+        assertTrue( script.contains( "Join-Path $env:SystemRoot" ), "the backup goes where only admins write" );
 
         assertTrue( script.contains( "SYSTEM\\CurrentControlSet\\Control\\Session Manager" ) );
         assertTrue( script.contains( "'PendingFileRenameOperations','PendingFileRenameOperations2'" ) );
         assertTrue( script.contains( "$dst -eq ''" ), "only delete entries may be dropped" );
+    }
+
+    @Test
+    void theElevatedScriptTravelsInsideTheCommand() throws Exception
+    {
+        List< Path > many = new java.util.ArrayList<>();
+        for ( int i = 0; i < 400; i++ ) {
+            many.add( INSTALL.resolve( "runtime\\lib\\file-" + i + ".dll" ) );
+        }
+        String ps = PendingRebootDeleteGuard.systemPowershell();
+        String outer = PendingRebootDeleteGuard.elevationCommand( ps, PendingRebootDeleteGuard.removalScript( many ) );
+        assertTrue( outer.contains( "-EncodedCommand" ) );
+        assertTrue( outer.contains( "-FilePath '" + ps + "'" ) );
+        assertTrue( ps.matches( "[A-Za-z]:\\\\.*" ), ps );
+        String encoded = outer.substring( outer.indexOf( "'-EncodedCommand','" ) + 19, outer.lastIndexOf( "'; exit" ) );
+        String script = new String( java.util.Base64.getDecoder().decode( encoded ),
+                                    java.nio.charset.StandardCharsets.UTF_16LE );
+        String blob = script.substring( script.indexOf( "FromBase64String('" ) + 18 );
+        blob = blob.substring( 0, blob.indexOf( "'" ) );
+        try ( var in = new java.util.zip.GZIPInputStream(
+                new java.io.ByteArrayInputStream( java.util.Base64.getDecoder().decode( blob ) ) ) ) {
+            String list = new String( in.readAllBytes(), java.nio.charset.StandardCharsets.UTF_8 );
+            assertEquals( 400, list.split( "\n" ).length );
+            assertTrue( list.contains( "file-399.dll" ) );
+        }
     }
 }

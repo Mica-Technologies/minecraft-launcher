@@ -120,9 +120,9 @@ public final class SteamArtwork
             return null;
         }
         try {
-            return ImageIO.read( new File( file ) );
+            return com.micatechnologies.minecraft.launcher.utilities.ImageFormatUtilities.readBounded( new File( file ) );
         }
-        catch ( IOException | RuntimeException e ) {
+        catch ( RuntimeException e ) {
             return null;
         }
     }

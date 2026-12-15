@@ -171,23 +171,43 @@ class ModpackZipImporterTest
     }
 
     @Test
-    void emptyNamedEntryFailsWithIOExceptionRatherThanCorruptingDestination() throws IOException
+    void emptyNamedEntryIsSkippedWithoutCorruptingDestination() throws IOException
     {
-        // A zero-length entry name resolves (after normalize()) to the
-        // destination directory itself, which is still "inside" the
-        // destination so the traversal guard lets it through — but
-        // writing a *file* on top of the destination *directory* then
-        // fails at the filesystem level. Documenting this as the actual
-        // observed behavior: it fails loudly with an IOException rather
-        // than silently corrupting the destination or throwing an
-        // unchecked exception.
+        // A zero-length entry name resolves (after normalize()) to the destination
+        // directory itself. It names no file the pack may write, so it is skipped and the
+        // destination survives as a directory.
         File zip = createZip( "empty-name.zip", entries( "", "pwned" ) );
         Path dest = Files.createDirectory( tempDir.resolve( "extract-root-6" ) );
         try ( ZipFile zf = new ZipFile( zip ) ) {
-            assertThrows( IOException.class, () -> invokeExtractZipContents( zf, dest ) );
+            invokeExtractZipContents( zf, dest );
         }
-        // The destination directory itself must survive as a directory.
         assertTrue( Files.isDirectory( dest ) );
+    }
+
+    @Test
+    void launcherOwnedEntriesAreNotExtracted() throws IOException
+    {
+        // The launcher's sidecars and the folders it fills from Mojang and the loader are
+        // never taken from an archive: a state file could vouch for a scan that never ran,
+        // and jars under bin/ or libraries/ are trusted as launcher-verified.
+        LinkedHashMap< String, String > entries = new LinkedHashMap<>();
+        entries.put( ".verify_state.json", "{}" );
+        entries.put( ".audit_log", "x" );
+        entries.put( "bin/minecraft.jar", "jar" );
+        entries.put( "Libraries/org/x.jar", "jar" );
+        entries.put( "runtime/java.exe", "exe" );
+        entries.put( "config/kept.cfg", "kept" );
+        File zip = createZip( "launcher-owned.zip", entries );
+        Path dest = Files.createDirectory( tempDir.resolve( "extract-root-7" ) );
+        try ( ZipFile zf = new ZipFile( zip ) ) {
+            invokeExtractZipContents( zf, dest );
+        }
+        assertFalse( Files.exists( dest.resolve( ".verify_state.json" ) ) );
+        assertFalse( Files.exists( dest.resolve( ".audit_log" ) ) );
+        assertFalse( Files.exists( dest.resolve( "bin" ) ) );
+        assertFalse( Files.exists( dest.resolve( "Libraries" ) ) );
+        assertFalse( Files.exists( dest.resolve( "runtime" ) ) );
+        assertEquals( "kept", Files.readString( dest.resolve( "config/kept.cfg" ) ) );
     }
 
     // ===================================================================

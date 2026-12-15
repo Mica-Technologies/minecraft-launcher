@@ -62,19 +62,22 @@
     <!-- Row 1: Announcement banner (below the navbar). HBox wrapper so the
          banner can host a ✕ close button alongside the text. Clicking ✕ hides
          the banner for the rest of the session (AnnouncementManager.dismissAnnouncementForSession);
-         the banner returns on the next launcher start. -->
-    <HBox fx:id="announcementBar" alignment="CENTER" maxWidth="Infinity"
-          managed="false" minHeight="0.0" styleClass="banner-announcement" visible="false"
-          GridPane.rowIndex="1">
-        <padding><Insets left="12.0" right="4.0"/></padding>
-        <Label fx:id="announcement" alignment="CENTER" maxWidth="Infinity" minHeight="0.0"
-               textAlignment="CENTER" text="--" wrapText="true" HBox.hgrow="ALWAYS">
-            <graphic><SVGPath styleClass="bannerIcon"><content><LauncherIcons fx:constant="ANNOUNCEMENT"/></content></SVGPath></graphic>
-        </Label>
-        <Label fx:id="announcementClose" styleClass="bannerCloseBtn" accessibleText="%banner.dismiss">
-            <graphic><SVGPath styleClass="bannerCloseGlyph"><content><LauncherIcons fx:constant="CLOSE"/></content></SVGPath></graphic>
-        </Label>
-    </HBox>
+         the banner returns on the next launcher start.
+         The VBox stacks the end-of-life banner (EndOfLifeBanner, added in code, no ✕)
+         above it. -->
+    <VBox fx:id="bannerStack" maxWidth="Infinity" minHeight="0.0" GridPane.rowIndex="1">
+        <HBox fx:id="announcementBar" alignment="CENTER" maxWidth="Infinity"
+              managed="false" minHeight="0.0" styleClass="banner-announcement" visible="false">
+            <padding><Insets left="12.0" right="4.0"/></padding>
+            <Label fx:id="announcement" alignment="CENTER" maxWidth="Infinity" minHeight="0.0"
+                   textAlignment="CENTER" text="--" wrapText="true" HBox.hgrow="ALWAYS">
+                <graphic><SVGPath styleClass="bannerIcon"><content><LauncherIcons fx:constant="ANNOUNCEMENT"/></content></SVGPath></graphic>
+            </Label>
+            <Label fx:id="announcementClose" styleClass="bannerCloseBtn" accessibleText="%banner.dismiss">
+                <graphic><SVGPath styleClass="bannerCloseGlyph"><content><LauncherIcons fx:constant="CLOSE"/></content></SVGPath></graphic>
+            </Label>
+        </HBox>
+    </VBox>
 
     <!-- Row 0: Top navigation bar -->
     <HBox alignment="CENTER_LEFT" spacing="12.0" styleClass="navBar">

@@ -130,6 +130,11 @@ public class MCLauncherGameLibraryGui extends MCLauncherAbstractGui
     // ===== FXML — announcement banner =====
     @SuppressWarnings( "unused" ) @FXML Label announcement;
     @SuppressWarnings( "unused" ) @FXML RowConstraints announcementRow;
+    @SuppressWarnings( "unused" ) @FXML javafx.scene.layout.VBox bannerStack;
+
+    /** End-of-life banner at the top of {@link #bannerStack}. */
+    private EndOfLifeBanner endOfLifeBanner;
+
     @SuppressWarnings( "unused" ) @FXML Label helpBtn;
     @SuppressWarnings( "unused" ) @FXML Label offlineLabel;
 
@@ -254,6 +259,27 @@ public class MCLauncherGameLibraryGui extends MCLauncherAbstractGui
     HelpTopic getHelpTopic() { return HelpTopic.BROWSE_LIBRARY; }
 
     /**
+     * Shows the end-of-life banner and the announcement banner (the edit-modpacks announcement text,
+     * since this screen takes over that role) from the current announcement values, and sizes their
+     * row. Safe to call again on the JavaFX thread.
+     */
+    private void applyAnnouncementBanners()
+    {
+        if ( endOfLifeBanner != null ) {
+            endOfLifeBanner.refresh();
+        }
+        String announcementText = AnnouncementManager.getAnnouncementModpacksEdit();
+        boolean shown = announcementText != null && !announcementText.isEmpty();
+        double height = shown ? 40 : 0;
+        announcement.setText( shown ? announcementText : "" );
+        announcement.setVisible( shown );
+        announcement.setMinHeight( height );
+        announcement.setPrefHeight( height );
+        announcement.setMaxHeight( height );
+        EndOfLifeBanner.sizeRow( endOfLifeBanner, announcementRow, width -> height );
+    }
+
+    /**
      * {@inheritDoc}
      *
      * <p>Wires up every interactive control on the Browse screen: the type / status / sort
@@ -272,27 +298,11 @@ public class MCLauncherGameLibraryGui extends MCLauncherAbstractGui
             LauncherCore.closeApp();
         } );
 
-        // Announcement banner — reuse the edit-modpacks announcement text since this screen
-        // takes over its role.
-        String announcementText = AnnouncementManager.getAnnouncementModpacksEdit();
-        if ( announcementText != null && !announcementText.isEmpty() ) {
-            announcement.setText( announcementText );
-            announcement.setMinHeight( 40 );
-            announcement.setPrefHeight( 40 );
-            announcement.setMaxHeight( 40 );
-            announcementRow.setMinHeight( 40 );
-            announcementRow.setPrefHeight( 40 );
-            announcementRow.setMaxHeight( 40 );
-        }
-        else {
-            announcement.setText( "" );
-            announcement.setMinHeight( 0 );
-            announcement.setPrefHeight( 0 );
-            announcement.setMaxHeight( 0 );
-            announcementRow.setMinHeight( 0 );
-            announcementRow.setPrefHeight( 0 );
-            announcementRow.setMaxHeight( 0 );
-        }
+        // Banners: the end-of-life notice above the announcement, re-rendered once the
+        // background announcement check settles.
+        endOfLifeBanner = EndOfLifeBanner.attach( bannerStack );
+        applyAnnouncementBanners();
+        EndOfLifeBanner.whenAnnouncementsChecked( this::applyAnnouncementBanners );
 
         // Filters
         typeFilter.setConverter( FilterOptionLabels.converter( FilterOptionLabels.TYPE ) );
@@ -2710,7 +2720,7 @@ public class MCLauncherGameLibraryGui extends MCLauncherAbstractGui
             if ( entry.kind == LibraryEntry.Kind.MODPACK_AVAILABLE && entry.pack != null ) {
                 String url = entry.pack.getPackLogoURL();
                 if ( url != null && !url.isBlank() ) {
-                    return ModpackImageResolver.loadLogo( url );
+                    return ModpackImageResolver.loadPackLogo( url );
                 }
             }
             if ( entry.kind == LibraryEntry.Kind.VANILLA_INSTALLED

@@ -27,8 +27,34 @@ public class Results {
      * @param stage2Detections List of detections for stage 2.
      */
     public Results(List<String> stage1Detections, List<String> stage2Detections) {
+        this(stage1Detections, stage2Detections, List.of());
+    }
+
+    /**
+     * Files or classes that could not be read, so the scan did not cover them.
+     */
+    private final List<String> unreadable;
+
+    /**
+     * Creates results that also list what could not be read.
+     *
+     * @param stage1Detections List of detections for stage 1.
+     * @param stage2Detections List of detections for stage 2.
+     * @param unreadable       jars, or classes as {@code jar!entry}, that could not be read
+     */
+    public Results(List<String> stage1Detections, List<String> stage2Detections, List<String> unreadable) {
         this.stage1Detections = stage1Detections;
         this.stage2Detections = stage2Detections;
+        this.unreadable = unreadable == null ? List.of() : List.copyOf(unreadable);
+    }
+
+    /**
+     * Returns the jars, or classes as {@code jar!entry}, the scan could not read.
+     *
+     * @return never {@code null}
+     */
+    public List<String> getUnreadable() {
+        return unreadable;
     }
 
     /**

@@ -77,6 +77,45 @@ public final class ModpackImageResolver
     }
 
     /**
+     * Loads a logo whose URL a pack supplied, the way {@link #loadLogo} does, but only from
+     * {@code https:} or the launcher's bundled defaults. Anything else ({@code file:}, which on
+     * Windows can name a network share, or plain {@code http:}) is not loaded.
+     *
+     * @param url the pack's logo URL
+     *
+     * @return the loading image, or {@code null} when the URL is not allowed
+     *
+     * @since 2026.12
+     */
+    static Image loadPackLogo( String url )
+    {
+        return isAllowedPackImageUrl( url ) ? loadLogo( url ) : null;
+    }
+
+    /**
+     * Whether a pack-supplied image URL may be loaded: {@code https:}, or one of the
+     * launcher's bundled default images. The same rule the image cache applies.
+     *
+     * @param url the URL from a pack manifest
+     *
+     * @return {@code true} when the URL may be loaded
+     *
+     * @since 2026.12
+     */
+    static boolean isAllowedPackImageUrl( String url )
+    {
+        if ( url == null || url.isBlank() ) {
+            return false;
+        }
+        if ( url.equals( com.micatechnologies.minecraft.launcher.consts.ModPackConstants.MODPACK_DEFAULT_LOGO_URL )
+                || url.equals( com.micatechnologies.minecraft.launcher.consts.ModPackConstants.MODPACK_DEFAULT_BG_URL ) ) {
+            return true;
+        }
+        int colon = url.indexOf( ':' );
+        return colon > 0 && "https".equalsIgnoreCase( url.substring( 0, colon ) );
+    }
+
+    /**
      * Returns the pack's logo as a JavaFX {@link Image} loaded from the on-disk
      * cache. Returns {@code null} when the pack doesn't have a logo path or the
      * file isn't yet on disk — caller can decide whether to fall back to a

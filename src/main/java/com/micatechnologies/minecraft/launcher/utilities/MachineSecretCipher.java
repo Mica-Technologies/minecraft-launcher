@@ -325,8 +325,8 @@ public final class MachineSecretCipher
                 byte[] fresh = new byte[ INSTALL_SECRET_BYTES ];
                 new SecureRandom().nextBytes( fresh );
                 Files.createDirectories( secretPath.getParent() );
-                Files.write( secretPath, fresh );
-                FilePermissions.applyOwnerOnly( secretPath );
+                FilePermissions.restrictDirectoryOnPosix( secretPath.getParent() );
+                FilePermissions.writeOwnerOnly( secretPath, fresh );
                 cachedInstallSecret = bytesToHex( fresh );
                 return cachedInstallSecret;
             }
@@ -356,6 +356,61 @@ public final class MachineSecretCipher
         user = System.getenv( "USERNAME" );
         if ( user != null && !user.isEmpty() ) return user;
         return System.getProperty( "user.name", "" );
+    }
+
+    /**
+     * Computes an authentication code over data with a key derived from this install's secret
+     * ({@code machine-key.bin}): {@code HMAC-SHA256(HMAC-SHA256(secret bytes, context), data)},
+     * lower-case hex. Settings that must not be changed from outside the launcher store this
+     * beside their value; a different {@code context} per setting keeps the codes apart.
+     *
+     * @param context names what the code is for, e.g. {@code mmcl-mcp-policy-v1}
+     * @param data    the bytes to authenticate
+     *
+     * @return the code, lower-case hex
+     *
+     * @since 2026.12
+     */
+    public static String installSecretMac( String context, byte[] data )
+    {
+        return macWithSecret( hexToBytes( getOrCreateInstallSecret() ), context, data );
+    }
+
+    /**
+     * {@link #installSecretMac} with the secret passed in, for tests and for checking the
+     * derivation against the other launcher.
+     *
+     * @param secret  the install secret's raw bytes
+     * @param context names what the code is for
+     * @param data    the bytes to authenticate
+     *
+     * @return the code, lower-case hex
+     */
+    static String macWithSecret( byte[] secret, String context, byte[] data )
+    {
+        try {
+            javax.crypto.Mac derive = javax.crypto.Mac.getInstance( "HmacSHA256" );
+            derive.init( new SecretKeySpec( secret, "HmacSHA256" ) );
+            byte[] key = derive.doFinal( context.getBytes( StandardCharsets.UTF_8 ) );
+            javax.crypto.Mac mac = javax.crypto.Mac.getInstance( "HmacSHA256" );
+            mac.init( new SecretKeySpec( key, "HmacSHA256" ) );
+            return bytesToHex( mac.doFinal( data ) );
+        }
+        catch ( java.security.GeneralSecurityException e ) {
+            throw new IllegalStateException( "HmacSHA256 is unavailable", e );
+        }
+    }
+
+    /**
+     * Converts a hex string to bytes.
+     *
+     * @param hex the hex text, even length
+     *
+     * @return the bytes
+     */
+    private static byte[] hexToBytes( String hex )
+    {
+        return java.util.HexFormat.of().parseHex( hex );
     }
 
     /**

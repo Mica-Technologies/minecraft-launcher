@@ -643,6 +643,80 @@ class SupplementalScannerTest
                 "a legitimate (non-protected) caller-supplied exclusion must still be honored" );
     }
 
+    @Test
+    void scanJar_flagsAWebhookInAJarInsideTheJar( @TempDir Path tmp ) throws IOException
+    {
+        String webhook = "https://discord.com/api/webhooks/111111111111111111/AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
+        byte[] inner = me.cortex.jarscanner.NestedArchiveScanTest.zip( "com/evil/Stealer.class",
+                classWithLdcString( "com/evil/Stealer", webhook ) );
+        Path jarPath = buildJar( tmp, "mod.jar", Map.of( "META-INF/jarjar/lib.jar", inner ) );
+
+        List< SupplementalScanner.Finding > findings = scan( jarPath );
+        assertEquals( 1, findings.size(), findings.toString() );
+        assertEquals( SupplementalScanner.Kind.DISCORD_WEBHOOK_URL, findings.get( 0 ).kind() );
+        assertEquals( SupplementalScanner.Severity.HIGH, findings.get( 0 ).severity() );
+    }
+
+    @Test
+    void scanJar_namesAnExecutableInsideANestedJarByItsPath( @TempDir Path tmp ) throws IOException
+    {
+        byte[] inner = me.cortex.jarscanner.NestedArchiveScanTest.zip( "run.exe", new byte[] { 0x4d, 0x5a } );
+        Path jarPath = buildJar( tmp, "mod.jar", Map.of( "META-INF/jars/lib.jar", inner ) );
+
+        List< SupplementalScanner.Finding > findings = scan( jarPath );
+        assertEquals( 1, findings.size(), findings.toString() );
+        assertEquals( SupplementalScanner.Kind.EMBEDDED_EXECUTABLE, findings.get( 0 ).kind() );
+        assertEquals( "META-INF/jars/lib.jar!run.exe", findings.get( 0 ).locator() );
+    }
+
+    @Test
+    void scanJar_flagsArchivesNestedTooDeeply( @TempDir Path tmp ) throws IOException
+    {
+        byte[] data = me.cortex.jarscanner.NestedArchiveScanTest.zip( "a.txt", new byte[] { 1 } );
+        for ( int i = 0; i < me.cortex.jarscanner.NestedArchives.MAX_DEPTH; i++ ) {
+            data = me.cortex.jarscanner.NestedArchiveScanTest.zip( "l" + i + ".jar", data );
+        }
+        Path jarPath = buildJar( tmp, "mod.jar", Map.of( "top.jar", data ) );
+
+        List< SupplementalScanner.Finding > findings = scan( jarPath );
+        assertEquals( 1, findings.size(), findings.toString() );
+        assertEquals( SupplementalScanner.Kind.NESTED_ARCHIVE_NOT_SCANNED, findings.get( 0 ).kind() );
+        assertEquals( SupplementalScanner.Severity.HIGH, findings.get( 0 ).severity() );
+    }
+
+    @Test
+    void scanJar_findsAWebhookInANestedJarWithJunkInFront( @TempDir Path tmp ) throws IOException
+    {
+        String webhook = "https://discord.com/api/webhooks/111111111111111111/AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
+        byte[] zipped = me.cortex.jarscanner.NestedArchiveScanTest.zip( "com/evil/Stealer.class",
+                classWithLdcString( "com/evil/Stealer", webhook ) );
+        byte[] inner = new byte[ zipped.length + 1 ];
+        System.arraycopy( zipped, 0, inner, 1, zipped.length );
+        Path jarPath = buildJar( tmp, "mod.jar", Map.of( "META-INF/jarjar/lib.jar", inner ) );
+
+        List< SupplementalScanner.Finding > findings = scan( jarPath );
+        assertEquals( 1, findings.size(), findings.toString() );
+        assertEquals( SupplementalScanner.Kind.DISCORD_WEBHOOK_URL, findings.get( 0 ).kind() );
+    }
+
+    @Test
+    void scanJar_flagsANestedArchiveThatIsNotAnArchive( @TempDir Path tmp ) throws IOException
+    {
+        Path jarPath = buildJar( tmp, "mod.jar", Map.of( "META-INF/jars/lib.jar", new byte[] { 1, 2, 3 } ) );
+        List< SupplementalScanner.Finding > findings = scan( jarPath );
+        assertEquals( 1, findings.size(), findings.toString() );
+        assertEquals( SupplementalScanner.Kind.NESTED_ARCHIVE_NOT_SCANNED, findings.get( 0 ).kind() );
+    }
+
+    @Test
+    void scanJar_leavesACleanNestedJarAlone( @TempDir Path tmp ) throws IOException
+    {
+        byte[] inner = me.cortex.jarscanner.NestedArchiveScanTest.zip( "com/ok/Fine.class",
+                classWithLdcString( "com/ok/Fine", "hello" ) );
+        Path jarPath = buildJar( tmp, "mod.jar", Map.of( "META-INF/jarjar/lib.jar", inner ) );
+        assertTrue( scan( jarPath ).isEmpty() );
+    }
+
     // ------------------------------------------------------------------
     // test fixtures
     // ------------------------------------------------------------------

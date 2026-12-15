@@ -499,6 +499,18 @@ class GameModPackFileSync
 
         // Update each initial file if necessary
         for ( GameAsset initFile : metadata.packInitialFiles ) {
+            // Initial files land in the pack root itself, beside the launcher's own sidecars
+            // and the folders it fills from Mojang and the loader. Those names are not the
+            // pack's to write: skip the entry rather than fail the launch.
+            if ( !PackPathPolicy.isPackWritable( initFile.getLocalFilePath() ) ) {
+                Logger.logWarningSilent( LocalizationManager.format(
+                        "log.gameModPackFileSync.initialFileRefused", initFile.getLocalFilePath() ) );
+                if ( progressProvider != null ) {
+                    progressProvider.submitProgress( null,
+                                                     ( 100.0 / ( double ) metadata.packInitialFiles.size() ) );
+                }
+                continue;
+            }
             initFile.setLocalPathPrefix( initFilesLocalPathPrefix );
             if ( downloadTracker != null ) {
                 initFile.setDownloadTracker( downloadTracker );

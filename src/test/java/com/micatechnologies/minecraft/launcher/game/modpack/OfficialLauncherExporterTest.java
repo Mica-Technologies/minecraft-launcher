@@ -91,6 +91,20 @@ class OfficialLauncherExporterTest
     }
 
     @Test
+    void sanitizeFolderNameNeverNamesTheCurrentOrParentFolder()
+    {
+        assertEquals( "modpack", OfficialLauncherExporter.sanitizeFolderName( "." ) );
+        assertEquals( "modpack", OfficialLauncherExporter.sanitizeFolderName( ".." ) );
+        assertEquals( "modpack", OfficialLauncherExporter.sanitizeFolderName( " . . . " ) );
+        // Cut at 80 characters, the rest of a long name must not leave ".." behind.
+        String padded = ".." + " ".repeat( 78 ) + "tail (Mica)";
+        assertEquals( "modpack", OfficialLauncherExporter.sanitizeFolderName( padded ) );
+        // Windows drops trailing dots and spaces, so the folder name does too.
+        assertEquals( "Pack", OfficialLauncherExporter.sanitizeFolderName( "Pack. . " ) );
+        assertEquals( "..Pack", OfficialLauncherExporter.sanitizeFolderName( "..Pack" ) );
+    }
+
+    @Test
     void sanitizeFolderNameTrimsLongNames()
     {
         String veryLong = "a".repeat( 200 );

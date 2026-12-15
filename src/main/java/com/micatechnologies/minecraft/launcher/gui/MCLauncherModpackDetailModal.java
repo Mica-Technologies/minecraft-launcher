@@ -1608,8 +1608,8 @@ public class MCLauncherModpackDetailModal extends StackPane
                 javafx.scene.control.Alert.AlertType.CONFIRMATION );
         chooser.setTitle( com.micatechnologies.minecraft.launcher.consts.localization.LocalizationManager.get(
                 "detailModal.exportPack.label" ) );
-        chooser.setHeaderText( pack.getFriendlyName() != null
-                                        ? pack.getFriendlyName() : pack.getPackName() );
+        chooser.setHeaderText( GUIUtilities.sanitizeDialogHeader(
+                pack.getFriendlyName() != null ? pack.getFriendlyName() : pack.getPackName() ) );
 
         // Build the body text dynamically — explain what each option does
         // and which one is "recommended" for this pack so the user picks
@@ -1740,8 +1740,8 @@ public class MCLauncherModpackDetailModal extends StackPane
                 javafx.scene.control.Alert.AlertType.CONFIRMATION );
         prompt.setTitle( com.micatechnologies.minecraft.launcher.consts.localization.LocalizationManager.get(
                 "detailModal.exportPack.dialogTitle" ) );
-        prompt.setHeaderText( pack.getFriendlyName() != null
-                                       ? pack.getFriendlyName() : pack.getPackName() );
+        prompt.setHeaderText( GUIUtilities.sanitizeDialogHeader(
+                pack.getFriendlyName() != null ? pack.getFriendlyName() : pack.getPackName() ) );
         prompt.setContentText( com.micatechnologies.minecraft.launcher.consts.localization.LocalizationManager.get(
                 "detailModal.exportPack.dialogPrompt" ) );
         javafx.scene.control.CheckBox worldsToggle = new javafx.scene.control.CheckBox(

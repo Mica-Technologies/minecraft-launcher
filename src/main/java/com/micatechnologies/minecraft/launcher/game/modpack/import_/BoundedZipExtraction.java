@@ -66,6 +66,29 @@ final class BoundedZipExtraction
      *
      * @throws IOException if either cap is exceeded (or on I/O error)
      */
+    /** Largest manifest or marker text read from an imported archive (50 MiB). */
+    static final int MAX_TEXT_BYTES = 50 * 1024 * 1024;
+
+    /**
+     * Reads an archive entry into memory, failing once it passes {@code max} bytes, whatever
+     * size the entry declares.
+     *
+     * @param in  the entry
+     * @param max the most bytes to read
+     *
+     * @return its bytes
+     *
+     * @throws IOException when it is larger than {@code max}
+     */
+    static byte[] readCapped( InputStream in, int max ) throws IOException
+    {
+        byte[] bytes = in.readNBytes( max );
+        if ( in.read() != -1 ) {
+            throw new IOException( "Archive entry larger than " + max + " bytes" );
+        }
+        return bytes;
+    }
+
     static long copyCapped( InputStream in, Path target, long remainingTotal ) throws IOException
     {
         byte[] buf = new byte[ 64 * 1024 ];

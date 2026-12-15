@@ -257,7 +257,10 @@ public final class AccountManager
         for ( AccountStore.Entry entry : store.list() ) {
             Session session = new Session( entry.uuid() );
             session.remembered = true;
-            session.user = store.readCachedUser( entry.uuid() );
+            // A cached user is only this folder's identity when it names this folder's account.
+            User cachedUser = store.readCachedUser( entry.uuid() );
+            session.user = ( cachedUser != null && entry.uuid().equals( cachedUser.uuid() ) ) ? cachedUser : null;
+            registerTokenForRedaction( session.user );
             session.renewedAtMs = store.readRenewalMs( entry.uuid() );
             session.lastUsedMs = entry.lastUsedMs();
             session.displayName = session.user != null ? session.user.name() : entry.displayName();
@@ -285,7 +288,7 @@ public final class AccountManager
         if ( !Files.isRegularFile( legacyAuth ) ) {
             return null;
         }
-        byte[] authFile = AccountStore.readAuthFileAt( legacyAuth, cipher );
+        byte[] authFile = AccountStore.readAuthFileAt( legacyAuth, cipher, true );
         if ( authFile == null ) {
             // Unreadable here (another machine, or corrupt): it can never be used, so it is
             // dropped rather than migrated. The user signs in again, exactly as before.
@@ -559,6 +562,7 @@ public final class AccountManager
             long now = clock.getAsLong();
             Session session = sessions.computeIfAbsent( user.uuid(), Session::new );
             session.user = user;
+            registerTokenForRedaction( user );
             session.displayName = user.name();
             session.renewedAtMs = now;
             session.lastUsedMs = now;
@@ -575,6 +579,9 @@ public final class AccountManager
                     Logger.logErrorAsync( LocalizationManager.format( "log.accountStore.persistFailed", e.getMessage() ) );
                     session.remembered = false;
                     session.memoryAuthFile = gzippedAuthFile;
+                    // Do not leave a half-written account (its refresh token is written first)
+                    // that would come back signed in at the next start.
+                    store.remove( user.uuid() );
                 }
             }
             else {
@@ -608,9 +615,9 @@ public final class AccountManager
             if ( session == null ) {
                 return false;
             }
-            if ( session.remembered ) {
-                store.remove( uuid );
-            }
+            // Always clear the folder: a save that failed part-way may have left the refresh
+            // token on disk for an account marked not remembered.
+            store.remove( uuid );
             if ( uuid.equals( defaultUuid ) ) {
                 List< Session > rest = byRecentUse();
                 defaultUuid = rest.isEmpty() ? null : rest.get( 0 ).uuid;
@@ -772,6 +779,7 @@ public final class AccountManager
                 if ( renewal != null ) {
                     long now = clock.getAsLong();
                     session.user = renewal.user();
+                    registerTokenForRedaction( renewal.user() );
                     session.displayName = renewal.user().name();
                     session.renewedAtMs = now;
                     session.status = Status.READY;
@@ -834,6 +842,14 @@ public final class AccountManager
         List< Session > list = new ArrayList<>( sessions.values() );
         list.sort( Comparator.comparingLong( ( Session s ) -> s.lastUsedMs ).reversed() );
         return list;
+    }
+
+    /** Makes the logs redact an account's access token wherever it appears. */
+    private static void registerTokenForRedaction( User user )
+    {
+        if ( user != null ) {
+            com.micatechnologies.minecraft.launcher.utilities.SensitiveDataRedactor.registerSecret( user.accessToken() );
+        }
     }
 
     /**

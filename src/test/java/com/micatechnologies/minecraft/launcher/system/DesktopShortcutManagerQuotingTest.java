@@ -130,21 +130,74 @@ class DesktopShortcutManagerQuotingTest
     {
         // ", `, $, \  each get a leading backslash per the Desktop Entry Specification.
         String input = "a\"b`c$d\\e";
-        assertEquals( "\"a\\\"b\\`c\\$d\\\\e\"", DesktopShortcutManager.desktopExecQuote( input ) );
+        // Quoting adds one backslash, the key file's string escape doubles it.
+        assertEquals( "\"a\\\\\"b\\\\`c\\\\$d\\\\\\\\e\"", DesktopShortcutManager.desktopExecQuote( input ) );
     }
 
     @Test
     void desktopExecQuoteNeutralizesCommandSubstitutionAttempt()
     {
         String malicious = "$(rm -rf ~)";
-        assertEquals( "\"\\$(rm -rf ~)\"", DesktopShortcutManager.desktopExecQuote( malicious ) );
+        assertEquals( "\"\\\\$(rm -rf ~)\"", DesktopShortcutManager.desktopExecQuote( malicious ) );
+    }
+
+    @Test
+    void desktopExecQuoteDoublesPercentSoNoFieldCodeIsExpanded()
+    {
+        assertEquals( "\"a%%cb\"", DesktopShortcutManager.desktopExecQuote( "a%cb" ) );
+        assertEquals( "\"%%%%u\"", DesktopShortcutManager.desktopExecQuote( "%%u" ) );
+    }
+
+    @Test
+    void desktopExecQuoteDropsLineBreaks()
+    {
+        assertEquals( "\"ab[Desktop Action x]\"",
+                      DesktopShortcutManager.desktopExecQuote( "a\nb\r\n[Desktop Action x]" ) );
+    }
+
+    @Test
+    void desktopExecQuoteRoundTripsThroughBothEscapeLayers()
+    {
+        String input = "a\"b`c$d\\e%f g";
+        String quoted = DesktopShortcutManager.desktopExecQuote( input );
+        assertEquals( input, unquoteExecArgument( quoted ) );
+    }
+
+    /** Undoes the layers in the order a desktop environment does: string escapes, %% , quoting. */
+    private static String unquoteExecArgument( String value )
+    {
+        StringBuilder str = new StringBuilder();
+        for ( int i = 0; i < value.length(); i++ ) {
+            char c = value.charAt( i );
+            if ( c == '\\' && i + 1 < value.length() && value.charAt( i + 1 ) == '\\' ) {
+                str.append( '\\' );
+                i++;
+            }
+            else {
+                str.append( c );
+            }
+        }
+        String noField = str.toString().replace( "%%", "%" );
+        assertEquals( '"', noField.charAt( 0 ) );
+        assertEquals( '"', noField.charAt( noField.length() - 1 ) );
+        StringBuilder out = new StringBuilder();
+        for ( int i = 1; i < noField.length() - 1; i++ ) {
+            char c = noField.charAt( i );
+            if ( c == '\\' ) {
+                out.append( noField.charAt( ++i ) );
+            }
+            else {
+                out.append( c );
+            }
+        }
+        return out.toString();
     }
 
     @Test
     void desktopExecQuoteNeutralizesBacktickInjectionAttempt()
     {
         String malicious = "`rm -rf ~`";
-        assertEquals( "\"\\`rm -rf ~\\`\"", DesktopShortcutManager.desktopExecQuote( malicious ) );
+        assertEquals( "\"\\\\`rm -rf ~\\\\`\"", DesktopShortcutManager.desktopExecQuote( malicious ) );
     }
 
     // =================================================================== windowsCmdQuote

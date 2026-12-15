@@ -119,4 +119,40 @@ class FilePermissionsTest
         Set< PosixFilePermission > perms = Files.getPosixFilePermissions( file );
         assertEquals( Set.of( PosixFilePermission.OWNER_READ, PosixFilePermission.OWNER_WRITE ), perms );
     }
+
+    @Test
+    void aSecretFileIsWrittenAndReplacesWhateverWasThere( @TempDir Path dir ) throws Exception
+    {
+        Path f = dir.resolve( "token.tmp" );
+        Files.writeString( f, "stale and longer than the new contents" );
+        FilePermissions.writeOwnerOnly( f, "new".getBytes( java.nio.charset.StandardCharsets.UTF_8 ) );
+        assertEquals( "new", Files.readString( f ) );
+    }
+
+    @Test
+    void aSecretFileIsOwnerOnlyFromCreationOnPosix( @TempDir Path dir ) throws Exception
+    {
+        assumeTrue( FileSystems.getDefault().supportedFileAttributeViews().contains( "posix" ) );
+        Path f = dir.resolve( "secret" );
+        FilePermissions.createOwnerOnly( f );
+        assertEquals( Set.of( PosixFilePermission.OWNER_READ, PosixFilePermission.OWNER_WRITE ),
+                      Files.getPosixFilePermissions( f ) );
+    }
+
+    @Test
+    void aPlantedLinkIsReplacedNotFollowed( @TempDir Path dir ) throws Exception
+    {
+        Path target = dir.resolve( "elsewhere" );
+        Files.writeString( target, "keep" );
+        Path link = dir.resolve( "config.tmp" );
+        try {
+            Files.createSymbolicLink( link, target );
+        }
+        catch ( UnsupportedOperationException | java.io.IOException | SecurityException noLinks ) {
+            assumeTrue( false, "symbolic links are not available here" );
+        }
+        FilePermissions.writeOwnerOnly( link, "secret".getBytes( java.nio.charset.StandardCharsets.UTF_8 ) );
+        assertEquals( "keep", Files.readString( target ) );
+        org.junit.jupiter.api.Assertions.assertFalse( Files.isSymbolicLink( link ) );
+    }
 }

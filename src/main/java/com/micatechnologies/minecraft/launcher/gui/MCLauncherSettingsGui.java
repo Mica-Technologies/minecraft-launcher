@@ -756,6 +756,9 @@ public class MCLauncherSettingsGui extends MCLauncherAbstractGui
     boolean scanning         = false;
     /** {@code true} when the user cancelled the in-progress scan; consumed in the result summary. */
     boolean scanningCanceled = false;
+
+    /** The thread running the folder scan started from this screen, so Cancel stops only it. */
+    private volatile Thread scanThread;
     /** The folder targeted by the security scan; defaults to the launcher data directory. */
     File    scanFolder       = null;
 
@@ -1083,7 +1086,15 @@ public class MCLauncherSettingsGui extends MCLauncherAbstractGui
             java.io.File file = fileChooser.showOpenDialog( stage );
             if ( file != null ) {
                 SystemUtilities.spawnNewTask( () -> {
-                    boolean ok = ConfigManager.importConfig( file );
+                    // Nothing applies until the user has seen every change the file would make.
+                    com.micatechnologies.minecraft.launcher.config.SettingsTransfer.Plan plan =
+                            ConfigManager.planImport( file );
+                    boolean ok = plan != null && confirmSettingsImport( plan )
+                            && ConfigManager.applyImport( plan );
+                    if ( plan != null && !ok ) {
+                        // Declined, or nothing to change: leave the button as it was.
+                        return;
+                    }
                     GUIUtilities.JFXPlatformRun( () -> {
                         if ( ok ) {
                             importSettingsBtn.setText( LocalizationManager.get( "settings.importBtn.success" ) );
@@ -1503,8 +1514,11 @@ public class MCLauncherSettingsGui extends MCLauncherAbstractGui
         } );
         scanBtn.setOnAction( actionEvent -> {
             if ( scanning ) {
-                Main.cancelScanIfRunning();
                 scanningCanceled = true;
+                Thread running = scanThread;
+                if ( running != null ) {
+                    Main.cancelScansStartedBy( running );
+                }
             }
             else {
                 if ( scanFolder != null ) {
@@ -1522,6 +1536,7 @@ public class MCLauncherSettingsGui extends MCLauncherAbstractGui
 
                         // Run scan
                         scanning = true;
+                        scanThread = Thread.currentThread();
                         try {
                             GUIUtilities.JFXPlatformRun( () -> scanProgressBar.setProgress( 0.0 ) );
                             scanSelectedFolder();
@@ -1534,6 +1549,7 @@ public class MCLauncherSettingsGui extends MCLauncherAbstractGui
                             Logger.logThrowable( e );
                         }
                         scanning = false;
+                        scanThread = null;
 
                         // Restore GUI
                         GUIUtilities.JFXPlatformRun( () -> {
@@ -2370,8 +2386,19 @@ public class MCLauncherSettingsGui extends MCLauncherAbstractGui
             }
             return progress;
         };
-        Results scanResults = Main.run( scanCoreCount, scanFolder.toPath(), emitWalkErrors, new ArrayList<>(),
-                                        logOutput, progressOutput );
+        Results scanResults;
+        try {
+            scanResults = Main.run( scanCoreCount, scanFolder.toPath(), emitWalkErrors, new ArrayList<>(),
+                                    logOutput, progressOutput );
+        }
+        catch ( InterruptedException e ) {
+            if ( !scanningCanceled ) {
+                throw e;
+            }
+            logOutput.apply( LocalizationManager.get( "settings.scan.canceled" ) );
+            scanningCanceled = false;
+            return;
+        }
 
         // Layer the supplemental heuristics on top so the user-triggered scan
         // surfaces the same broader findings the per-launch scan does. Counted
@@ -2909,6 +2936,48 @@ public class MCLauncherSettingsGui extends MCLauncherAbstractGui
     }
 
     /**
+     * Shows what a settings import would change and asks the user to apply it. Blocks until
+     * answered; call off the JavaFX thread.
+     *
+     * @param plan the import plan
+     *
+     * @return {@code true} when the user chose to apply it; {@code false} when declined, or
+     *         when the file changes nothing (the user is told so)
+     *
+     * @since 2026.12
+     */
+    private boolean confirmSettingsImport( com.micatechnologies.minecraft.launcher.config.SettingsTransfer.Plan plan )
+    {
+        String title = LocalizationManager.get( "settings.fileChooser.importTitle" );
+        StringBuilder body = new StringBuilder();
+        for ( var change : plan.changes() ) {
+            // Values are capped short so every change fits in the dialog: none may be hidden.
+            body.append( LocalizationManager.format( "dialog.settings.import.change", change.key(),
+                    com.micatechnologies.minecraft.launcher.utilities.UntrustedText.singleLine( change.from(), 32 ),
+                    com.micatechnologies.minecraft.launcher.utilities.UntrustedText.singleLine( change.to(), 32 ) ) )
+                .append( '\n' );
+        }
+        if ( !plan.skipped().isEmpty() ) {
+            body.append( '\n' ).append( LocalizationManager.format( "dialog.settings.import.skipped",
+                                                                     plan.skipped().size() ) );
+        }
+        if ( !plan.changesAnything() ) {
+            GUIUtilities.showQuestionMessageMultiline( title,
+                                                       LocalizationManager.get( "dialog.settings.import.nothing" ),
+                                                       body.toString().strip(),
+                                                       LocalizationManager.get( "dialog.button.ok" ),
+                                                       LocalizationManager.get( "dialog.button.cancel" ), stage );
+            return false;
+        }
+        return GUIUtilities.showQuestionMessageMultiline( title,
+                                                          LocalizationManager.get( "dialog.settings.import.header" ),
+                                                          body.toString().strip(),
+                                                          LocalizationManager.get( "dialog.settings.import.apply" ),
+                                                          LocalizationManager.get( "dialog.button.cancel" ),
+                                                          stage ) == 1;
+    }
+
+    /**
      * Repaints the MCP status line from live server state: the loopback port when running,
      * and how many clients are connected.
      *
@@ -2931,7 +3000,11 @@ public class MCLauncherSettingsGui extends MCLauncherAbstractGui
                                 + LocalizationManager.format( "settings.mcp.status.sessions",
                                                               com.micatechnologies.minecraft.launcher.mcp.McpBootstrap
                                                                       .getSessions().size() )
-                        : LocalizationManager.get( "settings.mcp.status.stopped" );
+                        : com.micatechnologies.minecraft.launcher.mcp.McpBootstrap.getPortConflict() > 0
+                          ? LocalizationManager.format( "settings.mcp.status.portInUse",
+                                                        String.valueOf( com.micatechnologies.minecraft.launcher.mcp
+                                                                                .McpBootstrap.getPortConflict() ) )
+                          : LocalizationManager.get( "settings.mcp.status.stopped" );
         mcpStatusLabel.setText( status );
 
         if ( mcpGrantsLabel != null ) {
@@ -3275,9 +3348,8 @@ public class MCLauncherSettingsGui extends MCLauncherAbstractGui
      * The port a client should actually use: the one the server bound if it is running, and
      * otherwise the configured one.
      *
-     * <p>They differ when the configured port was busy and the server fell back to an
-     * OS-assigned one. Showing the configured port in that case would hand the user a URL that
-     * does not answer.</p>
+     * <p>They differ only when the port setting was changed while the server was running,
+     * until it restarts on the new one.</p>
      *
      * @return the port to display
      */

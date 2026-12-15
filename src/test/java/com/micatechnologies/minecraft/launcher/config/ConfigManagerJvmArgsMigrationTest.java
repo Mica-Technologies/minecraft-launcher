@@ -142,4 +142,17 @@ class ConfigManagerJvmArgsMigrationTest
                       ConfigConstants.JVM_ARGS_VALUE_DEFAULT_PRE_2026_10.replace( "-XX:+DisableExplicitGC",
                                                                                   "-XX:+ExplicitGCInvokesConcurrent" ) );
     }
+
+    @Test
+    void discordInvitesBecomeOptIn()
+    {
+        assertFalse( ConfigConstants.DISCORD_INVITES_ENABLE_DEFAULT );
+        assertTrue( ConfigConstants.CONFIG_VERSION >= 8 );
+        JsonObject config = new JsonObject();
+        config.addProperty( ConfigConstants.DISCORD_INVITES_ENABLE_KEY, true );
+        assertTrue( ConfigManager.migrateDiscordInvitesOff( config ) );
+        assertFalse( config.get( ConfigConstants.DISCORD_INVITES_ENABLE_KEY ).getAsBoolean() );
+        // A fresh config has nothing to switch off, so the step reports no change.
+        assertFalse( ConfigManager.migrateDiscordInvitesOff( new JsonObject() ) );
+    }
 }

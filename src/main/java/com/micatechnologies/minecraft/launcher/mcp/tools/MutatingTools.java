@@ -244,6 +244,10 @@ public final class MutatingTools
         @Override
         public McpRiskClass riskClass() { return McpRiskClass.MUTATING; }
 
+        /** Every install is asked about on its own: a pack brings code that later runs. */
+        @Override
+        public boolean offersSessionGrant() { return false; }
+
         /**
          * Applies the launcher's existing install-source gate before the user is asked.
          * <p>

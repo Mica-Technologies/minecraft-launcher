@@ -250,11 +250,17 @@ public final class ModrinthAddModDialog
             }
             //noinspection ResultOfMethodCallIgnored
             modsDir.mkdirs();
-            String filename = ( file.filename() != null && !file.filename().isBlank() )
-                    ? file.filename()
-                    : file.url().substring( file.url().lastIndexOf( '/' ) + 1 );
+            String filename = com.micatechnologies.minecraft.launcher.game.modpack.import_.ModrinthFileDownload.safeJarName( file.filename() );
+            if ( filename == null ) {
+                filename = com.micatechnologies.minecraft.launcher.game.modpack.import_.ModrinthFileDownload.safeJarName( file.url() );
+            }
+            if ( filename == null ) {
+                throw new java.io.IOException( LocalizationManager.format( "modrinth.error.badName",
+                                                                           String.valueOf( file.filename() ) ) );
+            }
             File dest = new File( modsDir, filename );
-            NetworkUtilities.downloadFileFromURL( new URL( file.url() ), dest );
+            com.micatechnologies.minecraft.launcher.game.modpack.import_.ModrinthFileDownload.download( file.url(), file.sha512(), file.sha1(), dest,
+                    ( u, f ) -> NetworkUtilities.downloadFileFromURL( new URL( u ), f ) );
 
             Platform.runLater( () -> addBtn.setText( LocalizationManager.get( "addMod.added" ) ) );
             NotificationManager.success(

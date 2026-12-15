@@ -259,6 +259,11 @@ public class GameModPack extends GameModPackMetadata
         String type = getModLoaderType();
         String url = getModLoaderURL();
         String hash = getModLoaderHash();
+        // Loader code runs with the user's rights. Without a hash to check it against, it is
+        // taken only from the loaders' own official download hosts.
+        if ( !hasLoaderHash( hash ) && url != null && !url.isBlank() && !isOfficialLoaderUrl( url ) ) {
+            throw new ModpackException( LocalizationManager.format( "modpack.error.loaderNeedsHash", url ) );
+        }
         return switch ( type ) {
             case com.micatechnologies.minecraft.launcher.consts.ModPackConstants.MOD_LOADER_FORGE ->
                     new GameModLoaderForge( url, hash, this );
@@ -272,6 +277,42 @@ public class GameModPack extends GameModPackMetadata
                     "Unsupported modloader type \"" + type + "\" for pack "
                             + getPackName() + " — known types: forge, neoforge, fabric, cleanroom." );
         };
+    }
+
+    /** Whether a loader hash is given (blank and {@code -1} mean none). */
+    static boolean hasLoaderHash( String hash )
+    {
+        return hash != null && !hash.isBlank() && !hash.trim().equals( "-1" );
+    }
+
+    /**
+     * Whether a loader URL is on one of the loaders' official download hosts, over https.
+     *
+     * @param url the loader installer or profile URL
+     *
+     * @return {@code true} for Forge, NeoForge and Fabric's own hosts and Cleanroom's releases
+     *
+     * @since 2026.12
+     */
+    static boolean isOfficialLoaderUrl( String url )
+    {
+        try {
+            java.net.URI uri = new java.net.URI( url );
+            if ( !"https".equalsIgnoreCase( uri.getScheme() ) || uri.getHost() == null || uri.getUserInfo() != null
+                 || ( uri.getPort() != -1 && uri.getPort() != 443 ) ) {
+                return false;
+            }
+            String host = uri.getHost().toLowerCase( java.util.Locale.ROOT );
+            if ( java.util.Set.of( "maven.minecraftforge.net", "maven.neoforged.net", "meta.fabricmc.net",
+                                   "maven.fabricmc.net" ).contains( host ) ) {
+                return true;
+            }
+            String path = uri.getPath() == null ? "" : uri.getPath();
+            return host.equals( "github.com" ) && path.startsWith( "/CleanroomMC/Cleanroom/releases/download/" );
+        }
+        catch ( java.net.URISyntaxException e ) {
+            return false;
+        }
     }
 
     /**
@@ -402,7 +443,7 @@ public class GameModPack extends GameModPackMetadata
      * @throws IOException          if any I/O errors occur while scanning
      * @throws InterruptedException if the current thread is interrupted while scanning
      */
-    public void scanModPackRootFolder() throws ModpackException, IOException, InterruptedException {
+    public boolean scanModPackRootFolder() throws ModpackException, IOException, InterruptedException {
         int halfCoreCount = Runtime.getRuntime().availableProcessors() / 2;
         int scanCoreCount = Math.max( 1, halfCoreCount );
         boolean emitWalkErrors = true;
@@ -423,8 +464,8 @@ public class GameModPack extends GameModPackMetadata
         // root) and disarm the malware scan entirely. Rejected entries are
         // logged by the policy.
         List< String > safeScanExclusions =
-                com.micatechnologies.minecraft.launcher.security.ScanExclusionPolicy.filterUntrusted(
-                        getPackScanExclusions() );
+                com.micatechnologies.minecraft.launcher.security.ScanExclusionPolicy.filterForScan(
+                        Path.of( getPackRootFolder() ), getPackScanExclusions() );
 
         Results scanResults = Main.run( scanCoreCount, Path.of( getPackRootFolder() ), emitWalkErrors,
                                         safeScanExclusions, logOutput, null );
@@ -461,27 +502,42 @@ public class GameModPack extends GameModPackMetadata
         // Nekodetector stage 1 / stage 2 hits are signature-based malware
         // detection and stay unsilenceable — if a real Fractureiser FP ever
         // occurred, the right escape hatch is per-pack ScanFrequency.DISABLED.
+        //
+        // An acknowledgement is the pack author's word, so it silences a finding only for a
+        // pack from a trusted host, or after the user approved that exact finding for this pack.
         List< ScanAcknowledgement > acks = getPackScanAcknowledgements();
-        List< SupplementalScanner.Finding > remainingSupp = new ArrayList<>();
-        for ( SupplementalScanner.Finding f : supplemental ) {
-            ScanAcknowledgement matched = null;
-            for ( ScanAcknowledgement a : acks ) {
-                if ( a != null && a.matches( f ) ) {
-                    matched = a;
-                    break;
+        String packUrl = getManifestUrl();
+        boolean trustedPack = packUrl != null
+                && com.micatechnologies.minecraft.launcher.utilities.LauncherUriHandler.classifyInstallUrl( packUrl )
+                   == com.micatechnologies.minecraft.launcher.utilities.LauncherUriHandler.InstallUrlVerdict.ACCEPT_TRUSTED;
+        ScanAckDecision decision = ScanAckDecision.decide(
+                supplemental, acks, trustedPack,
+                key -> com.micatechnologies.minecraft.launcher.config.ConfigManager.isScanAckApproved( packUrl, key ) );
+        List< SupplementalScanner.Finding > remainingSupp = new ArrayList<>( decision.remaining() );
+        List< ScanAckDecision.Matched > silenced = new ArrayList<>( decision.silenced() );
+        if ( !decision.pending().isEmpty() ) {
+            if ( askToApproveAcknowledgements( decision.pending() ) ) {
+                List< String > keys = new ArrayList<>();
+                for ( ScanAckDecision.Matched m : decision.pending() ) {
+                    keys.add( ScanAckDecision.approvalKey( m.finding() ) );
                 }
-            }
-            if ( matched != null ) {
-                String reasonSuffix = ( matched.reason == null || matched.reason.isBlank() )
-                        ? ""
-                        : LocalizationManager.format( "log.gameModPack.ackReasonSuffix", matched.reason );
-                String line = LocalizationManager.format( "log.gameModPack.acknowledgedFinding", f, reasonSuffix );
-                logOutput.apply( line );
-                Logger.logStd( line );
+                com.micatechnologies.minecraft.launcher.config.ConfigManager.addScanAckApprovals( packUrl, keys );
+                silenced.addAll( decision.pending() );
             }
             else {
-                remainingSupp.add( f );
+                for ( ScanAckDecision.Matched m : decision.pending() ) {
+                    remainingSupp.add( m.finding() );
+                }
             }
+        }
+        for ( ScanAckDecision.Matched m : silenced ) {
+            String reason = m.ack().reason;
+            String reasonSuffix = ( reason == null || reason.isBlank() )
+                    ? ""
+                    : LocalizationManager.format( "log.gameModPack.ackReasonSuffix", reason );
+            String line = LocalizationManager.format( "log.gameModPack.acknowledgedFinding", m.finding(), reasonSuffix );
+            logOutput.apply( line );
+            Logger.logStd( line );
         }
 
         // Per-finding logging + (where applicable) acknowledgement hint for
@@ -534,6 +590,78 @@ public class GameModPack extends GameModPackMetadata
                     new Results( blockingHigh, stage2 ),
                     getPackName(), getPackRootFolder() );
         }
+
+        // Anything the scanner could not read was not scanned. That does not block the launch,
+        // but the scan is incomplete: the caller does not record it, so the next launch scans again.
+        List< String > unreadable = scanResults.getUnreadable();
+        if ( !unreadable.isEmpty() ) {
+            for ( String u : unreadable ) {
+                Logger.logWarningSilent( LocalizationManager.format( "log.gameModPack.scanUnreadable", u ) );
+            }
+            Logger.logWarning( LocalizationManager.format( "log.gameModPack.scanIncomplete",
+                                                           getPackName(), unreadable.size() ) );
+            return false;
+        }
+        return true;
+    }
+
+    /**
+     * Asks the user whether the pack author's acknowledgements may silence these findings.
+     * Only in client mode; with no one to ask (server mode) the answer is no.
+     *
+     * @param pending findings the pack acknowledges that the user has not approved yet
+     *
+     * @return {@code true} when the user allowed them
+     */
+    private boolean askToApproveAcknowledgements( List< ScanAckDecision.Matched > pending )
+    {
+        // No window to ask in (server or terminal mode): the answer is no.
+        if ( !com.micatechnologies.minecraft.launcher.config.GameModeManager.isClient()
+                || com.micatechnologies.minecraft.launcher.tui.TuiMode.isEnabled() ) {
+            return false;
+        }
+        StringBuilder body = new StringBuilder();
+        for ( ScanAckDecision.Matched m : pending ) {
+            String file = m.finding().file() == null ? "" : String.valueOf( m.finding().file().getFileName() );
+            String where = m.finding().locator();
+            if ( where != null && !where.isBlank() ) {
+                file = file + " \u2192 " + where;
+            }
+            String reason = m.ack().reason == null ? "" : m.ack().reason;
+            body.append( LocalizationManager.format( "scan.ack.prompt.item",
+                                                     cleanPackText( file, 200 ),
+                                                     String.valueOf( m.finding().kind() ),
+                                                     cleanPackText( reason, 300 ) ) )
+                .append( "\n" );
+        }
+        int answer = com.micatechnologies.minecraft.launcher.gui.GUIUtilities.showQuestionMessageMultiline(
+                LocalizationManager.get( "scan.ack.prompt.title" ),
+                LocalizationManager.format( "scan.ack.prompt.header", cleanPackText( getPackName(), 80 ) ),
+                body.toString().trim(),
+                LocalizationManager.get( "scan.ack.prompt.allow" ),
+                LocalizationManager.get( "scan.ack.prompt.deny" ),
+                null );
+        return answer == 1;
+    }
+
+    /** Pack-supplied text for a dialog: control and bidi characters removed, length capped. */
+    static String cleanPackText( String text, int max )
+    {
+        if ( text == null ) {
+            return "";
+        }
+        StringBuilder sb = new StringBuilder( Math.min( text.length(), max ) );
+        text.codePoints().forEach( cp -> {
+            boolean control = Character.getType( cp ) == Character.CONTROL || Character.getType( cp ) == Character.FORMAT;
+            if ( !control ) {
+                sb.appendCodePoint( cp );
+            }
+            else if ( cp == '\n' || cp == '\t' || cp == '\r' ) {
+                sb.append( ' ' );
+            }
+        } );
+        String out = sb.toString().trim();
+        return out.length() > max ? out.substring( 0, max ) + "\u2026" : out;
     }
 
     /**

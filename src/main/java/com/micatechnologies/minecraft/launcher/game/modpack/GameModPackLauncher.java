@@ -136,6 +136,13 @@ class GameModPackLauncher
     private Process lastLaunchedProcess = null;
 
     /**
+     * The pack's verify/scan state as it was on disk before this prepare run downloaded
+     * anything. The scan decision uses this copy, never a re-read: files the content sync
+     * writes into the pack root must not be able to vouch for a scan that never ran.
+     */
+    private volatile VerifyState scanStateAtStart = null;
+
+    /**
      * Dedicated daemon pool for the parallel pre-launch I/O branches (modpack
      * content / Forge libs / MC libs + JRE). Those branches block for
      * seconds-to-minutes on HTTP and {@code awaitTermination}; running them on
@@ -325,6 +332,7 @@ class GameModPackLauncher
         // security scan treats the pack as changed. Captured once so the decision and the sidecar
         // written after a successful verify agree even if the player toggles mid-launch.
         final String fingerprint = pack.getVerifyFingerprint();
+        scanStateAtStart = VerifyState.loadForPack( pack );
         final LaunchVerifyMode chosenMode = decideLaunchVerifyMode( fingerprint );
         Logger.logDebug( LocalizationManager.format( "log.gameModPackLauncher.verifyMode", pack.getPackName(), chosenMode ) );
         LaunchPrepareContext prevContext = pack.getPrepareContext();
@@ -427,6 +435,7 @@ class GameModPackLauncher
         LaunchPrepareContext prevContext = pack.getPrepareContext();
         pack.setPrepareContext( LaunchPrepareContext.fullVerify() );
         try {
+            scanStateAtStart = VerifyState.loadForPack( pack );
             final String fingerprint = pack.getVerifyFingerprint();
             buildClasspathInner();
             if ( fingerprint != null ) {
@@ -1094,11 +1103,15 @@ class GameModPackLauncher
         final com.micatechnologies.minecraft.launcher.game.modpack.ScanFrequency effective =
                 com.micatechnologies.minecraft.launcher.config.ConfigManager
                         .effectiveScanFrequencyForPack( pack.getManifestUrl() );
-        final com.micatechnologies.minecraft.launcher.game.modpack.VerifyState lastState =
-                com.micatechnologies.minecraft.launcher.game.modpack.VerifyState.loadForPack( pack );
+        // The state captured before the content sync, not a fresh read (see scanStateAtStart).
+        final com.micatechnologies.minecraft.launcher.game.modpack.VerifyState lastState = scanStateAtStart;
         final String currentManifestSha256 = pack.getVerifyFingerprint();
+        // What is in mods/ now, after the content sync: a jar added without a manifest change
+        // (by hand, or by a mod at run time) makes the scan run even when the frequency would skip.
+        final String modsDigest = com.micatechnologies.minecraft.launcher.game.modpack.VerifyState
+                .modsListingDigest( java.nio.file.Path.of( pack.getPackRootFolder() ) );
         if ( !com.micatechnologies.minecraft.launcher.game.modpack.ScanFrequency.shouldScan(
-                effective, lastState, currentManifestSha256 ) ) {
+                effective, lastState, currentManifestSha256, modsDigest, true ) ) {
             Logger.logDebug( LocalizationManager.format( "log.gameModPackLauncher.skippingScan",
                                      pack.getPackName(), effective.name() ) );
             if ( handle != null ) {
@@ -1135,16 +1148,17 @@ class GameModPackLauncher
             handle.startProgressSection( LocalizationManager.get( "gameModPackLauncher.progress.scanningMalware" ), 10.0 );
         }
         try {
-            pack.scanModPackRootFolder();
+            boolean complete = pack.scanModPackRootFolder();
             // Persist scan tracking so the next launch's shouldScan decision has
             // a real lastScannedAt / lastScannedManifestSha256 to look at.
-            // Read-modify-write to preserve the verify-tracking fields.
-            try {
+            // Read-modify-write to preserve the verify-tracking fields. An incomplete
+            // scan is not recorded, so the next launch scans again.
+            if ( complete ) try {
                 com.micatechnologies.minecraft.launcher.game.modpack.VerifyState existing =
                         com.micatechnologies.minecraft.launcher.game.modpack.VerifyState.loadForPack( pack );
                 com.micatechnologies.minecraft.launcher.game.modpack.VerifyState fresh =
                         com.micatechnologies.minecraft.launcher.game.modpack.VerifyState.successfulScan(
-                                existing, currentManifestSha256 );
+                                existing, currentManifestSha256, modsDigest );
                 com.micatechnologies.minecraft.launcher.game.modpack.VerifyState.saveForPack( pack, fresh );
             }
             catch ( Throwable t ) {
@@ -1947,10 +1961,48 @@ class GameModPackLauncher
             if ( arg == null || arg.indexOf( '$' ) < 0 ) {
                 continue;
             }
-            for ( java.util.Map.Entry< String, String > entry : placeholders.entrySet() ) {
-                arg = arg.replace( entry.getKey(), entry.getValue() );
-            }
-            argv.set( i, arg );
+            argv.set( i, substituteOnce( arg, placeholders ) );
         }
+    }
+
+    /**
+     * Replaces each {@code ${name}} in one argument in a single left-to-right pass. Text that a
+     * substitution inserts is never scanned again, so a value that itself contains a placeholder
+     * (a loader version id, say) stays literal and cannot pull in another value such as a token.
+     * Unknown placeholders are left as they are.
+     *
+     * @param arg          the argument
+     * @param placeholders placeholder (including {@code ${}} and {@code }}) to value
+     *
+     * @return the argument with known placeholders replaced
+     */
+    static String substituteOnce( String arg, java.util.Map< String, String > placeholders )
+    {
+        StringBuilder out = new StringBuilder( arg.length() + 32 );
+        int pos = 0;
+        while ( pos < arg.length() ) {
+            int start = arg.indexOf( "${", pos );
+            if ( start < 0 ) {
+                break;
+            }
+            int end = arg.indexOf( '}', start + 2 );
+            if ( end < 0 ) {
+                break;
+            }
+            String key = arg.substring( start, end + 1 );
+            String value = placeholders.get( key );
+            out.append( arg, pos, start );
+            if ( value != null ) {
+                out.append( value );
+                pos = end + 1;
+            }
+            else {
+                // Not a known placeholder: keep "${" and look for the next one after it.
+                out.append( "${" );
+                pos = start + 2;
+            }
+        }
+        out.append( arg, pos, arg.length() );
+        return out.toString();
     }
 }

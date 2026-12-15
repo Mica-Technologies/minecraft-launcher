@@ -89,7 +89,9 @@ public final class AddAccountDialog
                 return;
             }
             if ( callback.code() == null ) {
-                Logger.logError( LocalizationManager.format( "log.login.msLoginError", callback.error() ) );
+                MicrosoftSignIn.logErrorDetail( callback );
+                Logger.logError( LocalizationManager.format( "log.login.msLoginError",
+                                                             MicrosoftSignIn.errorForDisplay() ) );
                 if ( stage.isShowing() ) {
                     signIn.failAndRetry( "signIn.failed" );
                 }

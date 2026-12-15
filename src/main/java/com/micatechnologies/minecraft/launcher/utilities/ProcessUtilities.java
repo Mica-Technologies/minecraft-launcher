@@ -287,7 +287,7 @@ public class ProcessUtilities
      * <p>Visible to package code mainly for diagnostic / test access — the production
      * caller is {@link #launchCommand} above.
      */
-    static void stripSensitiveEnv( java.util.Map< String, String > env )
+    public static void stripSensitiveEnv( java.util.Map< String, String > env )
     {
         if ( env == null || env.isEmpty() ) {
             return;

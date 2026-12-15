@@ -8,6 +8,6 @@
     "build": "node build-pdf.mjs"
   },
   "dependencies": {
-    "puppeteer-core": "^25.10.0"
+    "puppeteer-core": "^26.1.0"
   }
 }

@@ -352,8 +352,7 @@ public final class ModpackContentBrowser
                                     // latest version's primary download URL the scan resolved.
                                     HBox row = modRows.get( entry.getKey() );
                                     if ( row != null && v.latestDownloadUrl() != null ) {
-                                        addUpdateButton( row, modsDirRef, entry.getKey(),
-                                                         v.latestDownloadUrl(), v.latestVersion(), lbl );
+                                        addUpdateButton( row, modsDirRef, entry.getKey(), v, lbl );
                                     }
                                 }
                                 case UP_TO_DATE -> lbl.setText( LocalizationManager.get(
@@ -527,14 +526,14 @@ public final class ModpackContentBrowser
      * @param row         the mod row to splice the button into
      * @param modsDir     the pack's {@code mods} directory the new jar is downloaded into
      * @param oldJarName  filename of the jar to be replaced
-     * @param downloadUrl primary download URL of the latest version
-     * @param newVersion  version string of the latest version, for status display
+     * @param update      the scan result for the mod: latest version, file URL and hashes
      * @param updateLabel the row's update-status label, updated as the download progresses
      *
      * @since 2026.5
      */
     private static void addUpdateButton( HBox row, File modsDir, String oldJarName,
-                                         String downloadUrl, String newVersion, Label updateLabel )
+                                         com.micatechnologies.minecraft.launcher.game.modpack.ModrinthModUpdateChecker.ModUpdate update,
+                                         Label updateLabel )
     {
         // Idempotent — re-running the scan shouldn't stack multiple Update buttons on a row.
         if ( row.lookup( ".modUpdateApplyBtn" ) != null ) {
@@ -546,8 +545,7 @@ public final class ModpackContentBrowser
         updateBtn.setOnAction( e -> {
             updateBtn.setDisable( true );
             updateLabel.setText( LocalizationManager.get( "detailModal.mods.updating" ) );
-            FxAsyncTask.run( () -> applyModUpdate( modsDir, oldJarName, downloadUrl, newVersion,
-                                                   row, updateBtn, updateLabel ) );
+            FxAsyncTask.run( () -> applyModUpdate( modsDir, oldJarName, update, row, updateBtn, updateLabel ) );
         } );
         // Toggle button is last; insert the Update button immediately before it.
         int insertAt = Math.max( 0, row.getChildren().size() - 1 );
@@ -562,31 +560,27 @@ public final class ModpackContentBrowser
      *
      * @param modsDir     the pack's {@code mods} directory
      * @param oldJarName  filename of the jar being superseded
-     * @param downloadUrl primary download URL of the latest version
-     * @param newVersion  version string of the latest version, for status display
+     * @param update      the scan result for the mod: latest version, file URL and hashes
      * @param row         the mod row being updated
      * @param updateBtn   the Update button, removed on success or re-enabled on failure
      * @param updateLabel the row's update-status label
      *
      * @since 2026.5
      */
-    private static void applyModUpdate( File modsDir, String oldJarName, String downloadUrl,
-                                        String newVersion, HBox row, MFXButton updateBtn,
-                                        Label updateLabel )
+    private static void applyModUpdate( File modsDir, String oldJarName,
+                                        com.micatechnologies.minecraft.launcher.game.modpack.ModrinthModUpdateChecker.ModUpdate update,
+                                        HBox row, MFXButton updateBtn, Label updateLabel )
     {
+        String newVersion = update.latestVersion();
         try {
             // Modrinth download URLs end in the filename — use it so a renamed jar lands correctly.
-            String newName = downloadUrl.substring( downloadUrl.lastIndexOf( '/' ) + 1 );
-            newName = java.net.URLDecoder.decode( newName, java.nio.charset.StandardCharsets.UTF_8 );
-            if ( newName.isBlank() || !newName.toLowerCase( java.util.Locale.ROOT ).endsWith( ".jar" ) ) {
+            String newName = com.micatechnologies.minecraft.launcher.game.modpack.import_.ModrinthFileDownload.safeJarName( update.latestDownloadUrl() );
+            if ( newName == null ) {
                 newName = oldJarName;
             }
-            File tempFile = new File( modsDir, "." + newName + ".update.tmp" );
-            NetworkUtilities.downloadFileFromURL( new java.net.URL( downloadUrl ), tempFile );
-
             File newFile = new File( modsDir, newName );
-            java.nio.file.Files.move( tempFile.toPath(), newFile.toPath(),
-                                      java.nio.file.StandardCopyOption.REPLACE_EXISTING );
+            com.micatechnologies.minecraft.launcher.game.modpack.import_.ModrinthFileDownload.download( update.latestDownloadUrl(), update.latestSha512(), update.latestSha1(), newFile,
+                    ( u, f ) -> NetworkUtilities.downloadFileFromURL( new java.net.URL( u ), f ) );
             // Remove the superseded jar if the version bump renamed it.
             File oldFile = new File( modsDir, oldJarName );
             if ( !oldFile.getName().equals( newFile.getName() ) && oldFile.exists() ) {

@@ -141,6 +141,12 @@ public class RuntimeManager
      * @param progressCallback optional callback for status text updates (used when embedded in another progress flow)
      */
     public static void verifyRuntime( String component, boolean showProgress, RuntimeProgressCallback progressCallback ) {
+        // The name comes from a loader or game profile and becomes a folder name: refuse
+        // anything but a plain runtime name before touching the disk.
+        if ( !isRuntimeComponentName( component ) ) {
+            Logger.logError( LocalizationManager.format( "runtime.error.badComponent", String.valueOf( component ) ) );
+            return;
+        }
         // Serialize installation per component so two concurrent requests for the same
         // runtime can't both fall through the check-then-act and download/extract into
         // the same folder at once (interleaved writes -> corrupt install). Distinct
@@ -264,6 +270,14 @@ public class RuntimeManager
             JsonObject componentEntry = componentArray.get( 0 ).getAsJsonObject();
             JsonObject manifestObj = JsonHelper.getRequiredJsonObject( componentEntry, "manifest" );
             String manifestUrl = JsonHelper.getRequiredString( manifestObj, "url" );
+            String manifestSha1 = manifestObj.has( "sha1" ) && manifestObj.get( "sha1" ).isJsonPrimitive()
+                                  ? manifestObj.get( "sha1" ).getAsString() : null;
+            if ( !manifestUrl.regionMatches( true, 0, "https://", 0, 8 ) ) {
+                throw new IOException( LocalizationManager.format( "runtime.error.manifestNotHttps", component ) );
+            }
+            if ( manifestSha1 == null || !manifestSha1.matches( "[0-9a-fA-F]{40}" ) ) {
+                throw new IOException( LocalizationManager.format( "runtime.error.manifestNoHash", component ) );
+            }
             JsonObject versionObj = JsonHelper.getRequiredJsonObject( componentEntry, "version" );
             String versionName = JsonHelper.getRequiredString( versionObj, "name" );
 
@@ -291,6 +305,11 @@ public class RuntimeManager
                             LocalizationManager.get( "runtime.status.downloadingManifest" ), 15 );
             File manifestFile = new File( runtimeFolderPath, RuntimeConstants.RUNTIME_MANIFEST_FILE_NAME );
             NetworkUtilities.downloadFileFromURL( manifestUrl, manifestFile );
+            // The index names the manifest's SHA-1; a manifest that does not match it is not used.
+            if ( !HashUtilities.verifySHA1( manifestFile, manifestSha1 ) ) {
+                java.nio.file.Files.deleteIfExists( manifestFile.toPath() );
+                throw new IOException( LocalizationManager.format( "runtime.error.manifestHash", component ) );
+            }
             JsonObject manifest = FileUtilities.readAsJsonObject( manifestFile );
             JsonObject files = manifest.getAsJsonObject( "files" );
 
@@ -346,6 +365,9 @@ public class RuntimeManager
                     JsonObject rawDownload = JsonHelper.getRequiredJsonObject( downloads, "raw" );
                     final String sha1 = JsonHelper.getRequiredString( rawDownload, "sha1" );
                     final String url = JsonHelper.getRequiredString( rawDownload, "url" );
+                    if ( !url.regionMatches( true, 0, "https://", 0, 8 ) ) {
+                        throw new IOException( LocalizationManager.format( "runtime.error.fileNotHttps", component ) );
+                    }
                     final boolean executable = fileEntry.has( "executable" )
                             && fileEntry.get( "executable" ).getAsBoolean();
                     final String relativePathFinal = relativePath;
@@ -574,6 +596,9 @@ public class RuntimeManager
      * @since 3.0
      */
     public static void clearRuntime( String component ) throws IOException {
+        if ( !isRuntimeComponentName( component ) ) {
+            throw new IOException( "Not a runtime name: " + component );
+        }
         if ( isInUse( component ) ) {
             throw new IOException( LocalizationManager.format( "runtime.error.inUse", component ) );
         }
@@ -838,6 +863,8 @@ public class RuntimeManager
             int featureVersion = JsonHelper.getInt( info, "featureVersion", 8 );
             int updateVersion = JsonHelper.getInt( info, "updateVersion", 0 );
             String extractedFolderName = buildLibericaExtractedFolderName( bundleType, featureVersion, updateVersion );
+            requirePlainFileName( extractedFolderName );
+            requirePlainFileName( extractedFolderName + "." + bundleType );
             File extractedFolder = new File( runtimeFolderPath, extractedFolderName );
             // On macOS, Liberica JRE bundles extract with a .jre suffix (e.g. jre8u392.jre)
             File altFolder = new File( runtimeFolderPath, extractedFolderName + "." + bundleType );
@@ -872,12 +899,18 @@ public class RuntimeManager
             reportProgress( progressWindow, progressCallback, label,
                             LocalizationManager.get( "runtime.status.verifyingJre8" ), 30 );
             String archiveHash = JsonHelper.getRequiredString( info, "sha1" );
-            File archiveFile = new File( runtimeFolderPath, JsonHelper.getRequiredString( info, "filename" ) );
+            String archiveName = JsonHelper.getRequiredString( info, "filename" );
+            requirePlainFileName( archiveName );
+            File archiveFile = new File( runtimeFolderPath, archiveName );
             if ( !HashUtilities.verifySHA1( archiveFile, archiveHash ) ) {
                 reportProgress( progressWindow, progressCallback, label,
                                 LocalizationManager.get( "runtime.status.downloadingJre8" ), -1 );
-                NetworkUtilities.downloadFileFromURL( JsonHelper.getRequiredString( info, "downloadUrl" ),
-                                                      archiveFile );
+                String downloadUrl = JsonHelper.getRequiredString( info, "downloadUrl" );
+                if ( !downloadUrl.regionMatches( true, 0, "https://", 0, 8 ) ) {
+                    throw new IOException( LocalizationManager.format( "runtime.error.unsafeArchiveName",
+                                                                       downloadUrl ) );
+                }
+                NetworkUtilities.downloadFileFromURL( downloadUrl, archiveFile );
                 // Re-verify the freshly downloaded archive before extraction. A corrupt,
                 // truncated, or substituted (MITM) download must never be extracted and
                 // executed as the game's Java runtime. Mirrors the integrity gate on the
@@ -1017,6 +1050,9 @@ public class RuntimeManager
     // Package-private (was private) so the path-composition rule can be asserted directly in a
     // test without needing to trigger the network-bound verify flow that calls it internally.
     static String getComponentRuntimeFolderPath( String component ) {
+        if ( !isRuntimeComponentName( component ) ) {
+            throw new IllegalArgumentException( "Not a runtime name: " + component );
+        }
         return SystemUtilities.buildFilePath( LocalPathManager.getLauncherRuntimeFolderPath(), component );
     }
 
@@ -1073,6 +1109,46 @@ public class RuntimeManager
      * @since 3.0
      */
     // Package-private and static, same rationale as resolveLibericaOsArch above.
+    /**
+     * Whether a name from the runtime download API can be used as one file or folder name in the
+     * runtime folder: not empty, not {@code .} or {@code ..}, and no separator, NUL or colon.
+     * The same rule as the Rust launcher's.
+     *
+     * @param name a file or folder name from the API
+     *
+     * @return {@code true} when it is a plain name
+     *
+     * @since 2026.12
+     */
+    /**
+     * Whether a runtime component name is one the launcher will use as a folder name: lower-case
+     * letters, digits and hyphens, as Mojang's names ({@code java-runtime-gamma},
+     * {@code jre-legacy}) are.
+     *
+     * @param component the name
+     *
+     * @return {@code true} when it is a plain runtime name
+     *
+     * @since 2026.12
+     */
+    public static boolean isRuntimeComponentName( String component )
+    {
+        return component != null && component.matches( "[a-z0-9][a-z0-9-]{0,63}" );
+    }
+
+    static boolean isPlainFileName( String name )
+    {
+        return name != null && !name.isEmpty() && !name.equals( "." ) && !name.equals( ".." )
+                && name.chars().noneMatch( c -> c == '/' || c == '\\' || c == 0 || c == ':' );
+    }
+
+    private static void requirePlainFileName( String name ) throws IOException
+    {
+        if ( !isPlainFileName( name ) ) {
+            throw new IOException( LocalizationManager.format( "runtime.error.unsafeArchiveName", name ) );
+        }
+    }
+
     static String buildLibericaExtractedFolderName( String bundleType, int featureVersion, int updateVersion ) {
         return bundleType + featureVersion + "u" + updateVersion;
     }

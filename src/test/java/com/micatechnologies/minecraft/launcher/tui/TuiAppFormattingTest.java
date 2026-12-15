@@ -118,4 +118,27 @@ class TuiAppFormattingTest
     {
         assertEquals( "…", TuiApp.truncate( "anything", 0 ) );
     }
+
+    @org.junit.jupiter.api.Test
+    void outsideTextIsSafeForTheTerminalLibrary()
+    {
+        for ( String raw : new String[] { "\u001b[31mred\u001b[0m", "a\u0007b", "x\u009by", "line\nbreak" } ) {
+            String shown = TuiApp.clean( raw );
+            org.junit.jupiter.api.Assertions.assertTrue( shown.chars().noneMatch( c -> c < 0x20 || ( c >= 0x7f && c <= 0x9f ) ), shown );
+            com.googlecode.lanterna.TextCharacter.fromString( shown );
+        }
+        org.junit.jupiter.api.Assertions.assertEquals( "", TuiApp.clean( null ) );
+        org.junit.jupiter.api.Assertions.assertTrue( TuiApp.clean( "n".repeat( 1000 ) ).length() <= TuiApp.MAX_SHOWN_CHARS + 1 );
+        org.junit.jupiter.api.Assertions.assertEquals( "Alto 1.0", TuiApp.clean( "Alto 1.0" ) );
+    }
+
+    @Test
+    void errorDialogTextKeepsLineBreaksButNoEscapes()
+    {
+        String shown = TuiApp.cleanMessage( "bad \u001b]0;title\u0007 value\nsecond line" );
+        org.junit.jupiter.api.Assertions.assertTrue( shown.chars().noneMatch( c -> c != '\n' && ( c < 0x20 || ( c >= 0x7f && c <= 0x9f ) ) ), shown );
+        org.junit.jupiter.api.Assertions.assertTrue( shown.contains( "\nsecond line" ) );
+        assertEquals( "null", TuiApp.cleanMessage( null ) );
+        org.junit.jupiter.api.Assertions.assertEquals( TuiApp.MAX_MESSAGE_CHARS + 1, TuiApp.cleanMessage( "n".repeat( 5000 ) ).length() );
+    }
 }

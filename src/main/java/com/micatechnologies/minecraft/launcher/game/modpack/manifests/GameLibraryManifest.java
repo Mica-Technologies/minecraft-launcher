@@ -660,7 +660,13 @@ public class GameLibraryManifest extends ManagedGameFile
     // Package-private and static, same rationale as extractRequiredJavaMajorVersion above.
     static String extractAssetIndexVersion( JsonObject manifest ) throws ModpackException {
         JsonObject assetIndex = JsonHelper.getRequiredJsonObject( manifest, "assetIndex" );
-        return JsonHelper.getRequiredString( assetIndex, "id" );
+        String id = JsonHelper.getRequiredString( assetIndex, "id" );
+        // The id names the index file and the virtual-assets folder, so it must be a plain
+        // name: a loader's own version.json supplies it, not only Mojang's.
+        if ( !GameAssetManifest.isPlainAssetIndexId( id ) ) {
+            throw new ModpackException( LocalizationManager.format( "libraryManifest.error.badAssetIndexId", id ) );
+        }
+        return id;
     }
 
     /**
@@ -676,7 +682,11 @@ public class GameLibraryManifest extends ManagedGameFile
         JsonObject manifest = readToJsonObject();
         JsonObject assetIndex = JsonHelper.getRequiredJsonObject( manifest, "assetIndex" );
         String remote = JsonHelper.getRequiredString( assetIndex, "url" );
-        return new GameAssetManifest( remote, parentModPack, getAssetIndexVersion() );
+        // Mojang and the loaders publish the index's SHA-1 beside its URL; check it when given.
+        String sha1 = assetIndex.has( "sha1" ) && assetIndex.get( "sha1" ).isJsonPrimitive()
+                      ? assetIndex.get( "sha1" ).getAsString() : null;
+        return new GameAssetManifest( remote, parentModPack, getAssetIndexVersion(),
+                                      GameAssetManifest.isSha1Hex( sha1 ) ? sha1 : null );
     }
 
     /**
@@ -740,6 +750,16 @@ public class GameLibraryManifest extends ManagedGameFile
         java.io.File mcJar = new java.io.File( mcJarPath );
         java.io.File verifiedMarker = new java.io.File( mcJarPath + ".verified" );
 
+        // The marker holds the SHA-1 of the jar as the launcher left it (after any stripping).
+        // A full verify re-hashes the jar against it, so the marker only ever vouches for the
+        // exact jar the launcher verified. An empty marker (older launchers) or a mismatch
+        // sends the jar through the normal verify-and-download path again.
+        if ( verifiedMarker.isFile() && !jarMatchesMarker( mcJar, verifiedMarker ) ) {
+            if ( !verifiedMarker.delete() && verifiedMarker.isFile() ) {
+                throw new ModpackException( LocalizationManager.format( "libraryManifest.error.verifiedMarkerStuck", verifiedMarker.getPath() ) );
+            }
+        }
+
         if ( !verifiedMarker.isFile() ) {
             // Verify and download as necessary (signed Mojang jar)
             mcAppRemoteFile.updateLocalFile( prepareContext() );
@@ -771,9 +791,14 @@ public class GameLibraryManifest extends ManagedGameFile
             // re-verify a stable jar on every launch. Stripped or not, the jar on disk is now
             // the one we want.
             try {
-                if ( !verifiedMarker.createNewFile() && !verifiedMarker.isFile() ) {
+                String jarSha1 = com.micatechnologies.minecraft.launcher.utilities.HashUtilities.getFileSHA1( mcJar );
+                if ( jarSha1 == null ) {
                     com.micatechnologies.minecraft.launcher.files.Logger.logWarningSilent(
                             LocalizationManager.get( "log.libraryManifest.verifiedMarkerCreateFailed" ) );
+                }
+                else {
+                    java.nio.file.Files.writeString( verifiedMarker.toPath(), jarSha1,
+                                                     java.nio.charset.StandardCharsets.US_ASCII );
                 }
             }
             catch ( java.io.IOException e ) {
@@ -786,6 +811,36 @@ public class GameLibraryManifest extends ManagedGameFile
         // Update progress provider if present
         if ( progressProvider != null ) {
             progressProvider.submitProgress( LocalizationManager.get( "libraryManifest.verifiedMinecraftApp" ), 10 );
+        }
+    }
+
+    /**
+     * Whether the Minecraft jar is the one the marker vouches for. Outside a full verify the
+     * marker's presence is enough, as it is for every file on a fast-path launch; a full verify
+     * re-hashes the jar and compares it with the SHA-1 the marker records.
+     *
+     * @param jar    the Minecraft jar
+     * @param marker its {@code .verified} marker
+     *
+     * @return {@code false} when the jar is missing, or on a full verify when the marker is
+     *         empty, unreadable or names a different hash
+     */
+    private boolean jarMatchesMarker( java.io.File jar, java.io.File marker )
+    {
+        if ( !jar.isFile() ) {
+            return false;
+        }
+        if ( prepareContext().verifyMode() != com.micatechnologies.minecraft.launcher.game.modpack.LaunchVerifyMode.FULL ) {
+            return true;
+        }
+        try {
+            String recorded = java.nio.file.Files.readString( marker.toPath(),
+                                                              java.nio.charset.StandardCharsets.US_ASCII ).trim();
+            String actual = com.micatechnologies.minecraft.launcher.utilities.HashUtilities.getFileSHA1( jar );
+            return !recorded.isEmpty() && actual != null && recorded.equalsIgnoreCase( actual );
+        }
+        catch ( java.io.IOException | RuntimeException e ) {
+            return false;
         }
     }
 
@@ -858,7 +913,13 @@ public class GameLibraryManifest extends ManagedGameFile
         if ( manifest.has( "javaVersion" ) ) {
             JsonObject javaVersion = manifest.getAsJsonObject( "javaVersion" );
             if ( javaVersion.has( "component" ) ) {
-                return javaVersion.get( "component" ).getAsString();
+                String component = javaVersion.get( "component" ).getAsString();
+                if ( com.micatechnologies.minecraft.launcher.files.RuntimeManager.isRuntimeComponentName( component ) ) {
+                    return component;
+                }
+                com.micatechnologies.minecraft.launcher.files.Logger.logWarningSilent(
+                        com.micatechnologies.minecraft.launcher.consts.localization.LocalizationManager.format(
+                                "runtime.error.badComponent", component ) );
             }
         }
         return RuntimeConstants.DEFAULT_RUNTIME_COMPONENT;

@@ -144,6 +144,9 @@ public final class PrismInstanceImporter
         if ( packName == null || packName.isBlank() ) {
             packName = instanceDir.getName();
         }
+        if ( !com.micatechnologies.minecraft.launcher.game.modpack.GameModPackMetadata.isUsablePackName( packName ) ) {
+            packName = "Prism Instance";
+        }
 
         ParsedComponents components = parseMmcPackJson( mmcPackJson );
 
@@ -411,6 +414,12 @@ public final class PrismInstanceImporter
             {
                 if ( dir.equals( srcBin ) ) return FileVisitResult.SKIP_SUBTREE;
                 Path rel = src.relativize( dir );
+                // Launcher-owned top-level names (dot-names, bin, libraries, ...) stay behind.
+                if ( rel.getNameCount() == 1 && !rel.toString().isEmpty()
+                        && com.micatechnologies.minecraft.launcher.game.modpack.PackPathPolicy
+                                   .isLauncherOwnedName( rel.toString() ) ) {
+                    return FileVisitResult.SKIP_SUBTREE;
+                }
                 Files.createDirectories( dest.resolve( rel ) );
                 return FileVisitResult.CONTINUE;
             }
@@ -418,6 +427,10 @@ public final class PrismInstanceImporter
             public FileVisitResult visitFile( Path file, BasicFileAttributes attrs ) throws IOException
             {
                 Path rel = src.relativize( file );
+                if ( !com.micatechnologies.minecraft.launcher.game.modpack.PackPathPolicy
+                             .isPackWritable( rel.toString() ) ) {
+                    return FileVisitResult.CONTINUE;
+                }
                 Path target = dest.resolve( rel );
                 Files.copy( file, target,
                             (CopyOption) StandardCopyOption.REPLACE_EXISTING );

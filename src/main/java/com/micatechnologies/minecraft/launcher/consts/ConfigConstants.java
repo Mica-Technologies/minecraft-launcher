@@ -58,7 +58,7 @@ public class ConfigConstants
      *
      * @since 3.0
      */
-    public static final int CONFIG_VERSION = 7;
+    public static final int CONFIG_VERSION = 8;
 
     /**
      * The default value for minimum RAM.
@@ -104,7 +104,7 @@ public class ConfigConstants
      *
      * @since 3.4
      */
-    public static final boolean DISCORD_INVITES_ENABLE_DEFAULT = true;
+    public static final boolean DISCORD_INVITES_ENABLE_DEFAULT = false;
 
     /**
      * The default value for resizable windows being enabled.
@@ -399,6 +399,17 @@ public class ConfigConstants
      * @since 2026.2
      */
     public static final String MCP_TOOL_POLICIES_DEFAULT = "";
+
+    /**
+     * Key for the authentication code of {@link #MCP_TOOL_POLICIES_KEY}: lower-case hex
+     * HMAC-SHA256 over the stored policy string, keyed from this install's secret. Written
+     * with every policy change. When it does not match, "always allow" entries are ignored,
+     * so a policy edited outside the launcher, or brought in from another install, cannot
+     * grant standing permission.
+     *
+     * @since 2026.12
+     */
+    public static final String MCP_TOOL_POLICIES_MAC_KEY = "mcpToolPoliciesMac";
 
     /**
      * Key for whether the MCP server exposes tools that change state — install, create, fork,
@@ -1129,6 +1140,14 @@ public class ConfigConstants
      * @since 2026.3
      */
     public static final String SCAN_FREQUENCY_BY_PACK_KEY = "scanFrequencyByPack";
+
+    /**
+     * Per-pack-URL map of {@code packUrl → [approval key, ...]}: the scan findings the user
+     * allowed a pack's own acknowledgements to silence. See {@code ScanAckDecision#approvalKey}.
+     *
+     * @since 2026.12
+     */
+    public static final String SCAN_ACK_APPROVALS_BY_PACK_KEY = "scanAckApprovalsByPack";
 
     /**
      * Configuration key for per-pack account overrides: a JSON object mapping a pack's

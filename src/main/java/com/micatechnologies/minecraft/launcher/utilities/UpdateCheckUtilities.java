@@ -109,7 +109,20 @@ public class UpdateCheckUtilities
         JsonObject releaseInfoObject = FileUtilities.readAsJsonObject( latestVersionInfoFile );
         Optional< LauncherRelease > release = LauncherRelease.fromJson( releaseInfoObject );
         if ( release.isPresent() ) {
-            latestRelease = release.get();
+            // Files are installed in-app only with hashes from the release's signed file list.
+            // Without a valid one the release is still shown, as a link to its page.
+            LauncherRelease verified = release.get();
+            try {
+                verified = com.micatechnologies.minecraft.launcher.update.UpdateManifest.withVerifiedHashes(
+                        release.get(), ( url, max ) -> NetworkUtilities.downloadFileFromURLBounded( url, max )
+                                                                      .getBytes( java.nio.charset.StandardCharsets.UTF_8 ) );
+            }
+            catch ( IOException e ) {
+                Logger.logWarningSilent( LocalizationManager.format( "log.updateCheck.unverified",
+                                                                     release.get().version(), e.getMessage() ) );
+                verified = com.micatechnologies.minecraft.launcher.update.UpdateManifest.withoutHashes( release.get() );
+            }
+            latestRelease = verified;
         }
         else {
             Logger.logStd( LocalizationManager.get( "log.updateCheck.emptyApiResponse" ) );

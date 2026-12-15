@@ -58,6 +58,7 @@ public final class WindowsMsiInstaller
             # Written by WindowsMsiInstaller; deletes itself when done.
             param(
                 [Parameter(Mandatory = $true)] [string] $Msi,
+                [Parameter(Mandatory = $true)] [string] $Sha256,
                 [Parameter(Mandatory = $true)] [string] $Pids,
                 [Parameter(Mandatory = $true)] [string] $Elevate,
                 [string] $Relaunch = '',
@@ -81,23 +82,44 @@ public final class WindowsMsiInstaller
             if ($running.Count -gt 0) {
                 Write-Note 'The launcher did not exit; the update was not installed'
             } else {
-                $msiArgs = @('/i', ('"' + $Msi + '"'), '/passive', '/norestart')
+                # Hold the file open, shared for reading only, from the check until the installer
+                # is done: while it is held, nothing can change, replace or delete it, so the
+                # installer reads the file that was checked.
+                $hold = $null
+                $actual = ''
                 try {
-                    if ($Elevate -eq '1') {
-                        $p = Start-Process -FilePath 'msiexec.exe' -ArgumentList $msiArgs -Verb RunAs -Wait -PassThru
-                    } else {
-                        $p = Start-Process -FilePath 'msiexec.exe' -ArgumentList $msiArgs -Wait -PassThru
-                    }
-                    $code = $p.ExitCode
-                    if ($code -eq 0 -or $code -eq 3010) {
-                        Write-Note ('Installed the update from ' + $Msi)
-                    } elseif ($code -eq 1602) {
-                        Write-Note 'The update was cancelled in the installer'
-                    } else {
-                        Write-Note ('The installer stopped with code ' + $code)
-                    }
+                    $hold = [System.IO.File]::Open($Msi, [System.IO.FileMode]::Open, [System.IO.FileAccess]::Read, [System.IO.FileShare]::Read)
+                    $hasher = [System.Security.Cryptography.SHA256]::Create()
+                    $actual = ([System.BitConverter]::ToString($hasher.ComputeHash($hold))).Replace('-', '').ToLowerInvariant()
                 } catch {
-                    Write-Note ('The installer did not start (permission declined?): ' + $_.Exception.Message)
+                    $actual = ''
+                }
+                try {
+                    if ($actual -ne $Sha256.ToLowerInvariant()) {
+                        Write-Note 'The update file did not match its checksum when the installer was due to start; it was not installed'
+                    } else {
+                        $msiexec = Join-Path $env:SystemRoot 'System32\\msiexec.exe'
+                        $msiArgs = @('/i', ('"' + $Msi + '"'), '/passive', '/norestart')
+                        try {
+                            if ($Elevate -eq '1') {
+                                $p = Start-Process -FilePath $msiexec -ArgumentList $msiArgs -Verb RunAs -Wait -PassThru
+                            } else {
+                                $p = Start-Process -FilePath $msiexec -ArgumentList $msiArgs -Wait -PassThru
+                            }
+                            $code = $p.ExitCode
+                            if ($code -eq 0 -or $code -eq 3010) {
+                                Write-Note ('Installed the update from ' + $Msi)
+                            } elseif ($code -eq 1602) {
+                                Write-Note 'The update was cancelled in the installer'
+                            } else {
+                                Write-Note ('The installer stopped with code ' + $code)
+                            }
+                        } catch {
+                            Write-Note ('The installer did not start (permission declined?): ' + $_.Exception.Message)
+                        }
+                    }
+                } finally {
+                    if ($hold -ne $null) { $hold.Dispose() }
                 }
             }
             if ($Relaunch -ne '') {
@@ -143,21 +165,22 @@ public final class WindowsMsiInstaller
      *
      * @param script   the helper script
      * @param msi      the staged MSI
+     * @param sha256   the MSI's verified SHA-256, checked again just before the installer starts
      * @param elevate  whether to run msiexec through UAC (the per-machine MSI)
      * @param pids     the processes to wait for
      * @param relaunch the launcher to start afterwards, or {@code null}
      * @param log      the file the helper notes its result in
      *
-     * @return the command, starting with {@code powershell.exe}
+     * @return the command, starting with System32's {@code powershell.exe}
      *
      * @since 2026.11
      */
-    static List< String > helperCommand( Path script, Path msi, boolean elevate, List< Long > pids, String relaunch,
-                                         Path log )
+    static List< String > helperCommand( Path script, Path msi, String sha256, boolean elevate, List< Long > pids,
+                                         String relaunch, Path log )
     {
         List< String > command = new ArrayList<>( List.of(
-                "powershell.exe", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-WindowStyle",
-                "Hidden", "-File", script.toString(), "-Msi", msi.toString(), "-Pids",
+                powershell(), "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-WindowStyle",
+                "Hidden", "-File", script.toString(), "-Msi", msi.toString(), "-Sha256", sha256, "-Pids",
                 pids.stream().map( String::valueOf ).collect( Collectors.joining( "," ) ), "-Elevate",
                 elevate ? "1" : "0", "-Log", log.toString() ) );
         if ( relaunch != null && !relaunch.isBlank() ) {
@@ -168,9 +191,28 @@ public final class WindowsMsiInstaller
     }
 
     /**
+     * Windows PowerShell by its full path in System32, never looked up by name.
+     *
+     * @return the path
+     *
+     * @since 2026.12
+     */
+    static String powershell()
+    {
+        // Built as a Windows path string, not with Path.of, so it is the same on every host
+        // (this only runs on Windows, but it is tested everywhere).
+        String root = System.getenv( "SystemRoot" );
+        if ( root == null || !root.matches( "[A-Za-z]:\\\\[^\"*?<>|]*" ) ) {
+            root = "C:\\Windows";
+        }
+        return root.replaceAll( "\\\\+$", "" ) + "\\System32\\WindowsPowerShell\\v1.0\\powershell.exe";
+    }
+
+    /**
      * Writes the helper to a temporary file and starts it.
      *
      * @param msi      the staged MSI
+     * @param sha256   the MSI's verified SHA-256
      * @param elevate  whether the install needs UAC (the per-machine MSI)
      * @param pids     the processes to wait for
      * @param relaunch the launcher to start afterwards, or {@code null}
@@ -180,13 +222,13 @@ public final class WindowsMsiInstaller
      * @throws IOException when the helper cannot be written or started
      * @since 2026.11
      */
-    static void schedule( Path msi, boolean elevate, List< Long > pids, String relaunch, Path log,
+    static void schedule( Path msi, String sha256, boolean elevate, List< Long > pids, String relaunch, Path log,
                           ProcessRunner runner ) throws IOException
     {
         Path script = Files.createTempFile( "mmcl-update-", ".ps1" );
         Files.writeString( script, HELPER, StandardCharsets.UTF_8 );
         try {
-            runner.startDetached( helperCommand( script, msi, elevate, pids, relaunch, log ) );
+            runner.startDetached( helperCommand( script, msi, sha256, elevate, pids, relaunch, log ) );
         }
         catch ( IOException | RuntimeException e ) {
             Files.deleteIfExists( script );

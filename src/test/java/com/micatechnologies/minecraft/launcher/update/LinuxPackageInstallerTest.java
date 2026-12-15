@@ -62,26 +62,36 @@ class LinuxPackageInstallerTest
     // The package file is passed absolute. Expectations go through toAbsolutePath() too, so these
     // also hold on Windows, where "/home/..." is drive-relative and gains the current drive.
 
+    private static final String SUM = "ab".repeat( 32 );
+
+    private static List< String > rootCommand( String path, String name, String... manager )
+    {
+        List< String > c = new java.util.ArrayList<>( List.of( "/usr/bin/pkexec", "/bin/sh", "-c",
+                LinuxPackageInstaller.ROOT_SCRIPT, "sh", path, SUM, name ) );
+        c.addAll( List.of( manager ) );
+        return c;
+    }
+
     @Test
     void debianPackagesGoThroughAptWhereItExists()
     {
         String deb = DEB.toAbsolutePath().toString();
-        assertEquals( List.of( "pkexec", "/usr/bin/apt-get", "install", "-y", deb ),
-                      LinuxPackageInstaller.command( InstallKind.LINUX_DEB, DEB,
+        assertEquals( rootCommand( deb, "update.deb", "/usr/bin/apt-get", "install", "-y" ),
+                      LinuxPackageInstaller.command( InstallKind.LINUX_DEB, DEB, SUM,
                                                      p -> Set.of( Path.of( "/usr/bin/apt-get" ) ).contains( p ) ) );
-        assertEquals( List.of( "pkexec", "/usr/bin/dpkg", "-i", deb ),
-                      LinuxPackageInstaller.command( InstallKind.LINUX_DEB, DEB, p -> false ) );
+        assertEquals( rootCommand( deb, "update.deb", "/usr/bin/dpkg", "-i" ),
+                      LinuxPackageInstaller.command( InstallKind.LINUX_DEB, DEB, SUM, p -> false ) );
     }
 
     @Test
     void rpmPackagesGoThroughDnfWhereItExists()
     {
         String rpm = RPM.toAbsolutePath().toString();
-        assertEquals( List.of( "pkexec", "/usr/bin/dnf", "install", "-y", rpm ),
-                      LinuxPackageInstaller.command( InstallKind.LINUX_RPM, RPM,
+        assertEquals( rootCommand( rpm, "update.rpm", "/usr/bin/dnf", "install", "-y" ),
+                      LinuxPackageInstaller.command( InstallKind.LINUX_RPM, RPM, SUM,
                                                      p -> Set.of( Path.of( "/usr/bin/dnf" ) ).contains( p ) ) );
-        assertEquals( List.of( "pkexec", "/usr/bin/rpm", "-U", rpm ),
-                      LinuxPackageInstaller.command( InstallKind.LINUX_RPM, RPM, p -> false ) );
+        assertEquals( rootCommand( rpm, "update.rpm", "/usr/bin/rpm", "-U" ),
+                      LinuxPackageInstaller.command( InstallKind.LINUX_RPM, RPM, SUM, p -> false ) );
     }
 
     @Test
@@ -89,17 +99,35 @@ class LinuxPackageInstallerTest
     {
         Path spaced = Path.of( "/home/player/My Files/mica_2026.11.20_amd64.deb" );
 
-        List< String > command = LinuxPackageInstaller.command( InstallKind.LINUX_DEB, spaced, p -> false );
+        List< String > command = LinuxPackageInstaller.command( InstallKind.LINUX_DEB, spaced, SUM, p -> false );
 
-        assertEquals( spaced.toAbsolutePath().toString(), command.get( command.size() - 1 ) );
-        assertTrue( Path.of( command.get( command.size() - 1 ) ).isAbsolute() );
+        assertEquals( spaced.toAbsolutePath().toString(), command.get( 5 ) );
+        assertTrue( Path.of( command.get( 5 ) ).isAbsolute() );
+    }
+
+    @Test
+    void rootInstallsItsOwnCheckedCopy()
+    {
+        String script = LinuxPackageInstaller.ROOT_SCRIPT;
+        assertTrue( script.contains( "mktemp -d /var/tmp/" ) );
+        assertTrue( script.contains( "sha256sum -c" ) );
+        assertTrue( script.contains( "\"$@\" \"$dir/$name\"" ), "installs the copy, not the user's file" );
+    }
+
+    @Test
+    void aCopyThatDoesNotMatchIsAChecksumFailure()
+    {
+        StagedUpdate staged = new StagedUpdate( "2026.11.20", InstallKind.LINUX_DEB, DEB, SUM );
+        assertThrows( UpdateStager.ChecksumMismatchException.class,
+                      () -> LinuxPackageInstaller.install( staged, new FakeRunner(
+                              LinuxPackageInstaller.CHECKSUM_MISMATCH ) ) );
     }
 
     @Test
     void otherKindsHaveNoPackageCommand()
     {
         assertThrows( IllegalArgumentException.class,
-                      () -> LinuxPackageInstaller.command( InstallKind.LINUX_APPIMAGE, DEB, p -> true ) );
+                      () -> LinuxPackageInstaller.command( InstallKind.LINUX_APPIMAGE, DEB, SUM, p -> true ) );
     }
 
     @Test
@@ -134,6 +162,6 @@ class LinuxPackageInstallerTest
         LinuxPackageInstaller.install( new StagedUpdate( "2026.11.20", InstallKind.LINUX_DEB, DEB, "0" ), runner );
 
         assertEquals( 1, runner.commands.size() );
-        assertEquals( "pkexec", runner.commands.get( 0 ).get( 0 ) );
+        assertEquals( "/usr/bin/pkexec", runner.commands.get( 0 ).get( 0 ) );
     }
 }

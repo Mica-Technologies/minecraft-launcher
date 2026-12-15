@@ -91,7 +91,70 @@ public final class TuiApp
 
     /** Localized string lookup shorthands. */
     private static String loc( String key ) { return LocalizationManager.get( key ); }
-    private static String locf( String key, Object... args ) { return LocalizationManager.format( key, args ); }
+    private static String locf( String key, Object... args )
+    {
+        Object[] clean = new Object[ args.length ];
+        for ( int i = 0; i < args.length; i++ ) {
+            clean[ i ] = args[ i ] instanceof CharSequence text ? clean( text.toString() ) : args[ i ];
+        }
+        return LocalizationManager.format( key, clean );
+    }
+
+    /** Longest single piece of outside text shown in the terminal UI. */
+    static final int MAX_SHOWN_CHARS = 200;
+
+    /** The most characters an error dialog shows of a message. */
+    static final int MAX_MESSAGE_CHARS = 2000;
+
+    /**
+     * Cleans a message for an error dialog: like {@link #clean}, but keeps line breaks and allows
+     * {@link #MAX_MESSAGE_CHARS} characters. Exception text can come from a pack, a server or a
+     * file, so it is never drawn raw.
+     *
+     * @param text the message; {@code null} becomes {@code "null"}, as before
+     *
+     * @return the text to show
+     */
+    static String cleanMessage( String text )
+    {
+        String in = String.valueOf( text );
+        StringBuilder out = new StringBuilder( Math.min( in.length(), MAX_MESSAGE_CHARS + 1 ) );
+        for ( int i = 0; i < in.length() && out.length() < MAX_MESSAGE_CHARS; i++ ) {
+            char c = in.charAt( i );
+            out.append( c == '\n' ? c : c == '\t' ? ' '
+                    : ( c < 0x20 || ( c >= 0x7f && c <= 0x9f ) ) ? '\uFFFD' : c );
+        }
+        if ( out.length() < in.length() ) {
+            out.append( '\u2026' );
+        }
+        return out.toString();
+    }
+
+    /**
+     * Makes text from a pack, a server or an account safe to draw: control characters (C0 other
+     * than tab, DEL and C1, including the escape that starts terminal sequences) become U+FFFD,
+     * and the text is cut to {@link #MAX_SHOWN_CHARS}. One such character used to make the
+     * terminal library throw on every redraw.
+     *
+     * @param text the text; {@code null} becomes empty
+     *
+     * @return the text to draw
+     */
+    static String clean( String text )
+    {
+        if ( text == null ) {
+            return "";
+        }
+        StringBuilder out = new StringBuilder( Math.min( text.length(), MAX_SHOWN_CHARS + 1 ) );
+        for ( int i = 0; i < text.length() && out.length() < MAX_SHOWN_CHARS; i++ ) {
+            char c = text.charAt( i );
+            out.append( c == '\t' ? ' ' : ( c < 0x20 || ( c >= 0x7f && c <= 0x9f ) ) ? '\uFFFD' : c );
+        }
+        if ( text.length() > MAX_SHOWN_CHARS ) {
+            out.append( '…' );
+        }
+        return out.toString();
+    }
 
     /** Builds the screen and runs the event loop until the user quits. */
     public static void run() throws Exception
@@ -141,6 +204,10 @@ public final class TuiApp
         }
     }
 
+    /** The last event-loop failure logged, and when; see {@link #runEventLoop()}. */
+    private String lastLoopFailure;
+    private long   lastLoopFailureLoggedMs;
+
     /** Drives the Lanterna event loop manually (instead of {@code addWindowAndWait}) so a stray
      *  exception from one component's input handling is logged and swallowed rather than tearing
      *  down the whole terminal UI. Runs until the main window closes or the terminal goes away. */
@@ -160,8 +227,16 @@ public final class TuiApp
                 break;
             }
             catch ( Throwable t ) {
-                // A component blew up on some input/update — keep the UI alive.
-                Logger.logThrowable( t );
+                // A component blew up on some input/update — keep the UI alive. Log the first of a
+                // run of the same failure and then at most once every few seconds, so one bad
+                // component cannot fill the log at the loop's 50 Hz.
+                long now = System.currentTimeMillis();
+                String signature = String.valueOf( t );
+                if ( !signature.equals( lastLoopFailure ) || now - lastLoopFailureLoggedMs > 5_000 ) {
+                    Logger.logThrowable( t );
+                    lastLoopFailure = signature;
+                    lastLoopFailureLoggedMs = now;
+                }
             }
             try {
                 // Poll cadence for the manual event loop. 20 ms (~50 Hz) keeps key/scroll response
@@ -358,7 +433,7 @@ public final class TuiApp
     {
         boolean running = TuiRuntime.isRunning( pack );
         ActionListDialogBuilder b = new ActionListDialogBuilder()
-                .setTitle( pack.getFriendlyName() )
+                .setTitle( clean( pack.getFriendlyName() ) )
                 .setDescription( running ? loc( "tui.actions.running" ) : loc( "tui.actions.choose" ) );
         if ( !running ) {
             b.addAction( loc( "tui.action.launch" ), () -> launch( pack ) );
@@ -420,12 +495,12 @@ public final class TuiApp
 
         TuiProgressProvider provider = new TuiProgressProvider( ( percent, sec, det, status ) ->
                 gui.getGUIThread().invokeLater( () -> {
-                    section.setText( sec == null ? "" : sec );
+                    section.setText( clean( sec ) );
                     String d = det == null ? "" : det;
                     if ( status != null && !status.isBlank() ) {
                         d = d.isEmpty() ? status : d + "   " + status;
                     }
-                    detail.setText( d );
+                    detail.setText( clean( d ) );
                     pct.setText( (int) Math.max( 0, Math.min( 100, percent ) ) + "%" );
                 } ) );
         pack.setProgressProvider( provider );
@@ -485,7 +560,7 @@ public final class TuiApp
                 gui.getGUIThread().invokeLater( () -> {
                     progress.close();
                     MessageDialog.showMessageDialog( gui, loc( "tui.launch.failed" ),
-                                                     String.valueOf( t.getMessage() ),
+                                                     cleanMessage( t.getMessage() ),
                                                      MessageDialogButton.OK );
                 } );
             }
@@ -823,7 +898,7 @@ public final class TuiApp
     private void error( String msg )
     {
         MessageDialog.showMessageDialog( gui, loc( "tui.error.invalid.title" ),
-                                         msg == null ? loc( "tui.error.invalid.body" ) : msg,
+                                         msg == null ? loc( "tui.error.invalid.body" ) : cleanMessage( msg ),
                                          MessageDialogButton.OK );
     }
 
@@ -1004,7 +1079,7 @@ public final class TuiApp
                 modal.close();
                 if ( finalError != null ) {
                     MessageDialog.showMessageDialog( gui, loc( "tui.generic.failed" ),
-                                                     String.valueOf( finalError.getMessage() ),
+                                                     cleanMessage( finalError.getMessage() ),
                                                      MessageDialogButton.OK );
                 }
                 else if ( onDone != null ) {
@@ -1128,7 +1203,7 @@ public final class TuiApp
     {
         try {
             String v = getter.get();
-            return v == null ? fallback : v;
+            return clean( v == null ? fallback : v );
         }
         catch ( Throwable t ) {
             return fallback;

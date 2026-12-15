@@ -117,6 +117,19 @@ public final class McpServer
     }
 
     /**
+     * Sets what to tell when an MCP session ends, so state tied to a session (its consent
+     * grants) ends with it.
+     *
+     * @param listener receives the ended session's id; {@code null} for none
+     *
+     * @since 2026.12
+     */
+    public void setSessionEndListener( java.util.function.Consumer< String > listener )
+    {
+        sessions.setOnEnded( listener );
+    }
+
+    /**
      * Returns the activity log this server records into.
      *
      * @return the activity log
@@ -150,9 +163,9 @@ public final class McpServer
      * Binds the listener using a caller-supplied bearer token, and publishes the endpoint file.
      * <p>
      * The token is supplied rather than generated so it can be the persisted one a client has
-     * already been configured with. If the requested port is unavailable the OS picks one
-     * instead — a busy port should degrade to "reconfigure your client" rather than to "the
-     * feature silently did not start".
+     * already been configured with. If the requested port is taken the server does not start
+     * and {@link PortInUseException} says so: clients configured for that port would otherwise
+     * keep sending their token to whatever holds it.
      *
      * @param requestedPort the loopback port to bind, or {@code 0} to let the OS choose
      * @param endpointFile  where to publish the endpoint descriptor, or {@code null} to skip
@@ -160,6 +173,7 @@ public final class McpServer
      *
      * @return the port actually bound
      *
+     * @throws PortInUseException   if the requested port is taken
      * @throws IOException           if no port could be bound or the endpoint file written
      * @throws IllegalStateException if the server is already running
      * @since 3.0
@@ -182,21 +196,15 @@ public final class McpServer
         try {
             port = transport.start( requestedPort );
         }
-        catch ( IOException preferredPortBusy ) {
-            // The configured port is taken -- by another launcher build, or by something else
-            // entirely. Falling back to an OS-assigned port keeps the feature working; the
-            // Settings pane and the endpoint file both report the port actually bound, so the
-            // user can see it differs from what they configured.
-            Logger.logWarningSilent( LocalizationManager.format( "log.mcpServer.portUnavailable", String.valueOf( requestedPort ) ) );
-            try {
-                port = transport.start( 0 );
+        catch ( IOException e ) {
+            // Leave no half-started server behind: a transport that failed to bind must not
+            // leave a token and executor alive suggesting otherwise. A taken port is not
+            // swapped for another: clients configured for it would keep connecting to it.
+            shutdownInternals();
+            if ( requestedPort > 0 && e instanceof java.net.BindException ) {
+                throw new PortInUseException( requestedPort, e );
             }
-            catch ( IOException e ) {
-                // Leave no half-started server behind: a transport that failed to bind must not
-                // leave a token and executor alive suggesting otherwise.
-                shutdownInternals();
-                throw e;
-            }
+            throw e;
         }
 
         endpointPath = endpointFile;
@@ -214,6 +222,43 @@ public final class McpServer
 
         Logger.logStd( LocalizationManager.format( "log.mcpServer.listening", String.valueOf( port ) ) );
         return port;
+    }
+
+    /**
+     * The configured MCP port is held by another program, so the server did not start.
+     *
+     * @since 2026.12
+     */
+    public static final class PortInUseException extends IOException
+    {
+        /** The port that was taken. */
+        private final int port;
+
+        /**
+         * Constructs the exception.
+         *
+         * @param port  the port that was taken
+         * @param cause the bind failure
+         *
+         * @since 2026.12
+         */
+        public PortInUseException( int port, Throwable cause )
+        {
+            super( "Port " + port + " is in use", cause );
+            this.port = port;
+        }
+
+        /**
+         * Returns the port that was taken.
+         *
+         * @return the port
+         *
+         * @since 2026.12
+         */
+        public int getPort()
+        {
+            return port;
+        }
     }
 
     /**

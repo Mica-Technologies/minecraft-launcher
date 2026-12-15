@@ -22,6 +22,7 @@ import com.micatechnologies.minecraft.launcher.consts.localization.LocalizationM
 import com.micatechnologies.minecraft.launcher.files.Logger;
 import com.micatechnologies.minecraft.launcher.mcp.tools.McpCallContext;
 import com.micatechnologies.minecraft.launcher.mcp.tools.McpTool;
+import com.micatechnologies.minecraft.launcher.mcp.tools.McpToolArguments;
 
 import java.util.function.LongSupplier;
 
@@ -191,6 +192,30 @@ public final class LauncherMcpAuthorizer implements McpAuthorizer
     }
 
     @Override
+    public boolean allowsWithoutPrompt( McpTool tool, McpCallContext context, JsonObject arguments )
+    {
+        if ( tool == null || context == null ) {
+            return false;
+        }
+        try {
+            String scope = McpToolArguments.grantScope( tool, arguments == null ? new JsonObject() : arguments );
+            boolean grantable = tool.offersSessionGrant() && !context.sessionId().isBlank();
+            McpApprovalEngine.Request request = new McpApprovalEngine.Request(
+                    tool.riskClass(),
+                    settings.policyFor( tool.name() ),
+                    settings.serverEnabled(),
+                    settings.autoApproveReadOnly(),
+                    prompt.isAvailable(),
+                    grantable ? grants.expiryFor( context.sessionId(), tool.name(), scope ) : 0L,
+                    clock.getAsLong() );
+            return McpApprovalEngine.resolve( request ) == McpApprovalDecision.ALLOW;
+        }
+        catch ( Exception e ) {
+            return false;
+        }
+    }
+
+    @Override
     public boolean authorize( McpTool tool, McpCallContext context, JsonObject arguments )
     {
         if ( tool == null || context == null ) {
@@ -200,16 +225,22 @@ public final class LauncherMcpAuthorizer implements McpAuthorizer
         long now;
         McpApprovalPolicy explicitPolicy;
         McpApprovalEngine.Request request;
+        String scope;
+        boolean grantable;
         try {
             now = clock.getAsLong();
             explicitPolicy = settings.policyFor( tool.name() );
+            // A session grant covers one session, one tool and these exact argument values,
+            // and only tools that neither start code nor delete data can hold one.
+            scope = McpToolArguments.grantScope( tool, arguments );
+            grantable = tool.offersSessionGrant() && !context.sessionId().isBlank();
             request = new McpApprovalEngine.Request(
                     tool.riskClass(),
                     explicitPolicy,
                     settings.serverEnabled(),
                     settings.autoApproveReadOnly(),
                     prompt.isAvailable(),
-                    grants.expiryFor( context.clientName(), tool.name() ),
+                    grantable ? grants.expiryFor( context.sessionId(), tool.name(), scope ) : 0L,
                     now );
         }
         catch ( Exception e ) {
@@ -229,7 +260,7 @@ public final class LauncherMcpAuthorizer implements McpAuthorizer
         }
 
         // "Always ask" is not satisfiable by a grant, so the dialog must not offer one.
-        boolean offerSessionGrant = explicitPolicy != McpApprovalPolicy.ASK;
+        boolean offerSessionGrant = explicitPolicy != McpApprovalPolicy.ASK && grantable;
         Answer answer;
         try {
             answer = prompt.ask( tool, context, arguments, offerSessionGrant );
@@ -244,7 +275,7 @@ public final class LauncherMcpAuthorizer implements McpAuthorizer
         }
 
         if ( answer == Answer.ALLOW_FOR_SESSION && offerSessionGrant ) {
-            grants.grant( context.clientName(), tool.name(),
+            grants.grant( context.sessionId(), context.clientName(), tool.name(), scope,
                           now + McpApprovalEngine.DEFAULT_GRANT_TTL_MS );
         }
         boolean allowed = answer != Answer.DENY;

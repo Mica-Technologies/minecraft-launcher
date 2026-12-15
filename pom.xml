@@ -200,9 +200,11 @@
       confusion surface where a malicious jitpack / u-team response could
       substitute a Central artifact (gson, commons-*, etc.). Both third-party
       repos are restricted to releases-only (no snapshots; all our deps from
-      them are pinned release versions). CI additionally routes everything
-      except these two repo IDs through Central via .mvn/ci-settings.xml so the
-      third-party hosts can only ever serve their own artifacts.
+      them are pinned release versions). What each third-party repo may serve is
+      enforced by Maven's remote repository filter (.mvn/maven.config and
+      .mvn/rrf/groupId-<repo id>.txt): jitpack.io only com.github.Dansoftowner,
+      repo.u-team.info only net.hycrafthd. That applies to every build, local and
+      CI. .mvn/ci-settings.xml only sends the other repositories' traffic to Central.
 
       JCenter was decommissioned by JFrog (read-only since 2021, full sunset
       August 2024); every artifact published there is long since mirrored to
@@ -967,7 +969,7 @@
                                         <argument>${msi.machine.dir}</argument>
                                         <argument>--license-file</argument>
                                         <argument>${project.basedir}/LICENSE</argument>
-                                        <argument>--win-dir-chooser</argument>
+                                        <!-- No folder chooser for the per-machine MSI: it always installs under Program Files, which only administrators can change. -->
                                         <argument>--win-menu</argument>
                                         <argument>--win-menu-group</argument>
                                         <argument>Mica Minecraft Launcher</argument>

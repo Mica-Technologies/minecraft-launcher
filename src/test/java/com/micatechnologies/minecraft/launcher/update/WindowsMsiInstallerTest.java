@@ -65,19 +65,30 @@ class WindowsMsiInstallerTest
     @Test
     void theHelperGetsEveryValueAsANamedParameter()
     {
-        List< String > command = WindowsMsiInstaller.helperCommand( Path.of( "h.ps1" ), MSI, true, List.of( 200L, 100L ),
-                                                                    STARTER, LOG );
+        List< String > command = WindowsMsiInstaller.helperCommand( Path.of( "h.ps1" ), MSI, "ab12", true,
+                                                                    List.of( 200L, 100L ), STARTER, LOG );
 
-        assertEquals( List.of( "powershell.exe", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
-                               "-WindowStyle", "Hidden", "-File", "h.ps1", "-Msi", MSI.toString(), "-Pids", "200,100",
+        assertEquals( List.of( WindowsMsiInstaller.powershell(), "-NoProfile", "-NonInteractive", "-ExecutionPolicy",
+                               "Bypass", "-WindowStyle", "Hidden", "-File", "h.ps1", "-Msi", MSI.toString(),
+                               "-Sha256", "ab12", "-Pids", "200,100",
                                "-Elevate", "1", "-Log", LOG.toString(), "-Relaunch", STARTER ), command );
+    }
+
+    @Test
+    void powershellIsRunFromSystem32ByFullPath()
+    {
+        String p = WindowsMsiInstaller.powershell();
+        assertTrue( p.matches( "[A-Za-z]:\\\\.*" ), p );
+        assertTrue( p.toLowerCase().endsWith( "system32\\windowspowershell\\v1.0\\powershell.exe" ), p );
+        assertTrue( WindowsMsiInstaller.HELPER.contains( "Join-Path $env:SystemRoot 'System32\\msiexec.exe'" ) );
+        assertFalse( WindowsMsiInstaller.HELPER.contains( "-FilePath 'msiexec.exe'" ) );
     }
 
     @Test
     void withoutARelaunchThereIsNoRelaunchParameter()
     {
-        List< String > command = WindowsMsiInstaller.helperCommand( Path.of( "h.ps1" ), MSI, false, List.of( 200L ),
-                                                                    null, LOG );
+        List< String > command = WindowsMsiInstaller.helperCommand( Path.of( "h.ps1" ), MSI, "ab12", false,
+                                                                    List.of( 200L ), null, LOG );
 
         assertFalse( command.contains( "-Relaunch" ) );
         assertEquals( "0", command.get( command.indexOf( "-Elevate" ) + 1 ) );
@@ -102,7 +113,7 @@ class WindowsMsiInstallerTest
             }
         };
 
-        WindowsMsiInstaller.schedule( MSI, false, List.of( 200L ), STARTER, LOG, runner );
+        WindowsMsiInstaller.schedule( MSI, "ab12", false, List.of( 200L ), STARTER, LOG, runner );
 
         assertEquals( 1, started.size() );
         Path script = Path.of( started.get( 0 ).get( 8 ) );
@@ -131,7 +142,7 @@ class WindowsMsiInstallerTest
         };
 
         assertThrows( IOException.class,
-                      () -> WindowsMsiInstaller.schedule( MSI, false, List.of( 200L ), null, LOG, failing ) );
+                      () -> WindowsMsiInstaller.schedule( MSI, "ab12", false, List.of( 200L ), null, LOG, failing ) );
         assertFalse( Files.exists( scripts.get( 0 ) ) );
     }
 

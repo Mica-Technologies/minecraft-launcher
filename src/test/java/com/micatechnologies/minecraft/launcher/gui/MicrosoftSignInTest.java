@@ -81,4 +81,41 @@ class MicrosoftSignInTest
     {
         assertEquals( "abc", MicrosoftSignIn.parseCallback( REDIRECT + "?code=abc#frag" ).code() );
     }
+
+    @Test
+    void onlyHttpsMicrosoftSignInAddressesAreAllowed()
+    {
+        assertTrue( MicrosoftSignIn.isAllowedNavigation( "about:blank" ) );
+        assertTrue( MicrosoftSignIn.isAllowedNavigation( "https://login.live.com/oauth20_authorize.srf?x=1" ) );
+        assertTrue( MicrosoftSignIn.isAllowedNavigation( "https://ACCOUNT.live.com/proofs" ) );
+        assertTrue( MicrosoftSignIn.isAllowedNavigation( "https://login.microsoftonline.com/consumers/" ) );
+        for ( String refused : new String[]{ "http://login.live.com/", "https://login.live.com.example.com/",
+                                             "https://other.example/", "https://user@login.live.com/",
+                                             "https://login.live.com:8443/", "file:///C:/x.html",
+                                             "javascript:alert(1)", "data:text/html,x" } ) {
+            assertFalse( MicrosoftSignIn.isAllowedNavigation( refused ), refused );
+        }
+    }
+
+    @Test
+    void theRedirectIsMatchedExactlyNotByPrefix()
+    {
+        assertTrue( MicrosoftSignIn.isRedirect( "https://login.live.com/oauth20_desktop.srf?code=abc" ) );
+        assertFalse( MicrosoftSignIn.isRedirect( "https://login.live.com/oauth20_desktop.srf.x?code=abc" ) );
+        assertFalse( MicrosoftSignIn.isRedirect( "https://login.live.com/oauth20_desktop.srfx?code=abc" ) );
+        assertFalse( MicrosoftSignIn.isRedirect( "http://login.live.com/oauth20_desktop.srf?code=abc" ) );
+        assertFalse( MicrosoftSignIn.isRedirect( null ) );
+    }
+
+    /** The redirect's own error text never reaches the dialog. */
+    @Test
+    void theShownErrorIsFixedText()
+    {
+        String shown = MicrosoftSignIn.errorForDisplay();
+        MicrosoftSignIn.Callback callback = MicrosoftSignIn.parseCallback(
+                "https://login.live.com/oauth20_desktop.srf?error=x&error_description=Call%20this%20number" );
+        assertFalse( shown.contains( "number" ) );
+        assertFalse( shown.isBlank() );
+        assertTrue( callback.error().contains( "number" ), "the detail is kept for the log" );
+    }
 }
