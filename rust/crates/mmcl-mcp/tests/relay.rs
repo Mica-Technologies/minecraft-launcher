@@ -245,19 +245,7 @@ fn a_port_taken_over_mid_run_gets_no_messages() {
     std::fs::write(&path, saved).unwrap();
     let (gate, _e, _r) = Gate::new();
     let other = server_with(gate);
-    // The stopped listener can hold the port for a moment after `stop` returns (seen on
-    // Linux CI), so give the new program a few tries before it counts as a failure.
-    let mut attempts = 0;
-    loop {
-        match other.start(port, None, &"1".repeat(64)) {
-            Ok(_) => break,
-            Err(_) if attempts < 40 => {
-                attempts += 1;
-                std::thread::sleep(std::time::Duration::from_millis(50));
-            }
-            Err(e) => panic!("the port never came free: {e:?}"),
-        }
-    }
+    other.start(port, None, &"1".repeat(64)).unwrap();
     p.send(r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#);
     assert!(p.nothing_for(200), "a refused notification stays silent");
     p.send(r#"{"jsonrpc":"2.0","id":7,"method":"ping"}"#);

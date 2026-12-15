@@ -55,6 +55,12 @@ pub fn bind_loopback(port: u16) -> io::Result<std::net::TcpListener> {
     let socket = Socket::new(Domain::IPV4, Type::STREAM, Some(Protocol::TCP))?;
     #[cfg(windows)]
     set_exclusive_addr_use(&socket)?;
+    // On Unix a port whose last connections are still in TIME_WAIT cannot be bound again
+    // without SO_REUSEADDR, so stopping and restarting the server (or the launcher) soon after
+    // a client used it would fail with "port in use". SO_REUSEADDR on Unix still refuses a
+    // port another socket is actively listening on.
+    #[cfg(unix)]
+    socket.set_reuse_address(true)?;
     let addr = SocketAddr::V4(SocketAddrV4::new(Ipv4Addr::LOCALHOST, port));
     socket.bind(&addr.into())?;
     socket.listen(64)?;
