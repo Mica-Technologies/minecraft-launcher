@@ -35,6 +35,7 @@ pub mod launcher_update;
 pub mod mod_conflict;
 pub mod quick_start;
 pub mod scan_ack;
+pub mod side_by_side;
 pub mod widgets;
 
 use std::collections::HashMap;
@@ -340,6 +341,11 @@ pub fn install(cx: &mut App, engine: &Engine) {
     use mmcl_ui::screens::home_browse as hb;
     let e = engine.clone();
     hb::set_quick_start_handler(cx, move |window, cx| {
+        // The offer to bring things over from the side-by-side folder comes first; it opens
+        // the wizard itself once it is answered.
+        if side_by_side::holds_quick_start() {
+            return;
+        }
         let owner = Owner::of(window, cx);
         quick_start::show_quick_start_if_needed(e.clone(), owner, cx);
     });

@@ -277,7 +277,8 @@ fn install_hooks(cx: &mut App, engine: &Engine) {
     shell::set_close_app_handler(cx, close_app);
     shell::set_restart_handler(cx, restart_app);
     shell::on_theme_changed(cx, mmcl_running_games::refresh_theme);
-    shell::on_screen_shown(cx, |id, window, cx| {
+    let side_by_side_engine = engine.clone();
+    shell::on_screen_shown(cx, move |id, window, cx| {
         // Cold-start timing (opt-in, MMCL_PROFILE_OUTPUT): the first frame of the pack list
         // ends the run, as Java's main_menu_painted does.
         if id == ScreenId::HOME && mmcl_util::profiler::is_enabled() {
@@ -296,6 +297,9 @@ fn install_hooks(cx: &mut App, engine: &Engine) {
         // Windows: warn (once per process) if a queued boot-time delete would remove the
         // launcher executable (packaging-ci §9).
         crate::dialogs::install_guard::check_once(cx);
+        // Once per process: the offer to bring things over from the side-by-side folder, or
+        // (side-by-side build) the notice that the launcher has moved.
+        crate::dialogs::side_by_side::check_once(side_by_side_engine.clone(), cx);
     });
 
     mmcl_running_games::set_dock_room_provider(cx, |window_height, _window, cx| {
