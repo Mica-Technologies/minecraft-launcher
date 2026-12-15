@@ -58,12 +58,20 @@ impl mmcl_discord::PresenceHost for EngineHost {
     }
 
     fn handle_join(&self, uri: &str) {
-        // The Rust build does not own `mmcl://` (the Java launcher keeps the scheme), so a
-        // Discord join is logged rather than dispatched.
-        mmcl_log::debug(&mmcl_i18n::tf!(
-            "log.engine.discordJoinIgnored",
-            mmcl_log::redact(uri).into_owned()
-        ));
+        // With the Java launcher's identity a Discord join is a deep link like any other (Java
+        // `LauncherUriHandler.handle`); the platform host's dispatcher still confirms it. The
+        // side-by-side build does not own `mmcl://`, so there it is only logged.
+        let host = match mmcl_core::AppIdentity::current().kind {
+            mmcl_core::IdentityKind::Java => mmcl_platform::host::host(),
+            mmcl_core::IdentityKind::RustSideBySide => None,
+        };
+        match host {
+            Some(host) => host.handle_deep_link(uri),
+            None => mmcl_log::debug(&mmcl_i18n::tf!(
+                "log.engine.discordJoinIgnored",
+                mmcl_log::redact(uri).into_owned()
+            )),
+        }
     }
 }
 

@@ -2,8 +2,8 @@
 
 //! Layer-0 core of the Mica Minecraft Launcher (Rust port).
 //!
-//! - [`identity`]: [`AppIdentity`], the single switch between the side-by-side Rust identity
-//!   and the Java one (names, data folder, ports, installer and OS ids).
+//! - [`identity`]: [`AppIdentity`], the build-time switch between the Java launcher's identity
+//!   (the default) and the side-by-side one (names, data folder, ports, installer and OS ids).
 //! - [`build`]: version, flavour, [`BuildInfo`].
 //! - [`mode`]: [`GameMode`] and the process-wide current mode.
 //! - [`args`]: the command-line grammar ([`LauncherArgs`], [`PreSession`], [`CommandLine`]),

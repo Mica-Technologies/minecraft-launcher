@@ -15,6 +15,7 @@ use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
 include!("src/version_numeric.rs");
+include!("src/identity_select.rs");
 
 const SENTINEL_VERSION: &str = "0.0.0-no-git-tag";
 
@@ -24,8 +25,21 @@ fn main() {
         "MMCL_VERSION_NUMERIC",
         "MMCL_ENVIRONMENT",
         "MMCL_ENV",
+        IDENTITY_ENV,
     ] {
         println!("cargo:rerun-if-env-changed={var}");
+    }
+    println!("cargo:rerun-if-changed=src/identity_select.rs");
+    // The identity is read with `option_env!` in `identity.rs`; reject a bad value here with a
+    // message that says what is allowed.
+    let identity = std::env::var(IDENTITY_ENV).ok();
+    if identity_value_is_side_by_side(identity.as_deref()).is_none() {
+        panic!(
+            "{IDENTITY_ENV}={:?} is not a launcher identity: leave it unset (or set it to \
+             `{IDENTITY_VALUE_JAVA}`) for the Java launcher's identity, or set \
+             `{IDENTITY_VALUE_RUST_SIDE_BY_SIDE}` for the side-by-side build",
+            identity.unwrap_or_default()
+        );
     }
 
     let manifest_dir = PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").unwrap_or_default());

@@ -5,11 +5,11 @@
 //! Runs on every startup off the UI thread and is idempotent. Skipped in dev builds (never
 //! register an IDE or `target/debug` binary) and when the executable path is unknown.
 //!
-//! **What gets registered follows the [`AppIdentity`]:** the Rust build, while it lives beside
-//! the Java launcher, registers **neither** `mmcl://` nor `.mmcjson` (Java keeps those, or each
-//! launcher would steal the other's links). For it this module only writes the Linux `.desktop`
-//! entry that carries the recent-modpack actions. The full registration (HKCU classes, MIME
-//! package) is kept for the Java identity, so the switch-over is the one identity constant.
+//! **What gets registered follows the [`AppIdentity`]:** the Java identity's release build does
+//! the full registration (HKCU classes, MIME package). The side-by-side build registers
+//! **neither** `mmcl://` nor `.mmcjson` (the Java launcher beside it keeps those, or each would
+//! steal the other's links); for it this module only writes the Linux `.desktop` entry that
+//! carries the recent-modpack actions.
 //!
 //! - Windows (HKCU only, no admin): the `mmcl` protocol key and the `.mmcjson` ProgID with its
 //!   Explorer icon, then `SHChangeNotify(SHCNE_ASSOCCHANGED)` so Explorer notices.

@@ -2,12 +2,13 @@
 
 //! Every launcher folder and file (`LocalPathConstants` + `LocalPathManager`).
 //!
-//! The layout under the root mirrors the Java launcher exactly, so pointing the Rust build at
-//! the Java data folder later only means switching [`crate::identity::ACTIVE_IDENTITY`].
+//! The layout under the root mirrors the Java launcher exactly: with the Java identity
+//! ([`crate::identity::ACTIVE_IDENTITY`]) this launcher uses the Java data folder as it is.
 //!
 //! Roots:
 //! - **client**: `MMCL_DATA_DIR` when set and non-empty, else `<home>/<identity data folder>`
-//!   (`~/.MicaMinecraftLauncherRS`, dev `~/.MicaMinecraftLauncherRSDEV`). The same on every OS:
+//!   (`~/.MicaMinecraftLauncher`, dev `~/.MicaMinecraftLauncherDEV`; the side-by-side build's
+//!   `~/.MicaMinecraftLauncherRS[DEV]`). The same on every OS:
 //!   not XDG and not `%APPDATA%`, exactly like Java's `user.home`.
 //! - **server**: the working directory at startup (snapshot once, see [`snapshot_startup_cwd`]).
 //!
@@ -23,7 +24,7 @@ use std::sync::OnceLock;
 use crate::identity::AppIdentity;
 use crate::mode::{self, GameMode};
 
-/// Environment variable that overrides the client data folder (tests, side-by-side runs).
+/// Environment variable that overrides the client data folder (tests, separate test installs).
 pub const DATA_DIR_ENV: &str = "MMCL_DATA_DIR";
 
 /// `config`

@@ -30,7 +30,7 @@ use std::io::Write;
 use std::path::PathBuf;
 
 use anyhow::{Context, Result, bail};
-use mmcl_core::{ACTIVE_IDENTITY, AppIdentity, Flavor};
+use mmcl_core::{AppIdentity, Flavor};
 
 use ctx::Args;
 
@@ -135,7 +135,7 @@ fn log_versions(ctx: &ctx::Ctx) {
 /// Computes the version for a CI mode and prints `key=value` lines (also appended to
 /// `$GITHUB_OUTPUT` with `--github-output`).
 fn cmd_version(args: &Args) -> Result<()> {
-    let identity = AppIdentity::of(ACTIVE_IDENTITY, Flavor::Release);
+    let identity = AppIdentity::of(ctx::identity_kind()?, Flavor::Release);
     let prefix = identity.release_tag_prefix;
     let repo = ctx::workspace_dir()
         .parent()
