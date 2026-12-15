@@ -20,8 +20,9 @@
 //! - [`live`]: the engine-backed [`tools::LauncherView`], [`tools::LauncherActions`],
 //!   [`bootstrap::McpConfig`] and [`bootstrap::McpHost`].
 //!
-//! The port is the identity's MCP port ([`mmcl_core::AppIdentity::mcp_port`]): 47833 release,
-//! 47834 dev for the side-by-side Rust build, a pair separate from the single-instance ports.
+//! The port is the identity's MCP port ([`mmcl_core::AppIdentity::mcp_port`]): 47823 release,
+//! 47824 dev (the Java launcher's; 47833/47834 for the side-by-side build), a pair separate
+//! from the single-instance ports.
 
 pub mod activity;
 pub mod approval;

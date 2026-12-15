@@ -345,9 +345,9 @@ pub fn start_and_supervise(installer: &AppImageInstaller) -> io::Result<Supervis
         FirstStart::Confirmed | FirstStart::ExitedCleanly => Ok(Supervised::Confirmed),
         FirstStart::Failed | FirstStart::TimedOut => {
             if outcome == FirstStart::TimedOut {
-                // Our own child, by its handle (its PID).
-                let _ = child.kill();
-                let _ = child.wait();
+                // Our own child and, through its process group, the launcher that AppRun
+                // starts as its child.
+                crate::process::kill_detached(&mut child);
             }
             match installer.rollback()? {
                 Some(restored) => {

@@ -22,6 +22,7 @@ mod operations;
 mod optional_mods;
 pub mod scan_ack;
 pub(crate) mod servers;
+pub mod side_by_side;
 pub mod steam;
 
 pub use net_hooks::OfflineHttp;

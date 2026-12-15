@@ -17,14 +17,31 @@
 //
 // Version: env MMCL_WIN_VERSION (set by `cargo xtask dist windows`), else derived from
 // MMCL_VERSION (year shortened to two digits so the major part fits in 255), else 0.0.0.0.
-// Product name: MMCL_ENVIRONMENT=DEV selects the dev display name.
+// Product name: the identity's display name, as `mmcl_core::identity` has it: MMCL_IDENTITY
+// (read exactly as mmcl-core reads it, through the shared `identity_select.rs`) picks the Java
+// or side-by-side set, and MMCL_ENVIRONMENT=DEV the dev flavour.
 
 use std::path::{Path, PathBuf};
 
-const RELEASE_NAME: &str = "Mica Minecraft Launcher (Rust)";
-const DEV_NAME: &str = "Mica Minecraft Launcher (Rust) DEV";
+include!("../mmcl-core/src/identity_select.rs");
+
+/// The display names of `mmcl_core::identity` (JAVA_RELEASE, JAVA_DEV, RUST_RELEASE, RUST_DEV).
+const JAVA_RELEASE_NAME: &str = "Mica Minecraft Launcher";
+const JAVA_DEV_NAME: &str = "Mica Minecraft Launcher DEV";
+const RUST_RELEASE_NAME: &str = "Mica Minecraft Launcher (Rust)";
+const RUST_DEV_NAME: &str = "Mica Minecraft Launcher (Rust) DEV";
 const VENDOR: &str = "Mica Technologies";
 const DESCRIPTION: &str = "Mica Minecraft Launcher";
+
+/// The VERSIONINFO product name for an identity and flavour.
+fn product_name(side_by_side: bool, dev: bool) -> &'static str {
+    match (side_by_side, dev) {
+        (false, false) => JAVA_RELEASE_NAME,
+        (false, true) => JAVA_DEV_NAME,
+        (true, false) => RUST_RELEASE_NAME,
+        (true, true) => RUST_DEV_NAME,
+    }
+}
 
 fn main() {
     for var in [
@@ -32,10 +49,20 @@ fn main() {
         "MMCL_VERSION",
         "MMCL_ENVIRONMENT",
         "MMCL_ENV",
+        IDENTITY_ENV,
     ] {
         println!("cargo:rerun-if-env-changed={var}");
     }
     println!("cargo:rerun-if-changed=build.rs");
+    println!("cargo:rerun-if-changed=../mmcl-core/src/identity_select.rs");
+    let identity = std::env::var(IDENTITY_ENV).ok();
+    let Some(side_by_side) = identity_value_is_side_by_side(identity.as_deref()) else {
+        panic!(
+            "{IDENTITY_ENV}={:?} is not a launcher identity (unset, `{IDENTITY_VALUE_JAVA}` or \
+             `{IDENTITY_VALUE_RUST_SIDE_BY_SIDE}`)",
+            identity.unwrap_or_default()
+        );
+    };
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("windows") {
         return;
     }
@@ -57,7 +84,7 @@ fn main() {
     let dev = non_empty("MMCL_ENVIRONMENT")
         .or_else(|| non_empty("MMCL_ENV"))
         .is_some_and(|v| v.eq_ignore_ascii_case("DEV"));
-    let product = if dev { DEV_NAME } else { RELEASE_NAME };
+    let product = product_name(side_by_side, dev);
     let year = std::env::var("SOURCE_DATE_EPOCH")
         .ok()
         .and_then(|s| s.parse::<i64>().ok())

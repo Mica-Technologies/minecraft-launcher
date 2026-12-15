@@ -3,28 +3,39 @@
 //! The single-instance lock and its IPC (`SingleInstanceLock`, `WindowsForeground`).
 //!
 //! The lock is a TCP listener on `127.0.0.1:<port>` (this identity's
-//! [`single_instance_port`](mmcl_core::AppIdentity::single_instance_port): 47831, dev 47832,
-//! so it never collides with an installed Java launcher). The OS frees the port on any exit,
-//! so there are no stale lock files. On Windows the socket is bound with `SO_EXCLUSIVEADDRUSE`
-//! like Java's `ServerSocket`, so no other process can co-bind with `SO_REUSEADDR`.
+//! [`single_instance_port`](mmcl_core::AppIdentity::single_instance_port): 47821, dev 47822,
+//! the Java launcher's ports; the side-by-side build uses 47831/47832). The OS frees the port
+//! on any exit, so there are no stale lock files. On Windows the socket is bound with
+//! `SO_EXCLUSIVEADDRUSE` like Java's `ServerSocket`, so no other process can co-bind with
+//! `SO_REUSEADDR`.
 //!
-//! A second launch forwards its request (`mmcl://open` for a plain launch, or a deep link) to
-//! the holder. The shared secret is a token of 32 random bytes in lowercase hex that the holder
-//! wrote to `<client config>/single-instance.token` (owner-only). Before sending anything else,
-//! the second launch makes whatever listens on the port prove it holds that token:
+//! The wire format is exactly the Java launcher's (`SingleInstanceLock`, 2026.12.14), so a Java
+//! and a Rust launcher on one machine hand off to each other. Every line is UTF-8 ended by
+//! `\n`. A second launch forwards its request (`mmcl://open` for a plain launch, or a deep link)
+//! to the holder. The shared secret is a token of 32 random bytes in lowercase hex (no line
+//! break) that the holder wrote to `<client data folder>/config/single-instance.token`
+//! (owner-only). Before sending anything else, the second launch makes whatever listens on the
+//! port prove it holds that token:
 //!
-//! 1. second launch: `HELLO <nonce>` (32 random bytes, lowercase hex);
-//! 2. holder: `PROOF <hex(HMAC-SHA256(key = token, msg = nonce + "mmcl-single-instance-proof-v1"))>`;
-//! 3. only when the proof checks out: `token\npayload\n`.
+//! 1. second launch: `PROVE <nonce>` (32 random bytes, 64 lowercase hex characters);
+//! 2. holder: `PROOF <hex(HMAC-SHA256(key = token, msg = "mmcl-single-instance-proof-v1|" + nonce))>`
+//!    in lowercase, or `REJECTED` for a nonce that is not 64 lowercase hex characters (and a
+//!    launcher from before the proof reads the `PROVE` line as a wrong token: `REJECTED` too);
+//! 3. only when the proof checks out: `<token>\n<payload>\n`, line breaks in the payload
+//!    replaced by spaces;
+//! 4. holder: `OK WINDOW`, `OK NOWINDOW` or `REJECTED` (wrong token); nothing for a blank
+//!    payload. While its UI thread has stopped answering (the app's watchdog, through
+//!    [`set_unresponsive_probe`]) it answers `OK HUNG <pid>` instead and acts on nothing, so
+//!    the second launch can offer to end it (utilities-platform §6.17).
 //!
-//! A listener that cannot prove it ([`ForwardResult::NotVerified`]) gets neither the token nor
-//! the payload, and nothing it says is believed: a program that took the port while no
-//! launcher ran cannot read deep links or have a process of its choosing offered for ending.
-//! The holder still takes the old `token\npayload\n` form from a launcher from before the
-//! proof. It answers `OK WINDOW`, `OK NOWINDOW` or `REJECTED`.
-//! While its UI thread has stopped answering (the app's watchdog, through
-//! [`set_unresponsive_probe`]) it answers `OK HUNG <pid>` instead and acts on nothing, so the
-//! second launch can offer to end it (utilities-platform §6.17).
+//! A listener that cannot prove it ([`ForwardResult::NotVerified`], Java's `UNREACHABLE`) gets
+//! neither the token nor the payload, and nothing it says is believed: a program that took the
+//! port while no launcher ran cannot read deep links or have a process of its choosing offered
+//! for ending. The holder still takes the old `<token>\n<payload>\n` form from a launcher from
+//! before the proof. There is no other message (no ping).
+//!
+//! The holder acts on `mmcl://` payloads; this launcher also opens a `file:` URL payload (a
+//! `.mmcjson` a second launch was opened with), which a Java holder logs and ignores.
 //!
 //! **Guard (issue #92):** a second launch whose request was not delivered must tell the user
 //! why ([`ForwardResult::user_message_key`]) instead of exiting silently.
@@ -68,12 +79,16 @@ const REPLY_OK: &str = "OK";
 const REPLY_WINDOW: &str = "WINDOW";
 const REPLY_NO_WINDOW: &str = "NOWINDOW";
 const REPLY_REJECTED: &str = "REJECTED";
-/// First word of a second launch's opening line, followed by its nonce.
-const HELLO: &str = "HELLO";
-/// First word of the holder's answer to `HELLO`, followed by its proof.
+/// First word of a second launch's opening line, followed by a space and its nonce (Java
+/// `PROVE`).
+const PROVE: &str = "PROVE";
+/// First word of the holder's answer to `PROVE`, followed by its proof (Java `PROOF`).
 const PROOF: &str = "PROOF";
-/// The fixed label after the nonce in the proven message.
-const PROOF_LABEL: &str = "mmcl-single-instance-proof-v1";
+/// The fixed label in front of the nonce in the proven message (Java `PROOF_LABEL`), bound into
+/// every proof so it cannot be reused by another protocol keyed on the same token.
+const PROOF_LABEL: &str = "mmcl-single-instance-proof-v1|";
+/// Characters in a nonce: 32 random bytes as lowercase hex.
+const NONCE_HEX_LEN: usize = 64;
 /// Second word of the reply: the holder's windows have stopped responding. A third word gives
 /// its process id. Launchers from before this word read the three-word reply as unconfirmed.
 const REPLY_HUNG: &str = "HUNG";
@@ -195,28 +210,33 @@ pub fn slow_equals(a: Option<&str>, b: Option<&str>) -> bool {
     diff == 0
 }
 
-/// The proof that a holder knows `token`, for a second launch's `nonce` (lowercase hex).
+/// The proof that a holder knows `token`, for a second launch's `nonce` (Java `proofFor`):
+/// lowercase hex of HMAC-SHA256 keyed with the token's UTF-8 bytes over
+/// `"mmcl-single-instance-proof-v1|" + nonce`.
 pub fn hand_off_proof(token: &str, nonce: &str) -> String {
-    let msg = format!("{nonce}{PROOF_LABEL}");
+    let msg = format!("{PROOF_LABEL}{nonce}");
     mmcl_util::hash::hmac_sha256_hex(token.as_bytes(), msg.as_bytes())
 }
 
-/// Whether `s` is a well-formed nonce: 32 to 128 lowercase hex characters.
+/// Whether `s` is a well-formed nonce: exactly 64 lowercase hex characters (Java checks
+/// `[0-9a-f]{64}`).
 pub fn is_nonce(s: &str) -> bool {
-    (32..=128).contains(&s.len()) && s.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+    s.len() == NONCE_HEX_LEN && s.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
 }
 
-/// Whether `reply` is `PROOF <p>` with the right proof for `nonce` under `token` (constant
-/// time). Anything else, an empty token included, is not.
+/// Whether `reply` is `PROOF <p>` with the right proof for `nonce` under `token` (Java
+/// `isValidProof`): the trimmed reply split at single spaces must be exactly those two words,
+/// and the proof must equal the expected lowercase hex (constant time, case-sensitive).
+/// Anything else, an empty token included, is not.
 pub fn proof_is_valid(token: &str, nonce: &str, reply: Option<&str>) -> bool {
-    let Some(p) = reply
-        .and_then(|r| r.trim().strip_prefix(PROOF))
-        .and_then(|r| r.strip_prefix(' '))
-    else {
+    let Some(reply) = reply else {
         return false;
     };
-    !token.is_empty()
-        && mmcl_util::hash::constant_time_hex_eq(p.trim(), &hand_off_proof(token, nonce))
+    let words: Vec<&str> = reply.trim().split(' ').collect();
+    words.len() == 2
+        && words[0] == PROOF
+        && !token.is_empty()
+        && slow_equals(Some(&hand_off_proof(token, nonce)), Some(words[1]))
 }
 
 /// A fresh IPC token: 32 random bytes as lowercase hex.
@@ -495,11 +515,17 @@ fn handle_incoming(
 
     let first = read_capped_line(&mut reader, MAX_LINE_BYTES, deadline);
     // A second launch first asks for the proof that this process holds the token; one from
-    // before the proof sends the token straight away.
-    let token_line = match first.as_deref().and_then(|l| l.trim().strip_prefix(HELLO)) {
+    // before the proof sends the token straight away. As in Java: the raw line must start with
+    // `PROVE `, and the rest, trimmed, must be 64 lowercase hex characters.
+    let prove = first
+        .as_deref()
+        .filter(|_| !expected.is_empty())
+        .and_then(|l| l.strip_prefix(PROVE))
+        .and_then(|l| l.strip_prefix(' '));
+    let token_line = match prove {
         Some(rest) => {
             let nonce = rest.trim();
-            if expected.is_empty() || !rest.starts_with(' ') || !is_nonce(nonce) {
+            if !is_nonce(nonce) {
                 reply(&mut writer, REPLY_REJECTED);
                 return;
             }
@@ -662,7 +688,7 @@ fn forward_to(port: u16, token_file: &Path, payload: Option<&str>) -> ForwardRes
     // The listener proves it holds the token before it is sent anything else.
     let nonce = new_token();
     if stream
-        .write_all(format!("{HELLO} {nonce}\n").as_bytes())
+        .write_all(format!("{PROVE} {nonce}\n").as_bytes())
         .and_then(|_| stream.flush())
         .is_err()
     {
@@ -771,7 +797,7 @@ mod tests {
 
     #[test]
     fn an_unknown_reply_is_unconfirmed() {
-        assert_eq!(parse_reply(Some("HELLO")), Unconfirmed);
+        assert_eq!(parse_reply(Some("PROVE")), Unconfirmed);
         assert_eq!(parse_reply(Some("")), Unconfirmed);
     }
 
@@ -799,31 +825,45 @@ mod tests {
 
     const TOKEN: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
 
+    /// A fixed nonce for the byte-exact tests.
+    const NONCE: &str = "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff";
+    /// HMAC-SHA256(key = TOKEN, msg = "mmcl-single-instance-proof-v1|" + NONCE), computed outside
+    /// this code base (Python `hmac.new(...).hexdigest()` and `openssl dgst -sha256 -hmac`
+    /// agree): what Java's `proofFor(TOKEN, NONCE)` returns.
+    const JAVA_PROOF: &str = "5a8ced1f23d417d94ef458ff78f9ac86f21f1d50d161f6886c3ca2687e12c03e";
+
     #[test]
-    fn the_proof_is_an_hmac_of_the_nonce_and_label_under_the_token() {
-        let nonce = "00112233445566778899aabbccddeeff";
+    fn the_proof_matches_javas_proof_for() {
+        assert_eq!(hand_off_proof(TOKEN, NONCE), JAVA_PROOF);
+        assert!(is_nonce(NONCE));
+        assert!(proof_is_valid(
+            TOKEN,
+            NONCE,
+            Some(&format!("PROOF {JAVA_PROOF}\n"))
+        ));
+    }
+
+    #[test]
+    fn the_proof_is_checked_like_javas_is_valid_proof() {
+        let nonce = NONCE;
         let p = hand_off_proof(TOKEN, nonce);
-        assert_eq!(
-            p,
-            mmcl_util::hash::hmac_sha256_hex(
-                TOKEN.as_bytes(),
-                b"00112233445566778899aabbccddeeffmmcl-single-instance-proof-v1"
-            )
-        );
         assert!(proof_is_valid(
             TOKEN,
             nonce,
             Some(&format!("PROOF {p}\r\n"))
         ));
-        assert!(proof_is_valid(
+        // Java compares the hex case-sensitively, on exactly two words.
+        assert!(!proof_is_valid(
             TOKEN,
             nonce,
             Some(&format!("PROOF {}", p.to_uppercase()))
         ));
+        assert!(!proof_is_valid(TOKEN, nonce, Some(&format!("PROOF  {p}"))));
+        assert!(!proof_is_valid(TOKEN, nonce, Some(&format!("PROOF {p} x"))));
         assert!(!proof_is_valid("other", nonce, Some(&format!("PROOF {p}"))));
         assert!(!proof_is_valid(
             TOKEN,
-            "ff112233445566778899aabbccddeeff",
+            &format!("ff{}", &nonce[2..]),
             Some(&format!("PROOF {p}"))
         ));
         assert!(!proof_is_valid(
@@ -843,7 +883,105 @@ mod tests {
         }
         assert!(is_nonce(&new_token()));
         assert!(!is_nonce("0011"));
-        assert!(!is_nonce(&"A".repeat(32)));
+        assert!(!is_nonce(&"a".repeat(32)), "Java takes exactly 64");
+        assert!(!is_nonce(&"a".repeat(128)));
+        assert!(!is_nonce(&"A".repeat(64)));
+    }
+
+    /// Reads one `\n`-ended line from a raw socket, line break included.
+    fn raw_line(r: &mut impl BufRead) -> String {
+        let mut line = String::new();
+        r.read_line(&mut line).unwrap();
+        line
+    }
+
+    #[test]
+    fn as_holder_it_answers_javas_exact_bytes() {
+        let dir = tempfile::tempdir().unwrap();
+        let rec = Arc::new(Recorder {
+            window: true,
+            ..Default::default()
+        });
+        let lock = SingleInstance::new(0, dir.path().join("config").join("single-instance.token"))
+            .with_host(rec.clone());
+        assert!(lock.try_acquire());
+        // The token file: 64 lowercase hex characters, no line break, as Java writes it.
+        let token = std::fs::read_to_string(lock.token_file()).unwrap();
+        assert_eq!(token.len(), 64);
+        assert!(
+            token
+                .bytes()
+                .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+        );
+
+        // What Java's forwardToRunningInstance sends, byte for byte.
+        let s = TcpStream::connect(("127.0.0.1", lock.port())).unwrap();
+        s.set_read_timeout(Some(IPC_TIMEOUT)).unwrap();
+        let mut w = s.try_clone().unwrap();
+        let mut r = BufReader::new(s);
+        w.write_all(format!("PROVE {NONCE}\n").as_bytes()).unwrap();
+        // The expected proof, built here from the message layout rather than hand_off_proof.
+        let mut msg = b"mmcl-single-instance-proof-v1|".to_vec();
+        msg.extend_from_slice(NONCE.as_bytes());
+        let expected = hex::encode(mmcl_util::hash::hmac_sha256(token.as_bytes(), &msg));
+        assert_eq!(raw_line(&mut r), format!("PROOF {expected}\n"));
+        w.write_all(format!("{token}\nmmcl://play?name=Pack\n").as_bytes())
+            .unwrap();
+        assert_eq!(raw_line(&mut r), "OK WINDOW\n");
+        assert!(wait_for(|| !rec.links.lock().is_empty()));
+        assert_eq!(rec.links.lock()[0], "mmcl://play?name=Pack");
+
+        // A nonce Java would refuse: REJECTED, and nothing else is read.
+        for bad in [
+            format!("PROVE {}\n", &NONCE[..32]),
+            format!("PROVE {}\n", NONCE.to_uppercase()),
+            format!(" PROVE {NONCE}\n"),
+        ] {
+            let s = TcpStream::connect(("127.0.0.1", lock.port())).unwrap();
+            s.set_read_timeout(Some(IPC_TIMEOUT)).unwrap();
+            let mut w = s.try_clone().unwrap();
+            w.write_all(bad.as_bytes()).unwrap();
+            assert_eq!(raw_line(&mut BufReader::new(s)), "REJECTED\n", "{bad:?}");
+        }
+        lock.release();
+    }
+
+    #[test]
+    fn as_client_it_sends_javas_exact_bytes() {
+        let dir = tempfile::tempdir().unwrap();
+        let tok = dir.path().join("single-instance.token");
+        std::fs::write(&tok, TOKEN).unwrap();
+        // A scripted Java holder: proves itself the way SingleInstanceLock.handleIncoming does.
+        let l = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = l.local_addr().unwrap().port();
+        let holder = std::thread::spawn(move || {
+            let (s, _) = l.accept().unwrap();
+            s.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+            let mut w = s.try_clone().unwrap();
+            let mut r = BufReader::new(s);
+            let first = raw_line(&mut r);
+            let nonce = first
+                .strip_prefix("PROVE ")
+                .and_then(|n| n.strip_suffix('\n'))
+                .unwrap()
+                .to_string();
+            let mut msg = b"mmcl-single-instance-proof-v1|".to_vec();
+            msg.extend_from_slice(nonce.as_bytes());
+            let proof = hex::encode(mmcl_util::hash::hmac_sha256(TOKEN.as_bytes(), &msg));
+            w.write_all(format!("PROOF {proof}\n").as_bytes()).unwrap();
+            let token = raw_line(&mut r);
+            let payload = raw_line(&mut r);
+            w.write_all(b"OK NOWINDOW\n").unwrap();
+            (first, nonce, token, payload)
+        });
+        let result =
+            SingleInstance::new(port, tok).forward(Some("mmcl://add?url=https://x/p.json\r\nX"));
+        assert_eq!(result, DeliveredNoWindow);
+        let (first, nonce, token, payload) = holder.join().unwrap();
+        assert_eq!(first, format!("PROVE {nonce}\n"));
+        assert!(is_nonce(&nonce), "{nonce}");
+        assert_eq!(token, format!("{TOKEN}\n"));
+        assert_eq!(payload, "mmcl://add?url=https://x/p.json  X\n");
     }
 
     /// A program on the port that does not hold the token: it records every byte it is sent
@@ -884,7 +1022,7 @@ mod tests {
             |l| {
                 format!(
                     "PROOF {}\n",
-                    hand_off_proof("not-the-token", l.trim_start_matches("HELLO "))
+                    hand_off_proof("not-the-token", l.trim_start_matches("PROVE "))
                 )
             },
         ];
@@ -893,12 +1031,12 @@ mod tests {
             let r = SingleInstance::new(port, tok.clone()).forward(Some("mmcl://play?name=Secret"));
             assert_eq!(r, NotVerified);
             let got = String::from_utf8(h.join().unwrap()).unwrap();
-            assert!(got.starts_with("HELLO "), "{got}");
+            assert!(got.starts_with("PROVE "), "{got}");
             assert!(!got.contains(TOKEN), "{got}");
             assert!(!got.contains("Secret"), "{got}");
             assert_eq!(got.lines().count(), 1, "{got}");
         }
-        // Silent impostor: unreachable, nothing sent past the HELLO.
+        // Silent impostor: unreachable, nothing sent past the PROVE line.
         let (port, h) = impostor(|_| String::new());
         assert_eq!(
             SingleInstance::new(port, tok.clone()).forward(Some("mmcl://open")),
@@ -916,7 +1054,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let tok = dir.path().join("t.token");
         std::fs::write(&tok, TOKEN).unwrap();
-        // An older holder reads the HELLO line as a wrong token.
+        // An older holder reads the PROVE line as a wrong token.
         let (port, h) = impostor(|_| "REJECTED\n".into());
         assert_eq!(
             SingleInstance::new(port, tok).forward(Some("mmcl://open")),
@@ -946,10 +1084,10 @@ mod tests {
         let mut line = String::new();
         BufReader::new(s).read_line(&mut line).unwrap();
         assert_eq!(line.trim(), "OK WINDOW");
-        // A malformed HELLO is refused.
+        // A malformed PROVE is refused.
         let mut s = TcpStream::connect(("127.0.0.1", lock.port())).unwrap();
         s.set_read_timeout(Some(IPC_TIMEOUT)).unwrap();
-        s.write_all(b"HELLO nope\n").unwrap();
+        s.write_all(b"PROVE nope\n").unwrap();
         let mut line = String::new();
         BufReader::new(s).read_line(&mut line).unwrap();
         assert_eq!(line.trim(), "REJECTED");

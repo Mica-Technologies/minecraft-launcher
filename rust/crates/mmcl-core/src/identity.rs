@@ -2,26 +2,66 @@
 
 //! Which launcher this build *is* to the operating system.
 //!
-//! While the Rust port lives beside the Java launcher it is a separate product: its own display
-//! name, data folder, ports, installer UpgradeCodes, AppUserModelID, bundle id and Linux package
-//! name, and it does not register `mmcl://` or `.mmcjson` (Java keeps those). Every one of those
-//! values lives in [`AppIdentity`], and [`ACTIVE_IDENTITY`] picks the set. Switching the Rust
-//! build over to the Java identity later (so its installer upgrades the Java install in place
-//! and it reads the Java data folder) is a change to that one constant.
+//! The launcher takes the Java launcher's identity: its display name, data folder, ports,
+//! installer UpgradeCodes, AppUserModelID, bundle id and Linux package name, and it registers
+//! `mmcl://` and `.mmcjson`, so its installer upgrades a Java install in place and it reads the
+//! Java data folder. The older side-by-side identity (its own names, `~/.MicaMinecraftLauncherRS`,
+//! `rs-` pre-releases) stays for one last build that tells side-by-side users to move over.
+//!
+//! Every one of those values lives in [`AppIdentity`], and [`ACTIVE_IDENTITY`] picks the set at
+//! build time from the `MMCL_IDENTITY` environment variable: unset, empty or `java` gives
+//! [`IdentityKind::Java`], `rust-side-by-side` gives [`IdentityKind::RustSideBySide`], and any
+//! other value fails the build. xtask reads the same variable at run time
+//! ([`IdentityKind::from_env`]) and passes it on to the cargo builds it starts.
 
 use crate::build::Flavor;
+
+include!("identity_select.rs");
 
 /// The two identity sets this code base knows.
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
 pub enum IdentityKind {
-    /// The Rust build installed side by side with the Java launcher (the current state).
+    /// The Rust build installed side by side with the Java launcher (`MMCL_IDENTITY=
+    /// rust-side-by-side`, only for the last side-by-side pre-release).
     RustSideBySide,
-    /// The Java launcher's identity, for when the Rust build replaces it.
+    /// The Java launcher's identity (the default).
     Java,
 }
 
-/// **The single switch.** Change this to [`IdentityKind::Java`] at switch-over.
-pub const ACTIVE_IDENTITY: IdentityKind = IdentityKind::RustSideBySide;
+impl IdentityKind {
+    /// The kind a value of `MMCL_IDENTITY` selects (`None` = unset): `None` for a value that is
+    /// neither empty, `java` nor `rust-side-by-side`.
+    pub const fn from_env_value(value: Option<&str>) -> Option<IdentityKind> {
+        match identity_value_is_side_by_side(value) {
+            Some(true) => Some(IdentityKind::RustSideBySide),
+            Some(false) => Some(IdentityKind::Java),
+            None => None,
+        }
+    }
+
+    /// The kind this process's environment selects (xtask, which is built separately from the
+    /// launcher it packages). `Err` carries the rejected value.
+    pub fn from_env() -> Result<IdentityKind, String> {
+        let value = std::env::var(IDENTITY_ENV).ok();
+        IdentityKind::from_env_value(value.as_deref()).ok_or_else(|| value.unwrap_or_default())
+    }
+
+    /// The `MMCL_IDENTITY` value that selects this kind.
+    pub const fn env_value(self) -> &'static str {
+        match self {
+            IdentityKind::RustSideBySide => IDENTITY_VALUE_RUST_SIDE_BY_SIDE,
+            IdentityKind::Java => IDENTITY_VALUE_JAVA,
+        }
+    }
+}
+
+/// **The single switch**, from `MMCL_IDENTITY` at build time (see the module docs). An unknown
+/// value stops the build here (mmcl-core's `build.rs` rejects it first, with a clearer message).
+pub const ACTIVE_IDENTITY: IdentityKind =
+    match IdentityKind::from_env_value(option_env!("MMCL_IDENTITY")) {
+        Some(kind) => kind,
+        None => panic!("MMCL_IDENTITY must be unset, `java` or `rust-side-by-side`"),
+    };
 
 /// Every OS-visible name, id and port of one launcher flavour.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -105,8 +145,8 @@ impl AppIdentity {
     }
 }
 
-/// The URL scheme of launcher deep links. Shared by every identity: the Rust build recognises
-/// `mmcl://` arguments even though it does not register the scheme while side by side.
+/// The URL scheme of launcher deep links. Shared by every identity: the side-by-side build
+/// recognises `mmcl://` arguments even though it does not register the scheme.
 pub const URL_SCHEME: &str = "mmcl";
 /// `URL_SCHEME` plus `://`, matched case-insensitively.
 pub const URL_SCHEME_PREFIX: &str = "mmcl://";
@@ -170,7 +210,7 @@ pub const RUST_DEV: AppIdentity = AppIdentity {
     user_agent_product: "MicaMinecraftLauncher",
 };
 
-/// The Java launcher's release identity (the switch-over target).
+/// The Java launcher's release identity (the default).
 pub const JAVA_RELEASE: AppIdentity = AppIdentity {
     kind: IdentityKind::Java,
     flavor: Flavor::Release,
@@ -304,10 +344,48 @@ mod tests {
     }
 
     #[test]
-    fn active_identity_is_the_side_by_side_one() {
-        assert_eq!(ACTIVE_IDENTITY, IdentityKind::RustSideBySide);
+    fn active_identity_follows_the_build_variable() {
+        let expected = match option_env!("MMCL_IDENTITY") {
+            Some("rust-side-by-side") => IdentityKind::RustSideBySide,
+            _ => IdentityKind::Java,
+        };
+        assert_eq!(ACTIVE_IDENTITY, expected);
         assert_eq!(AppIdentity::current().kind, ACTIVE_IDENTITY);
         assert_eq!(AppIdentity::current().flavor, crate::build::flavor());
+        assert_eq!(
+            *AppIdentity::current(),
+            AppIdentity::of(ACTIVE_IDENTITY, crate::build::flavor())
+        );
+    }
+
+    #[test]
+    fn the_identity_variable_parses_strictly() {
+        use IdentityKind::*;
+        assert_eq!(IdentityKind::from_env_value(None), Some(Java));
+        assert_eq!(IdentityKind::from_env_value(Some("")), Some(Java));
+        assert_eq!(IdentityKind::from_env_value(Some("java")), Some(Java));
+        assert_eq!(
+            IdentityKind::from_env_value(Some("rust-side-by-side")),
+            Some(RustSideBySide)
+        );
+        for bad in [
+            "Java",
+            "JAVA",
+            " java",
+            "rust",
+            "rs",
+            "side-by-side",
+            "java ",
+        ] {
+            assert_eq!(IdentityKind::from_env_value(Some(bad)), None, "{bad:?}");
+        }
+        for kind in [Java, RustSideBySide] {
+            assert_eq!(
+                IdentityKind::from_env_value(Some(kind.env_value())),
+                Some(kind)
+            );
+        }
+        assert_eq!(IDENTITY_ENV, "MMCL_IDENTITY");
     }
 
     #[test]

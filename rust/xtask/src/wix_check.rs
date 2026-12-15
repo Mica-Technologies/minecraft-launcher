@@ -203,9 +203,24 @@ fn theme_loc_strings_exist() {
     }
 }
 
+/// The installer codes follow the identity: the Java identity uses exactly the Java launcher's
+/// codes (so its installer upgrades a Java install in place and registers `mmcl://` and
+/// `.mmcjson`), and the side-by-side one never reuses them and registers neither.
 #[test]
-fn identity_never_reuses_java_codes() {
+fn installer_codes_follow_the_identity() {
     let ctx = test_ctx();
+    assert_eq!(
+        ctx.identity.kind,
+        crate::ctx::identity_kind().unwrap(),
+        "xtask packages the identity MMCL_IDENTITY names"
+    );
+    assert!(
+        ctx.build_env().contains(&(
+            "MMCL_IDENTITY".to_string(),
+            ctx.identity.kind.env_value().to_string()
+        )),
+        "the launcher build is told the same identity"
+    );
     let d = windows::msi_defines(&ctx, &staged(), Scope::PerMachine);
     let get = |k: &str| {
         d.iter()
@@ -214,16 +229,34 @@ fn identity_never_reuses_java_codes() {
             .unwrap()
     };
     let java = mmcl_core::identity::JAVA_RELEASE;
-    assert_ne!(get("UpgradeCode"), java.win_upgrade_code);
-    assert_ne!(get("Aumid"), java.win_aumid);
     assert_eq!(get("Scope"), "perMachine");
-    assert!(get("ExeName").ends_with(" (Rust).exe"));
-    // The side-by-side build registers neither mmcl:// nor .mmcjson.
-    assert_eq!(get("RegisterUrlScheme"), "0");
-    assert_eq!(get("RegisterModpackType"), "0");
     let b = windows::bundle_defines(&ctx, Path::new("u"), Path::new("m"));
-    let code = b.iter().find(|(k, _)| k == "BundleUpgradeCode").unwrap();
-    assert_ne!(code.1, java.win_bundle_upgrade_code);
+    let bundle_code = b
+        .iter()
+        .find(|(k, _)| k == "BundleUpgradeCode")
+        .unwrap()
+        .1
+        .clone();
+    match ctx.identity.kind {
+        mmcl_core::IdentityKind::Java => {
+            assert_eq!(get("UpgradeCode"), java.win_upgrade_code);
+            assert_eq!(bundle_code, java.win_bundle_upgrade_code);
+            assert_eq!(get("Aumid"), java.win_aumid);
+            assert_eq!(get("ExeName"), "Mica Minecraft Launcher.exe");
+            assert_eq!(get("ProgId"), "MicaMinecraftLauncher.Modpack");
+            assert_eq!(get("RegisterUrlScheme"), "1");
+            assert_eq!(get("RegisterModpackType"), "1");
+        }
+        mmcl_core::IdentityKind::RustSideBySide => {
+            assert_ne!(get("UpgradeCode"), java.win_upgrade_code);
+            assert_ne!(bundle_code, java.win_bundle_upgrade_code);
+            assert_ne!(get("Aumid"), java.win_aumid);
+            assert!(get("ExeName").ends_with(" (Rust).exe"));
+            // The side-by-side build registers neither mmcl:// nor .mmcjson.
+            assert_eq!(get("RegisterUrlScheme"), "0");
+            assert_eq!(get("RegisterModpackType"), "0");
+        }
+    }
     let version = b.iter().find(|(k, _)| k == "BundleVersion").unwrap();
     assert_eq!(version.1.split('.').count(), 4);
 }

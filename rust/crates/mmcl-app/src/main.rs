@@ -176,6 +176,11 @@ fn session(cl: &CommandLine) -> i32 {
     // A headless server needs none of the GUI's background work, and loads its pack list
     // itself (blocking on the revalidation).
     options.start_background_work = mode != GameMode::Server;
+    // A GUI start plans the offer to bring things over from the side-by-side folder now:
+    // whether the main folder had settings must be read before the engine writes defaults.
+    if mode == GameMode::Client && !cl.tui {
+        dialogs::side_by_side::snapshot();
+    }
     let engine = match Engine::new(options) {
         Ok(e) => e,
         Err(e) => {

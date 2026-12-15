@@ -64,6 +64,26 @@ pub fn detach(cmd: &mut Command) {
     let _ = cmd;
 }
 
+/// Kills a child started with [`detach`] and waits for it. On Unix the whole process group goes:
+/// the child leads its own group, and a starter such as the AppImage's `AppRun` script runs the
+/// real program as its own child, which a kill of the script's PID alone would leave running
+/// (SIGKILL cannot be passed on). On Windows, the child itself, by its handle.
+pub fn kill_detached(child: &mut std::process::Child) {
+    #[cfg(unix)]
+    {
+        if let Ok(pid) = libc::pid_t::try_from(child.id())
+            && pid > 0
+        {
+            // SAFETY: plain syscall; a negative PID names the group this child leads.
+            unsafe {
+                libc::kill(-pid, libc::SIGKILL);
+            }
+        }
+    }
+    let _ = child.kill();
+    let _ = child.wait();
+}
+
 /// A fake runner that records commands and answers `run` with a fixed exit code.
 #[cfg(test)]
 #[derive(Default)]
@@ -83,5 +103,60 @@ impl ProcessRunner for FakeRunner {
     fn start_detached(&self, command: &[String]) -> io::Result<()> {
         self.started.lock().push(command.to_vec());
         Ok(())
+    }
+}
+
+#[cfg(all(test, unix))]
+mod group_kill_tests {
+    use std::process::{Command, Stdio};
+    use std::time::{Duration, Instant};
+
+    /// A detached starter that runs the real program as its own child: killing it ends both.
+    #[test]
+    fn killing_a_detached_child_ends_its_whole_group() {
+        let dir = tempfile::tempdir().unwrap();
+        let pid_file = dir.path().join("grandchild.pid");
+        let mut cmd = Command::new("/bin/sh");
+        cmd.arg("-c")
+            .arg(format!(
+                "sleep 30 & echo $! > '{}'; wait",
+                pid_file.display()
+            ))
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        super::detach(&mut cmd);
+        let mut child = cmd.spawn().unwrap();
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let grandchild: libc::pid_t = loop {
+            if let Some(pid) = std::fs::read_to_string(&pid_file)
+                .ok()
+                .and_then(|s| s.trim().parse().ok())
+            {
+                break pid;
+            }
+            assert!(Instant::now() < deadline, "the starter never ran");
+            std::thread::sleep(Duration::from_millis(20));
+        };
+        super::kill_detached(&mut child);
+        let deadline = Instant::now() + Duration::from_secs(10);
+        // SAFETY: signal 0 only checks that the process exists. A killed process waiting to be
+        // reaped (state `Z`, Linux) counts as gone.
+        let alive = || {
+            let exists = unsafe { libc::kill(grandchild, 0) } == 0;
+            exists
+                && !std::fs::read_to_string(format!("/proc/{grandchild}/stat")).is_ok_and(|s| {
+                    s.rsplit(')')
+                        .next()
+                        .is_some_and(|r| r.trim_start().starts_with('Z'))
+                })
+        };
+        while alive() {
+            assert!(
+                Instant::now() < deadline,
+                "the grandchild outlived the kill"
+            );
+            std::thread::sleep(Duration::from_millis(20));
+        }
     }
 }

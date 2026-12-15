@@ -19,9 +19,10 @@
 //! [`mmcl_core::handheld`], because the config default and the sign-in need them too.
 //!
 //! **Own entries:** an entry is the launcher's when its `LaunchOptions` start with `--steam` and
-//! equal the wanted options. While the Rust build runs beside Java (`IdentityKind::RustSideBySide`),
-//! both write the same options, so the Rust build also requires the entry's `Exe` to be its own
-//! program ([`shortcuts::Owner`]); the Java launcher's entries are never changed or removed.
+//! equal the wanted options. With the Java identity that is all, so entries the Java launcher
+//! wrote are this launcher's too. The side-by-side build (`IdentityKind::RustSideBySide`) writes
+//! the same options as the Java launcher beside it, so it also requires the entry's `Exe` to be
+//! its own program ([`shortcuts::Owner`]) and never changes or removes Java's entries.
 
 pub mod artwork;
 pub mod library;

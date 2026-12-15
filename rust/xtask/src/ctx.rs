@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use anyhow::{Context, Result, bail};
-use mmcl_core::{ACTIVE_IDENTITY, AppIdentity, Flavor};
+use mmcl_core::{AppIdentity, Flavor, IdentityKind};
 
 use crate::version::{self, VersionSet};
 
@@ -102,7 +102,7 @@ impl Ctx {
             f if f.eq_ignore_ascii_case("dev") => Flavor::Dev,
             other => bail!("--flavor must be release or dev, not '{other}'"),
         };
-        let identity = AppIdentity::of(ACTIVE_IDENTITY, flavor);
+        let identity = AppIdentity::of(identity_kind()?, flavor);
         let version = match args.get("version") {
             Some(v) if !v.trim().is_empty() => v.trim().to_string(),
             _ => local_version(&repo, identity.release_tag_prefix),
@@ -205,8 +205,27 @@ impl Ctx {
             ("MMCL_VERSION_NUMERIC".into(), self.versions.numeric.clone()),
             ("MMCL_WIN_VERSION".into(), self.versions.win_version.clone()),
             ("MMCL_ENVIRONMENT".into(), self.flavor.as_str().to_string()),
+            (
+                mmcl_core::identity::IDENTITY_ENV.into(),
+                self.identity.kind.env_value().to_string(),
+            ),
         ]
     }
+}
+
+/// The identity this run packages: `MMCL_IDENTITY` read now, the same way mmcl-core reads it at
+/// build time (xtask is compiled separately, so the value baked into its own copy of mmcl-core
+/// can be stale). [`Ctx::build_env`] passes it on to the launcher build.
+pub fn identity_kind() -> Result<IdentityKind> {
+    IdentityKind::from_env().map_err(|value| {
+        anyhow::anyhow!(
+            "{}={value:?} is not a launcher identity: leave it unset (or `{}`) for the Java \
+             launcher's identity, or set `{}`",
+            mmcl_core::identity::IDENTITY_ENV,
+            IdentityKind::Java.env_value(),
+            IdentityKind::RustSideBySide.env_value()
+        )
+    })
 }
 
 /// The cargo workspace (`rust/`), from this crate's manifest directory.
