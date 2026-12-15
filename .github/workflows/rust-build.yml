@@ -50,6 +50,11 @@ defaults:
 env:
   CARGO_TERM_COLOR: always
   CARGO_INCREMENTAL: 0
+  # Ride out short network failures instead of failing the job: crates.io and the rustup
+  # dist server, then apt (a stalled mirror download times out and moves on).
+  CARGO_NET_RETRY: 10
+  RUSTUP_MAX_RETRIES: 10
+  APT_OPTS: -o Acquire::Retries=5 -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30
   # The identity every build, package and version step uses (read by the launcher's build and
   # by xtask): the old side-by-side one for rs-* tags, else the Java launcher's.
   MMCL_IDENTITY: ${{ startsWith(github.ref, 'refs/tags/rs-') && 'rust-side-by-side' || 'java' }}
@@ -64,6 +69,7 @@ jobs:
   prepare:
     name: Version
     runs-on: ubuntu-22.04
+    timeout-minutes: 15
     outputs:
       version: ${{ steps.v.outputs.version }}
       win_version: ${{ steps.v.outputs.win_version }}
@@ -90,6 +96,7 @@ jobs:
     name: Test
     needs: prepare
     runs-on: ubuntu-22.04
+    timeout-minutes: 60
     env:
       MMCL_VERSION: ${{ needs.prepare.outputs.version }}
     steps:
@@ -99,16 +106,15 @@ jobs:
           rustup toolchain install stable --profile minimal --component rustfmt,clippy
           rustup default stable
       - name: Install system libraries
-        run: sudo apt-get update && sudo apt-get install -y $LINUX_DEPS
-      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        run: sudo apt-get $APT_OPTS update && sudo apt-get $APT_OPTS install -y $LINUX_DEPS
+      # Built dependencies only (not the workspace's own crates), saved from main alone: pull
+      # requests and tags restore main's cache and never save their own, so the repository's
+      # 10 GB of cache is not filled by one copy per pull request.
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          path: |
-            ~/.cargo/registry/index
-            ~/.cargo/registry/cache
-            ~/.cargo/git/db
-            rust/target
-          key: rust-test-${{ runner.os }}-${{ hashFiles('rust/Cargo.lock') }}
-          restore-keys: rust-test-${{ runner.os }}-
+          workspaces: rust -> target
+          shared-key: test
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Format
         run: cargo fmt --all --check
       - name: Clippy
@@ -121,6 +127,7 @@ jobs:
   dependencies:
     name: Dependency policy
     runs-on: ubuntu-22.04
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       # RustSec advisories, licenses, wildcard versions and allowed sources, as set in
@@ -142,6 +149,8 @@ jobs:
           - { name: macos-x64, os: macos-15-intel, target: x86_64-apple-darwin, dist: macos }
           - { name: linux-x64, os: ubuntu-22.04, target: x86_64-unknown-linux-gnu, dist: linux }
     runs-on: ${{ matrix.os }}
+    # A cold macOS release build takes about 35 minutes.
+    timeout-minutes: 90
     env:
       MMCL_VERSION: ${{ needs.prepare.outputs.version }}
       MAC_SIGNING_IDENTITY: ${{ secrets.MAC_SIGNING_IDENTITY }}
@@ -151,27 +160,24 @@ jobs:
         run: |
           rustup toolchain install stable --profile minimal --target ${{ matrix.target }}
           rustup default stable
-      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          path: |
-            ~/.cargo/registry/index
-            ~/.cargo/registry/cache
-            ~/.cargo/git/db
-            rust/target
-          key: rust-dist-${{ matrix.target }}-${{ hashFiles('rust/Cargo.lock') }}
-          restore-keys: rust-dist-${{ matrix.target }}-
+          workspaces: rust -> target
+          shared-key: dist-${{ matrix.target }}
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Install WiX Toolset v5
         if: runner.os == 'Windows'
         run: |
-          dotnet tool install --global wix --version 5.0.2
-          wix extension add -g WixToolset.UI.wixext/5.0.2 WixToolset.Util.wixext/5.0.2 WixToolset.Bal.wixext/5.0.2
+          # NuGet downloads, tried three times.
+          for i in 1 2 3; do dotnet tool install --global wix --version 5.0.2 && break; [ $i = 3 ] && exit 1; sleep 20; done
+          for i in 1 2 3; do wix extension add -g WixToolset.UI.wixext/5.0.2 WixToolset.Util.wixext/5.0.2 WixToolset.Bal.wixext/5.0.2 && break; [ $i = 3 ] && exit 1; sleep 20; done
           wix --version
       - name: Install system libraries and appimagetool
         if: runner.os == 'Linux'
         run: |
-          sudo apt-get update && sudo apt-get install -y $LINUX_DEPS file desktop-file-utils
+          sudo apt-get $APT_OPTS update && sudo apt-get $APT_OPTS install -y $LINUX_DEPS file desktop-file-utils
           mkdir -p "$RUNNER_TEMP/bin"
-          curl -fsSL -A "ci-build" -o "$RUNNER_TEMP/bin/appimagetool" \
+          curl -fsSL --retry 5 --retry-all-errors --connect-timeout 30 -A "ci-build" -o "$RUNNER_TEMP/bin/appimagetool" \
             https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage
           chmod +x "$RUNNER_TEMP/bin/appimagetool"
           echo "APPIMAGETOOL=$RUNNER_TEMP/bin/appimagetool" >> "$GITHUB_ENV"
@@ -212,6 +218,7 @@ jobs:
     if: startsWith(github.ref, 'refs/tags/')
     needs: prepare
     runs-on: ubuntu-22.04
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -230,6 +237,7 @@ jobs:
     if: startsWith(github.ref, 'refs/tags/')
     needs: [prepare, package, branch-guard]
     runs-on: ubuntu-22.04
+    timeout-minutes: 15
     # The only job that sees the update signing key. Its environment is protected (required
     # reviewers and a deployment rule for the release tags), and it cannot write to the
     # repository or its releases. The launchers install an update only when this job's signed
@@ -279,6 +287,7 @@ jobs:
     if: startsWith(github.ref, 'refs/tags/')
     needs: [prepare, package, branch-guard, sign]
     runs-on: ubuntu-22.04
+    timeout-minutes: 30
     # Publishing waits for its own approval in the protected release environment.
     environment: release
     permissions:
