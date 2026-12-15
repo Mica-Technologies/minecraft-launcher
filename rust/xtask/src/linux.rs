@@ -9,6 +9,8 @@
 //! Install layout (deb and rpm):
 //! ```text
 //! /opt/<pkg>/bin/<pkg>                                 the binary
+//! /opt/<pkg>/bin/<app name> -> <pkg>                   Java identity only: the Java
+//!                                                      launcher's old executable path
 //! /usr/bin/<pkg> -> /opt/<pkg>/bin/<pkg>
 //! /usr/share/applications/<pkg>.desktop
 //! /usr/share/icons/hicolor/<n>x<n>/apps/<pkg>.png      n = 16 32 48 64 128 256 512
@@ -16,6 +18,17 @@
 //! ```
 //! plus the `.mmcjson` MIME package and document icons when the identity registers the file
 //! type (the side-by-side Rust identity does not).
+//!
+//! Upgrading Java's jpackage package (same package name under the Java identity): the package
+//! manager removes every file the old package owned and the new one does not
+//! (`/opt/<pkg>/lib/**`, `bin/<app name> Core`), and turns `bin/<app name>` from a file into
+//! the link above. The maintainer scripts only refresh caches, so nothing in them depends on
+//! the old files. Java's own scripts register its menu entry and MIME type from files under
+//! `/opt/<pkg>/lib/` with jpackage's own names (`<pkg>-<App_Name>...`), which are not this
+//! package's names.
+//!
+//! The AppImage's `AppRun` is `packaging/linux/AppRun` ([`render_apprun`]): it starts the
+//! binary, and rolls back an AppImage update whose first start fails before the launcher runs.
 
 use std::collections::BTreeSet;
 use std::io::Cursor;
@@ -26,6 +39,8 @@ use anyhow::{Context, Result, bail};
 use flate2::Compression;
 use flate2::write::GzEncoder;
 use md5::Digest;
+
+use mmcl_core::{AppIdentity, IdentityKind};
 
 use crate::ctx::{self, Args, Ctx, xml_escape};
 
@@ -164,10 +179,29 @@ pub fn scaled_png(source: &image::DynamicImage, size: u32) -> Result<Vec<u8>> {
     Ok(out.into_inner())
 }
 
+/// The name of the Java launcher's executable in `/opt/<pkg>/bin/` (its native starter, before
+/// that the jpackage launcher), which this package keeps as a link to the Rust binary when it
+/// replaces the Java package: `None` for the side-by-side identity.
+///
+/// Java's jpackage deb and rpm installed to `/opt/<pkg>/` (jpackage's default for
+/// `--linux-package-name <pkg>` without `--install-dir`), with the launcher at
+/// `bin/<--name>`, `--name` being the app name ("Mica Minecraft Launcher"). Three things point
+/// at that path and must keep working after the upgrade: the Java launcher's own relaunch
+/// after its in-app update, the `Exec=` of the per-user `.desktop` entry it wrote at run time,
+/// and Steam shortcuts it added.
+pub fn java_binary_alias(id: &AppIdentity) -> Option<String> {
+    match id.kind {
+        IdentityKind::Java => Some(id.app_name.to_string()),
+        IdentityKind::RustSideBySide => None,
+    }
+}
+
 /// What goes into the deb / rpm, minus the license file (whose path differs).
 pub struct Layout {
     pub pkg: String,
     pub binary: Vec<u8>,
+    /// [`java_binary_alias`]: a link `/opt/<pkg>/bin/<alias>` -> `<pkg>`.
+    pub binary_alias: Option<String>,
     pub desktop: String,
     pub icons: Vec<(u32, Vec<u8>)>,
     pub mime_icons: Vec<(u32, Vec<u8>)>,
@@ -185,12 +219,21 @@ impl Layout {
                 path: format!("/usr/bin/{pkg}"),
                 payload: Payload::Symlink { target: bin },
             },
-            Entry::file(
-                format!("/usr/share/applications/{pkg}.desktop"),
-                self.desktop.clone().into_bytes(),
-                0o644,
-            ),
         ];
+        if let Some(alias) = self.binary_alias.as_deref().filter(|a| *a != pkg) {
+            // Relative, so it points at the binary beside it wherever the tree is unpacked.
+            e.push(Entry {
+                path: format!("/opt/{pkg}/bin/{alias}"),
+                payload: Payload::Symlink {
+                    target: pkg.clone(),
+                },
+            });
+        }
+        e.extend([Entry::file(
+            format!("/usr/share/applications/{pkg}.desktop"),
+            self.desktop.clone().into_bytes(),
+            0o644,
+        )]);
         for (n, png) in &self.icons {
             e.push(Entry::file(
                 format!("/usr/share/icons/hicolor/{n}x{n}/apps/{pkg}.png"),
@@ -573,6 +616,7 @@ pub fn dist(ctx: &Ctx, args: &Args) -> Result<()> {
     let layout = Layout {
         pkg: pkg.clone(),
         binary: std::fs::read(&built)?,
+        binary_alias: java_binary_alias(id),
         desktop: render_desktop(
             id.display_name,
             &format!("/opt/{pkg}/bin/{pkg}"),
@@ -634,6 +678,45 @@ pub fn dist(ctx: &Ctx, args: &Args) -> Result<()> {
     Ok(())
 }
 
+/// The AppImage's `AppRun` from `packaging/linux/AppRun`: the binary's name and the identity's
+/// data folder name filled in. Both go inside a POSIX shell script, so only plain names are
+/// accepted.
+pub fn render_apprun(template: &str, pkg: &str, data_dir_name: &str) -> Result<String> {
+    let plain = |s: &str| {
+        !s.is_empty()
+            && s.chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_'))
+    };
+    if !plain(pkg) || !plain(data_dir_name) {
+        bail!("AppRun values must be plain names: '{pkg}', '{data_dir_name}'");
+    }
+    let text = template
+        .replace("\r\n", "\n")
+        .replace("@PKG@", pkg)
+        .replace("@DATA_DIR_NAME@", data_dir_name);
+    if let Some(name) = unfilled_placeholder(&text) {
+        bail!("the AppRun template has an unfilled value @{name}@");
+    }
+    Ok(text)
+}
+
+/// The first `@NAME@` (upper case letters and `_`) left in a text, if any.
+fn unfilled_placeholder(text: &str) -> Option<&str> {
+    let mut rest = text;
+    while let Some(i) = rest.find('@') {
+        let after = &rest[i + 1..];
+        let len = after
+            .bytes()
+            .take_while(|b| b.is_ascii_uppercase() || *b == b'_')
+            .count();
+        if len > 0 && after[len..].starts_with('@') {
+            return Some(&after[..len]);
+        }
+        rest = after;
+    }
+    None
+}
+
 fn build_appimage(
     ctx: &Ctx,
     layout: &Layout,
@@ -658,11 +741,11 @@ fn build_appimage(
     std::fs::create_dir_all(bin.parent().unwrap())?;
     std::fs::write(&bin, &layout.binary)?;
     let apprun = appdir.join("AppRun");
+    let template = std::fs::read_to_string(ctx.packaging("linux/AppRun"))
+        .context("cannot read the AppRun template")?;
     std::fs::write(
         &apprun,
-        format!(
-            "#!/bin/sh\nHERE=\"$(dirname \"$(readlink -f \"$0\")\")\"\nexec \"$HERE/usr/bin/{pkg}\" \"$@\"\n"
-        ),
+        render_apprun(&template, pkg, ctx.identity.data_dir_name)?,
     )?;
     for (n, png) in &layout.icons {
         let p = appdir.join(format!("usr/share/icons/hicolor/{n}x{n}/apps/{pkg}.png"));
@@ -711,6 +794,7 @@ mod tests {
         Layout {
             pkg: "mica-minecraft-launcher-rs".into(),
             binary: b"\x7fELF".to_vec(),
+            binary_alias: None,
             desktop: render_desktop(
                 "Mica Minecraft Launcher (Rust)",
                 "/opt/mica-minecraft-launcher-rs/bin/mica-minecraft-launcher-rs",
@@ -845,6 +929,287 @@ mod tests {
                 .iter()
                 .any(|p| p == "/usr/share/licenses/mica-minecraft-launcher-rs/LICENSE")
         );
+    }
+
+    /// The Java identity's package: Java's package name, and a link at the Java launcher's old
+    /// executable path, `/opt/mica-minecraft-launcher/bin/Mica Minecraft Launcher`.
+    fn java_layout() -> Layout {
+        let id = mmcl_core::identity::JAVA_RELEASE;
+        let pkg = id.linux_package_name.to_string();
+        Layout {
+            binary_alias: java_binary_alias(&id),
+            desktop: render_desktop(
+                id.display_name,
+                &format!("/opt/{pkg}/bin/{pkg}"),
+                &pkg,
+                &pkg,
+                true,
+                true,
+            ),
+            pkg,
+            ..layout(true)
+        }
+    }
+
+    const JAVA_BIN: &str = "/opt/mica-minecraft-launcher/bin/Mica Minecraft Launcher";
+
+    #[test]
+    fn java_alias_only_under_the_java_identity() {
+        use mmcl_core::identity::{JAVA_DEV, JAVA_RELEASE, RUST_DEV, RUST_RELEASE};
+        assert_eq!(
+            java_binary_alias(&JAVA_RELEASE).as_deref(),
+            Some("Mica Minecraft Launcher")
+        );
+        assert_eq!(
+            java_binary_alias(&JAVA_DEV).as_deref(),
+            Some("Mica Minecraft Launcher DEV")
+        );
+        assert_eq!(java_binary_alias(&RUST_RELEASE), None);
+        assert_eq!(java_binary_alias(&RUST_DEV), None);
+        let entries = java_layout().entries("/usr/share/doc/x/copyright");
+        let alias = entries.iter().find(|e| e.path == JAVA_BIN).expect("alias");
+        match &alias.payload {
+            Payload::Symlink { target } => assert_eq!(target, "mica-minecraft-launcher"),
+            Payload::File { .. } => panic!("the alias must be a link"),
+        }
+        // The side-by-side package has no such link.
+        assert!(
+            !layout(false)
+                .entries("/x")
+                .iter()
+                .any(
+                    |e| matches!(e.payload, Payload::Symlink { .. }) && e.path.starts_with("/opt/")
+                )
+        );
+    }
+
+    #[test]
+    fn java_deb_keeps_the_old_executable_path() {
+        let deb = build_deb(&java_layout(), "2026.12.15-1", "amd64", &scripts_dir()).unwrap();
+        let members = read_ar(&deb).unwrap();
+        let mut a = tar::Archive::new(flate2::read::GzDecoder::new(members[2].1.as_slice()));
+        let mut found = None;
+        let mut names = Vec::new();
+        for entry in a.entries().unwrap() {
+            let entry = entry.unwrap();
+            let name = entry.path().unwrap().to_string_lossy().into_owned();
+            if name == JAVA_BIN[1..] {
+                found = Some((
+                    entry.header().entry_type(),
+                    entry
+                        .link_name()
+                        .unwrap()
+                        .unwrap()
+                        .to_string_lossy()
+                        .into_owned(),
+                ));
+            }
+            names.push(name);
+        }
+        let (kind, target) = found.unwrap_or_else(|| panic!("no alias in {names:?}"));
+        assert_eq!(kind, tar::EntryType::Symlink);
+        assert_eq!(target, "mica-minecraft-launcher");
+        for want in [
+            "opt/mica-minecraft-launcher/bin/mica-minecraft-launcher",
+            "usr/bin/mica-minecraft-launcher",
+            "usr/share/applications/mica-minecraft-launcher.desktop",
+            "usr/share/mime/packages/mica-minecraft-launcher.xml",
+        ] {
+            assert!(names.iter().any(|n| n == want), "missing {want}");
+        }
+        // Nothing of the old jpackage layout is shipped: the package manager removes it.
+        assert!(!names.iter().any(|n| n.contains("/lib/")));
+        // The links carry no md5sums line (dpkg lists regular files only).
+        let mut c = tar::Archive::new(flate2::read::GzDecoder::new(members[1].1.as_slice()));
+        for entry in c.entries().unwrap() {
+            let mut entry = entry.unwrap();
+            if entry.path().unwrap().to_string_lossy() == "md5sums" {
+                let mut text = String::new();
+                std::io::Read::read_to_string(&mut entry, &mut text).unwrap();
+                assert!(!text.contains("Mica Minecraft Launcher"));
+                assert!(
+                    text.contains("  opt/mica-minecraft-launcher/bin/mica-minecraft-launcher\n")
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn java_rpm_keeps_the_old_executable_path() {
+        let pkg = build_rpm(&java_layout(), "2026.12.15", "x86_64", &scripts_dir()).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("x.rpm");
+        pkg.write_file(&path).unwrap();
+        let back = rpm::Package::open(&path).unwrap();
+        assert_eq!(back.metadata.get_name().unwrap(), "mica-minecraft-launcher");
+        let entries = back.metadata.get_file_entries().unwrap();
+        let alias = entries
+            .iter()
+            .find(|e| e.path().to_string_lossy().replace('\\', "/") == JAVA_BIN)
+            .expect("alias in the rpm");
+        assert_eq!(alias.linkto(), Some("mica-minecraft-launcher"));
+        assert!(
+            entries
+                .iter()
+                .any(|e| e.path().to_string_lossy().replace('\\', "/")
+                    == "/opt/mica-minecraft-launcher/bin/mica-minecraft-launcher")
+        );
+    }
+
+    #[test]
+    fn apprun_is_filled_in() {
+        let template = std::fs::read_to_string(scripts_dir().join("AppRun")).unwrap();
+        let text = render_apprun(
+            &template,
+            "mica-minecraft-launcher",
+            ".MicaMinecraftLauncher",
+        )
+        .unwrap();
+        assert!(text.starts_with("#!/bin/sh\n"));
+        assert!(!text.contains('\r'));
+        assert!(text.contains("BIN=\"$HERE/usr/bin/mica-minecraft-launcher\""));
+        assert!(text.contains("data_dir=\"$home/.MicaMinecraftLauncher\""));
+        assert!(text.contains("updates/applied-update.properties"));
+        assert_eq!(unfilled_placeholder(&text), None);
+        assert_eq!(unfilled_placeholder(&template), Some("PKG"));
+        assert!(render_apprun(&template, "a b", ".x").is_err());
+        assert!(render_apprun(&template, "x", ".x'; rm").is_err());
+    }
+
+    /// Runs the real AppRun with a fake launcher and AppImage (Linux CI; needs `sh`).
+    #[cfg(unix)]
+    mod apprun {
+        use super::*;
+        use std::os::unix::fs::PermissionsExt;
+        use std::process::Command;
+
+        struct Fixture {
+            dir: tempfile::TempDir,
+        }
+
+        impl Fixture {
+            /// An AppDir whose launcher exits with `code`, an "AppImage" and its kept previous
+            /// file, which record that they ran.
+            fn new(code: i32) -> Fixture {
+                let dir = tempfile::tempdir().unwrap();
+                let root = dir.path();
+                let template = std::fs::read_to_string(scripts_dir().join("AppRun")).unwrap();
+                let apprun = root.join("AppDir/AppRun");
+                std::fs::create_dir_all(root.join("AppDir/usr/bin")).unwrap();
+                std::fs::write(&apprun, render_apprun(&template, "app", ".data").unwrap()).unwrap();
+                let bin = root.join("AppDir/usr/bin/app");
+                let ran = root.join("ran");
+                std::fs::write(
+                    &bin,
+                    format!("#!/bin/sh\necho new >> '{}'\nexit {code}\n", ran.display()),
+                )
+                .unwrap();
+                std::fs::write(
+                    root.join("app.AppImage"),
+                    format!("#!/bin/sh\necho appimage-new >> '{}'\n", ran.display()),
+                )
+                .unwrap();
+                std::fs::write(
+                    root.join("app.AppImage.previous"),
+                    format!("#!/bin/sh\necho previous \"$@\" >> '{}'\n", ran.display()),
+                )
+                .unwrap();
+                for f in [
+                    &apprun,
+                    &bin,
+                    &root.join("app.AppImage"),
+                    &root.join("app.AppImage.previous"),
+                ] {
+                    std::fs::set_permissions(f, std::fs::Permissions::from_mode(0o755)).unwrap();
+                }
+                std::fs::create_dir_all(root.join("data/updates")).unwrap();
+                Fixture { dir }
+            }
+
+            fn path(&self, p: &str) -> PathBuf {
+                self.dir.path().join(p)
+            }
+
+            fn record(&self, appimage: &Path) {
+                std::fs::write(
+                    self.path("data/updates/applied-update.properties"),
+                    format!(
+                        "version=2026.12.15\nfrom=2026.12.14\nappimage={}\nprevious={}\n",
+                        appimage.display(),
+                        self.path("app.AppImage.previous").display()
+                    ),
+                )
+                .unwrap();
+            }
+
+            fn run(&self) -> i32 {
+                Command::new("sh")
+                    .arg(self.path("AppDir/AppRun"))
+                    .arg("--arg")
+                    .env("APPIMAGE", self.path("app.AppImage"))
+                    .env("MMCL_DATA_DIR", self.path("data"))
+                    .output()
+                    .unwrap()
+                    .status
+                    .code()
+                    .unwrap_or(-1)
+            }
+
+            fn ran(&self) -> String {
+                std::fs::read_to_string(self.path("ran")).unwrap_or_default()
+            }
+
+            fn has_record(&self) -> bool {
+                self.path("data/updates/applied-update.properties").exists()
+            }
+        }
+
+        #[test]
+        fn a_normal_start_runs_the_launcher() {
+            let f = Fixture::new(3);
+            assert_eq!(f.run(), 3);
+            assert_eq!(f.ran(), "new\n");
+        }
+
+        #[test]
+        fn a_first_start_that_cannot_run_rolls_back() {
+            let f = Fixture::new(127);
+            f.record(&f.path("app.AppImage"));
+            assert_eq!(f.run(), 0);
+            assert_eq!(f.ran(), "new\nprevious --arg\n");
+            assert!(!f.has_record());
+            assert!(!f.path("app.AppImage.previous").exists());
+            let log = std::fs::read_to_string(f.path("data/logs/update-install.log")).unwrap();
+            assert!(log.contains("2026.12.15 did not start"), "{log}");
+            assert!(log.contains("Restored 2026.12.14"), "{log}");
+        }
+
+        #[test]
+        fn a_crash_on_the_first_start_rolls_back() {
+            let f = Fixture::new(139);
+            f.record(&f.path("app.AppImage"));
+            f.run();
+            assert_eq!(f.ran(), "new\nprevious --arg\n");
+        }
+
+        #[test]
+        fn an_ordinary_failure_is_left_to_the_launcher() {
+            let f = Fixture::new(1);
+            f.record(&f.path("app.AppImage"));
+            assert_eq!(f.run(), 1);
+            assert_eq!(f.ran(), "new\n");
+            assert!(f.has_record());
+        }
+
+        #[test]
+        fn another_appimage_s_record_is_not_touched() {
+            let f = Fixture::new(127);
+            f.record(&f.path("other.AppImage"));
+            assert_eq!(f.run(), 127);
+            assert_eq!(f.ran(), "new\n");
+            assert!(f.has_record());
+            assert!(f.path("app.AppImage.previous").exists());
+        }
     }
 
     #[test]
