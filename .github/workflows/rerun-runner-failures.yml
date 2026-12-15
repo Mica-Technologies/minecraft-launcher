@@ -1,0 +1,45 @@
+# Re-runs the failed jobs of a Rust Build run once when a job failed because of the runner
+# rather than the build: no runner picked it up ("The job was not acquired by Runner"), or the
+# runner was lost or shut down mid-job. Build, test and lint failures are never re-run, and a
+# run is only re-run from its first attempt, so this cannot loop.
+#
+# It checks out nothing and runs no code from the run it looks at; it only reads the run's jobs
+# and annotations through the API and asks GitHub to re-run the failed jobs.
+name: Re-run Runner Failures
+
+on:
+  workflow_run:
+    workflows: [Rust Build]
+    types: [completed]
+
+permissions:
+  actions: write
+  checks: read
+
+jobs:
+  rerun:
+    name: Re-run runner failures
+    if: github.event.workflow_run.conclusion == 'failure' && github.event.workflow_run.run_attempt == 1
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Re-run the failed jobs if a runner failed them
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          RUN_ID: ${{ github.event.workflow_run.id }}
+        run: |
+          runner_failure=0
+          while IFS=$'\t' read -r id name steps; do
+            notes=$(gh api "repos/$REPO/check-runs/$id/annotations" --jq '.[].message' || true)
+            if [ "$steps" = 0 ] || grep -qiE 'not acquired by Runner|lost communication with the server|runner has received a shutdown signal|runner .* did not connect' <<<"$notes"; then
+              echo "::notice::$name failed because of its runner"
+              runner_failure=1
+            else
+              echo "$name failed in the build itself"
+            fi
+          done < <(gh api "repos/$REPO/actions/runs/$RUN_ID/jobs?per_page=100" \
+            --jq '.jobs[] | select(.conclusion == "failure") | [.id, .name, (.steps | length)] | @tsv')
+          if [ "$runner_failure" = 1 ]; then
+            gh run rerun "$RUN_ID" --failed --repo "$REPO"
+          fi
