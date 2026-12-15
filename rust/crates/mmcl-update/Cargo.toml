@@ -19,6 +19,10 @@ uuid.workspace = true
 chrono.workspace = true
 sha2.workspace = true
 
+# Ending a timed-out first start with its whole process group (SIGKILL).
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61", features = [
     "Win32_Foundation",
