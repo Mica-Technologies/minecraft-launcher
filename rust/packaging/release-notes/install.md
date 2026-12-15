@@ -1,6 +1,8 @@
-## Which file do I download?
+## Already using the launcher?
 
-This is the Rust launcher. It installs beside the Java launcher, with its own data folder, so installing it changes nothing in an existing Java install.
+It updates itself: accept the update when the launcher offers it, or install the file for your computer below over the version you have. Your modpacks, accounts and settings stay as they are.
+
+## Which file do I download?
 
 | Your computer | Download |
 |---|---|
@@ -25,4 +27,4 @@ The launcher installs and is added to Steam from Desktop Mode. After that you ca
 
 Adding to Steam only works from Desktop Mode, because Steam has to close while games are added.
 
-If the Java launcher is installed too, add a modpack to Steam from one launcher only. The Java launcher sees a modpack that the Rust launcher added as its own: adding or removing that modpack from the Java launcher changes or removes the Rust launcher's Steam entry.
+If the launcher is already on your Steam Deck, it updates itself in place, and what you added to Steam keeps working.

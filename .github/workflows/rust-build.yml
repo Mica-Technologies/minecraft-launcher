@@ -1,13 +1,19 @@
-# Build, test and package the Rust launcher (rust/**). The Java workflows are separate and
-# untouched.
+# Build, test and package the Rust launcher (rust/**), which is the released launcher: it
+# replaces the Java launcher (same installers, package names and data folder).
 #
 # - pull requests and pushes that touch rust/**: test job, then the package matrix
 #   (Windows MSI x2 + Setup.exe + portable zip, macOS arm64 + intel DMG/PKG, Linux
 #   deb/rpm/AppImage/tar.gz), uploaded as workflow artifacts;
-# - a pushed tag rs-*: the same, then a GitHub *pre-release* for that tag. Pre-releases never
-#   show up in /releases/latest, so the Java launcher's update check is not affected.
+# - a pushed date tag, YYYY.MM.DD or YYYY.MM.DD.N (2026.12.15, 2026.12.15.1): the same under
+#   the Java launcher's identity, then a full GitHub release marked Latest. The Java launcher's
+#   update check reads /releases/latest, so this is how Java installs move to the Rust launcher.
+#   The Java launcher's own pre-release tags (2026.12.14-pre.2340.UTC+0000+...) never match;
+#   its tags are pushed with GITHUB_TOKEN, which starts no workflow anyway;
+# - a pushed tag rs-*: the old side-by-side build (MMCL_IDENTITY=rust-side-by-side, its own
+#   names and data folder), published as a pre-release, which /releases/latest skips.
 #
-# Versions come from `cargo xtask version` (rust/xtask/src/version.rs).
+# Versions come from `cargo xtask version` (rust/xtask/src/version.rs); a release tag must be a
+# date tag of the identity it builds (tag mode refuses anything else).
 name: Rust Build
 
 on:
@@ -21,6 +27,10 @@ on:
     branches:
       - rewrite/rust-gpui
     tags:
+      # Filter patterns match the whole tag; "." is literal and "+" repeats the previous
+      # character class.
+      - '[0-9][0-9][0-9][0-9].[0-9][0-9].[0-9][0-9]'
+      - '[0-9][0-9][0-9][0-9].[0-9][0-9].[0-9][0-9].[0-9]+'
       - 'rs-*'
   workflow_dispatch:
 
@@ -39,6 +49,9 @@ defaults:
 env:
   CARGO_TERM_COLOR: always
   CARGO_INCREMENTAL: 0
+  # The identity every build, package and version step uses (read by the launcher's build and
+  # by xtask): the old side-by-side one for rs-* tags, else the Java launcher's.
+  MMCL_IDENTITY: ${{ startsWith(github.ref, 'refs/tags/rs-') && 'rust-side-by-side' || 'java' }}
   # GPUI's Linux build and run-time dependencies, WebKitGTK for the sign-in web view, and
   # libudev for the gamepad poller (gilrs).
   LINUX_DEPS: >-
@@ -65,7 +78,8 @@ jobs:
       - id: v
         name: Compute version
         run: |
-          if [[ "$GITHUB_REF" == refs/tags/rs-* ]]; then
+          if [[ "$GITHUB_REF" == refs/tags/* ]]; then
+            # Fails unless the tag is a release tag of $MMCL_IDENTITY.
             cargo run --locked -q -p xtask -- version --mode tag --tag "$GITHUB_REF_NAME" --github-output
           else
             cargo run --locked -q -p xtask -- version --mode pr --sha "$GITHUB_SHA" --github-output
@@ -189,12 +203,12 @@ jobs:
           retention-days: 14
           if-no-files-found: error
 
-  # Rust pre-releases come only from the Rust branch: a tag on any other commit stops here,
-  # before anything is signed or published. No environment of its own, so a run asks for two
+  # Releases come only from the Rust branch: a tag on any other commit stops here, before
+  # anything is signed or published. No environment of its own, so a run asks for two
   # approvals in all: one to sign and one to publish.
   branch-guard:
     name: Check the tag is on the Rust branch
-    if: startsWith(github.ref, 'refs/tags/rs-')
+    if: startsWith(github.ref, 'refs/tags/')
     needs: prepare
     runs-on: ubuntu-22.04
     steps:
@@ -212,16 +226,21 @@ jobs:
 
   sign:
     name: Sign update manifest
-    if: startsWith(github.ref, 'refs/tags/rs-')
+    if: startsWith(github.ref, 'refs/tags/')
     needs: [prepare, package, branch-guard]
     runs-on: ubuntu-22.04
     # The only job that sees the update signing key. Its environment is protected (required
-    # reviewers and a deployment rule for the Rust pre-release tags), and it cannot write to the
+    # reviewers and a deployment rule for the release tags), and it cannot write to the
     # repository or its releases. The launchers install an update only when this job's signed
     # SHA256SUMS lists it.
     environment: release
     permissions:
       contents: read
+    # Nothing here is checked out under rust/ (the signing script lands in sign-src/), so the
+    # workflow's default working directory does not exist in this job.
+    defaults:
+      run:
+        working-directory: .
     steps:
       - name: Check out the signing script
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -255,8 +274,8 @@ jobs:
           path: signed/
 
   release:
-    name: Pre-release
-    if: startsWith(github.ref, 'refs/tags/rs-')
+    name: Release
+    if: startsWith(github.ref, 'refs/tags/')
     needs: [prepare, package, branch-guard, sign]
     runs-on: ubuntu-22.04
     # Publishing waits for its own approval in the protected release environment.
@@ -274,6 +293,8 @@ jobs:
       # GitHub rewrites spaces and brackets in uploaded file names; give every file the plain name
       # it will have on the release, so the signed list names exactly what the launcher sees.
       - name: Use release file names
+        # artifacts/ is in the workspace root, not under rust/.
+        working-directory: .
         run: |
           for f in artifacts/*; do
             n="$(basename "$f" | sed -E 's/[^A-Za-z0-9._+-]+/./g; s/\.-/-/g')"
@@ -295,24 +316,39 @@ jobs:
           exit $missing
       - id: body
         name: Release notes
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
+          PRERELEASE: ${{ needs.prepare.outputs.prerelease }}
         run: |
           cargo run --locked -q -p xtask -- checksums ../artifacts --out ../checksums.md
           {
-            echo "## Mica Minecraft Launcher (Rust) ${{ needs.prepare.outputs.version }} (Pre-Release)"
-            echo
-            echo "Rust rewrite preview. Installs side by side with the Java launcher (its own data folder, installers and identity)."
-            echo "Pre-releases may be removed after 90 days."
+            if [ "$PRERELEASE" = "true" ]; then
+              # rs-* tags: the side-by-side build.
+              echo "## Mica Minecraft Launcher (Rust) $VERSION (Pre-Release)"
+              echo
+              echo "Rust rewrite preview. Installs side by side with the Java launcher (its own data folder, installers and identity)."
+              echo "If the Java launcher is installed too, add a modpack to Steam from one launcher only."
+              echo "Pre-releases may be removed after 90 days."
+              echo "name=Rust Pre-Release $VERSION" >> "$GITHUB_OUTPUT"
+            else
+              echo "## Mica Minecraft Launcher $VERSION"
+              echo "name=Release $VERSION" >> "$GITHUB_OUTPUT"
+            fi
             echo
             cat packaging/release-notes/install.md
             echo
             cat ../checksums.md
           } > ../release-body.md
+      # Date tags: a full release, marked Latest (what /releases/latest returns, so what both
+      # launchers update to). rs-* tags: a pre-release, never Latest. The owner sets the
+      # codename in the title afterwards, as for Java releases.
       - uses: softprops/action-gh-release@b4309332981a82ec1c5618f44dd2e27cc8bfbfda # v3
         with:
           tag_name: ${{ github.ref_name }}
-          name: Rust Pre-Release ${{ needs.prepare.outputs.version }}
+          name: ${{ steps.body.outputs.name }}
           body_path: release-body.md
-          prerelease: true
+          prerelease: ${{ needs.prepare.outputs.prerelease == 'true' }}
+          make_latest: ${{ needs.prepare.outputs.prerelease == 'true' && 'false' || 'true' }}
           generate_release_notes: true
           files: |
             artifacts/*.msi

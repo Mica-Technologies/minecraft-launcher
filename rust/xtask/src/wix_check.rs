@@ -386,12 +386,99 @@ fn rust_workflow_parses_and_has_its_jobs() {
         .map(|m| m["dist"].as_str().unwrap())
         .collect();
     assert_eq!(names, vec!["windows", "macos", "macos", "linux"]);
+    let publish = &doc["jobs"]["release"]["steps"]
+        .as_sequence()
+        .unwrap()
+        .last()
+        .unwrap()["with"];
+    // A pre-release exactly when the identity's releases are (rs-* tags), and Latest otherwise.
     assert_eq!(
-        doc["jobs"]["release"]["steps"]
-            .as_sequence()
-            .unwrap()
-            .last()
-            .unwrap()["with"]["prerelease"],
-        serde_yaml::Value::Bool(true)
+        publish["prerelease"].as_str(),
+        Some("${{ needs.prepare.outputs.prerelease == 'true' }}")
     );
+    assert_eq!(
+        publish["make_latest"].as_str(),
+        Some("${{ needs.prepare.outputs.prerelease == 'true' && 'false' || 'true' }}")
+    );
+}
+
+/// Plain date tags (the Java identity's releases) and rs-* tags (the side-by-side pre-releases)
+/// start a release; the Java launcher's pre-release tags never do. Mirrors GitHub's filter
+/// pattern rules for the patterns used ("[0-9]" one digit, "+" one or more of it, "*" any).
+#[test]
+fn release_tag_triggers() {
+    let path = workspace_dir().join("../.github/workflows/rust-build.yml");
+    let doc: serde_yaml::Value = serde_yaml::from_str(&read(&path)).expect("valid YAML");
+    let on = &doc["on"]["push"]["tags"];
+    let patterns: Vec<&str> = on
+        .as_sequence()
+        .unwrap()
+        .iter()
+        .filter_map(|p| p.as_str())
+        .collect();
+    assert_eq!(
+        patterns,
+        vec![
+            "[0-9][0-9][0-9][0-9].[0-9][0-9].[0-9][0-9]",
+            "[0-9][0-9][0-9][0-9].[0-9][0-9].[0-9][0-9].[0-9]+",
+            "rs-*"
+        ]
+    );
+    let matches = |tag: &str| patterns.iter().any(|p| filter_match(p, tag));
+    for tag in [
+        "2026.12.15",
+        "2026.12.15.1",
+        "2026.12.15.12",
+        "rs-2026.12.15",
+    ] {
+        assert!(matches(tag), "{tag} must start a release");
+    }
+    for tag in [
+        "2026.12.14-pre.2340.UTC+0000+abc1234",
+        "2026.12.15.",
+        "2026.12.15.1a",
+        "v2026.12.15",
+        "2026.12.5",
+    ] {
+        assert!(!matches(tag), "{tag} must not start a release");
+    }
+    // Every release job runs for both kinds of tag, and the sign job works from the
+    // workspace root (its checkout has no rust/ folder).
+    for job in ["branch-guard", "sign", "release"] {
+        assert_eq!(
+            doc["jobs"][job]["if"].as_str(),
+            Some("startsWith(github.ref, 'refs/tags/')"),
+            "{job}"
+        );
+    }
+    assert_eq!(
+        doc["jobs"]["sign"]["defaults"]["run"]["working-directory"].as_str(),
+        Some(".")
+    );
+    assert!(
+        doc["env"]["MMCL_IDENTITY"]
+            .as_str()
+            .unwrap()
+            .contains("'refs/tags/rs-') && 'rust-side-by-side' || 'java'")
+    );
+}
+
+/// The subset of GitHub's filter pattern syntax used above: `[0-9]` (optionally followed by
+/// `+`), `*` (any run of characters) and literal characters; the whole tag must match.
+fn filter_match(pattern: &str, text: &str) -> bool {
+    fn go(p: &[u8], t: &[u8]) -> bool {
+        match p {
+            [] => t.is_empty(),
+            [b'*', rest @ ..] => (0..=t.len()).any(|i| go(rest, &t[i..])),
+            [b'[', b'0', b'-', b'9', b']', b'+', rest @ ..] => {
+                let n = t.iter().take_while(|b| b.is_ascii_digit()).count();
+                (1..=n).any(|i| go(rest, &t[i..]))
+            }
+            [b'[', b'0', b'-', b'9', b']', rest @ ..] => {
+                t.first().is_some_and(u8::is_ascii_digit) && go(rest, &t[1..])
+            }
+            [c, rest @ ..] => t.first() == Some(c) && go(rest, &t[1..]),
+        }
+    }
+    go(pattern.as_bytes(), text.as_bytes())
 }
