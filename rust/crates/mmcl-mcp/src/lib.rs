@@ -144,7 +144,6 @@ mod tests {
             "log.mcpRequestHandler.toolFailed",
             "log.mcpServer.dispatchFailed",
             "log.mcpServer.listening",
-            "log.mcpServer.portUnavailable",
             "log.mcpServer.stopped",
             "log.mcpTransport.serveFailed",
             "log.mcpView.footprintFailed",
