@@ -61,7 +61,7 @@ JavaFX tests DO exist: TestFX (`testfx-core` + `testfx-junit5` 4.0.18) backs `Te
 
 Coverage is measured by JaCoCo 0.8.15 (`mvn test jacoco:report` → `build/target/site/jacoco/index.html`). Baseline at introduction: 7.03% instruction / 6.22% line coverage. **JaCoCo must stay at 0.8.15 or newer** — earlier releases abort report generation with `Unsupported class file major version 70` on this project's Java 26 bytecode; the agent still attaches and writes `jacoco.exec`, so the failure only appears at the report step. There is deliberately **no** coverage threshold: a gate set before a real baseline exists gets gamed or bypassed. The JaCoCo agent's JVM args land in `${jacocoArgLine}`, not the default `${argLine}`, because Surefire already carries an explicit `argLine` for the FXTaskbarProgressBar module export — using the default would silently overwrite it and report empty coverage. Surefire references that property with **late evaluation** (`@{jacocoArgLine}`, not `${jacocoArgLine}`): a `${}` reference is interpolated from the POM model before `prepare-agent` runs, resolves to the empty default, and leaves the agent silently unattached — tests still pass and no `jacoco.exec` is ever written.
 
-CI runs tests via `.github/workflows/test-build-pr.yml`, which executes a dedicated `mvn -B test` job first and then a three-platform (Windows, macOS, Linux) `mvn -B package` matrix; `.github/workflows/build-release.yml` handles releases. A failing test already blocks a PR.
+CI runs tests via `.github/workflows/test-build-pr.yml`, which executes a dedicated `mvn -B test` job first and then a three-platform (Windows, macOS, Linux) `mvn -B package` matrix; `.github/workflows/build-release.yml` handles releases. Both now run only on the `java-main` branch (see Branch & PR Policy). A failing test already blocks a PR.
 
 When adding new tests, prefer extracting a package-private seam in the production class over reflection / Mockito. The current tests use plain JUnit assertions plus small hand-rolled stubs (e.g. `RgbBackendRegistryTest`'s `StubBackend`); we have not added a mocking framework and don't currently need one.
 
@@ -214,6 +214,9 @@ launch-time locale.
 - File headers: GNU GPLv3 copyright block with `Mica Technologies` attribution
 
 ## Branch & PR Policy
+
+- **`main` holds the Rust launcher** (`rust/`), the released launcher since 2026.12.15. It is built, tested and released by `.github/workflows/rust-build.yml`: a pushed date tag (`YYYY.MM.DD[.N]`) on `main` publishes the release marked Latest. The Java sources still in this tree on `main` are no longer built or released from it.
+- **`java-main` holds the Java launcher** (end of life: security and crash fixes only). Its workflows run there, and Java builds are pre-releases only, so they never become Latest.
 
 - `main` is protected; all work goes on feature/dev branches
 - PRs to `main` require at least one review and must pass CI build on all three platforms

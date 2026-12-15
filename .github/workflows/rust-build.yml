@@ -22,10 +22,11 @@ on:
       - 'rust/**'
       - '.github/workflows/rust-build.yml'
   # No path filter on push: GitHub applies it to tag pushes too, which would skip releases.
-  # The rewrite branch is Rust-only work, so every push to it is a Rust change anyway.
+  # main holds the Rust launcher (the Java launcher lives on java-main), so every push to it
+  # is built.
   push:
     branches:
-      - rewrite/rust-gpui
+      - main
     tags:
       # Filter patterns match the whole tag; "." is literal and "+" repeats the previous
       # character class.
@@ -188,7 +189,7 @@ jobs:
           for deb in target/dist/release/*.deb; do dpkg-deb --info "$deb" && dpkg-deb --contents "$deb"; done
           for rpm in target/dist/release/*.rpm; do rpm -qlp "$rpm"; rpm -qp --requires "$rpm"; done
           desktop-file-validate target/dist/stage/linux-release/*.AppDir/*.desktop || true
-      # Artifact names may not contain "/", which branch names such as rewrite/rust-gpui do.
+      # Artifact names may not contain "/", which branch names such as feature/x do.
       - id: artifact
         name: Name the artifact
         env:
@@ -203,11 +204,11 @@ jobs:
           retention-days: 14
           if-no-files-found: error
 
-  # Releases come only from the Rust branch: a tag on any other commit stops here, before
+  # Releases come only from main: a tag on any other commit stops here, before
   # anything is signed or published. No environment of its own, so a run asks for two
   # approvals in all: one to sign and one to publish.
   branch-guard:
-    name: Check the tag is on the Rust branch
+    name: Check the tag is on main
     if: startsWith(github.ref, 'refs/tags/')
     needs: prepare
     runs-on: ubuntu-22.04
@@ -215,12 +216,12 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           fetch-depth: 0
-      - name: Check the tagged commit is on rewrite/rust-gpui
+      - name: Check the tagged commit is on main
         working-directory: .
         run: |
-          git fetch --no-tags origin rewrite/rust-gpui
+          git fetch --no-tags origin main
           if ! git merge-base --is-ancestor "$GITHUB_SHA" FETCH_HEAD; then
-            echo "::error::$GITHUB_REF_NAME is not on rewrite/rust-gpui; nothing is signed or published"
+            echo "::error::$GITHUB_REF_NAME is not on main; nothing is signed or published"
             exit 1
           fi
 

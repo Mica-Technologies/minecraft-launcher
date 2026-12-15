@@ -1100,7 +1100,7 @@ on:
   pull_request:
     paths: ['rust/**', '.github/workflows/rust-*.yml']
   push:
-    branches: [rewrite/rust-gpui]
+    branches: [main]
     paths: ['rust/**', '.github/workflows/rust-*.yml']
 permissions:
   contents: read
