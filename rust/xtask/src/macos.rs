@@ -130,6 +130,32 @@ pub fn render_component_plist(app_dir_name: &str) -> String {
     )
 }
 
+/// How many times the DMG is tried before the build fails.
+const DMG_ATTEMPTS: u32 = 3;
+
+/// The DMG volume size in MiB for `bytes` of content: a quarter more, plus 32 MiB for the file
+/// system's own structures, rounded up.
+pub fn dmg_size_mib(bytes: u64) -> u64 {
+    const MIB: u64 = 1024 * 1024;
+    (bytes + bytes / 4).div_ceil(MIB) + 32
+}
+
+/// The total size of the regular files under `dir`, not following symbolic links (the DMG's
+/// /Applications link must not count the whole Applications folder).
+fn dir_size(dir: &Path) -> Result<u64> {
+    let mut total = 0;
+    for entry in std::fs::read_dir(dir).with_context(|| format!("reading {}", dir.display()))? {
+        let entry = entry?;
+        let kind = entry.file_type()?;
+        if kind.is_dir() {
+            total += dir_size(&entry.path())?;
+        } else if kind.is_file() {
+            total += entry.metadata()?.len();
+        }
+    }
+    Ok(total)
+}
+
 pub fn dist(ctx: &Ctx, args: &Args) -> Result<()> {
     if !cfg!(target_os = "macos") {
         bail!("dist macos needs a macOS host (hdiutil, pkgbuild, codesign)");
@@ -206,13 +232,32 @@ pub fn dist(ctx: &Ctx, args: &Args) -> Result<()> {
             .arg(dmg_src.join("Applications")),
     )?;
     let dmg = pkg_dir.join(format!("{name}-{numeric}.dmg"));
-    ctx::run(
-        Command::new("hdiutil")
-            .args(["create", "-volname", name, "-srcfolder"])
-            .arg(&dmg_src)
-            .args(["-ov", "-format", "UDZO"])
-            .arg(&dmg),
-    )?;
+    // hdiutil's own guess at the volume size from -srcfolder is sometimes too small on CI
+    // runners, and the copy then fails with "No space left on device". Size the volume from the
+    // files themselves, use HFS+ (whose sizing does not have that problem), and retry the
+    // transient "Resource busy" failures the image mount is known for.
+    let size = format!("{}m", dmg_size_mib(dir_size(&dmg_src)?));
+    let mut attempt = 1;
+    loop {
+        let result = ctx::run(
+            Command::new("hdiutil")
+                .args(["create", "-volname", name, "-fs", "HFS+", "-size", &size])
+                .arg("-srcfolder")
+                .arg(&dmg_src)
+                .args(["-ov", "-format", "UDZO"])
+                .arg(&dmg),
+        );
+        match result {
+            Ok(()) => break,
+            Err(e) if attempt < DMG_ATTEMPTS => {
+                eprintln!("xtask: hdiutil attempt {attempt} of {DMG_ATTEMPTS} failed: {e:#}");
+                let _ = std::fs::remove_file(&dmg);
+                std::thread::sleep(std::time::Duration::from_secs(5 * attempt as u64));
+                attempt += 1;
+            }
+            Err(e) => return Err(e),
+        }
+    }
     if let Some(identity) = &identity {
         ctx::run(
             Command::new("codesign")
@@ -350,6 +395,28 @@ fn notarize(file: &PathBuf) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn dmg_size_leaves_room_for_the_content_and_the_file_system() {
+        const MIB: u64 = 1024 * 1024;
+        assert_eq!(dmg_size_mib(0), 32);
+        assert_eq!(dmg_size_mib(1), 33);
+        assert_eq!(dmg_size_mib(80 * MIB), 132);
+        assert!(dmg_size_mib(80 * MIB + 1) > 132);
+    }
+
+    #[test]
+    fn dir_size_counts_files_and_not_links() {
+        let dir = std::env::temp_dir().join(format!("xtask-dir-size-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("a/b")).unwrap();
+        std::fs::write(dir.join("one"), [0u8; 10]).unwrap();
+        std::fs::write(dir.join("a/b/two"), [0u8; 5]).unwrap();
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(std::env::temp_dir(), dir.join("link")).unwrap();
+        assert_eq!(dir_size(&dir).unwrap(), 15);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 
     fn input(register: bool) -> String {
         render_info_plist(&PlistInput {
