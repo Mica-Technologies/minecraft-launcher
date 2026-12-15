@@ -1,6 +1,11 @@
 name: Test Build (Pull Request)
 
-on: pull_request
+# Builds and tests the Java launcher, which lives on java-main; main holds the Rust launcher,
+# whose pull requests are built by rust-build.yml.
+on:
+  pull_request:
+    branches:
+      - java-main
 
 # Least-privilege default for the workflow's GITHUB_TOKEN. PR test builds only
 # need to check out source, run Maven, and upload artifacts — none of those

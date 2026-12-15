@@ -1,8 +1,8 @@
 name: Build Release/Pre-Release (Main Branch)
 
-# The Rust launcher (rust/, .github/workflows/rust-build.yml) is now the released launcher: its
-# date-tagged releases are what /releases/latest returns. This Java workflow no longer runs on
-# every push to main; start it by hand only for a Java fix release. Java fix releases are
+# The Rust launcher (on main, .github/workflows/rust-build.yml) is now the released launcher:
+# its date-tagged releases are what /releases/latest returns. The Java launcher lives on
+# java-main; start this workflow by hand on java-main only for a Java fix release. Java fix releases are
 # pre-releases only: a full release would become Latest, and Rust installs (which carry the
 # Java launcher's identity) would install it over themselves.
 on:
@@ -20,10 +20,10 @@ jobs:
   prepare:
     name: Prepare Version
     runs-on: ubuntu-latest
-    # Releases come only from main. This job only computes the version and pushes the tag; the
+    # Releases come only from java-main. This job only computes the version and pushes the tag; the
     # signing and publishing jobs run in the protected release environment, whose reviewers and
     # branch rule (repository settings) are the binding control.
-    if: github.ref == 'refs/heads/main'
+    if: github.ref == 'refs/heads/java-main'
     # The "Create git tag" step pushes the computed tag back to the repo, which
     # needs write access to refs. The workflow-level default is contents: read
     # so other jobs can't accidentally write — grant write only on this job,
@@ -342,9 +342,9 @@ jobs:
     name: Sign Update Manifest
     needs: [prepare, build-windows, build-macos-arm, build-macos-intel, build-linux]
     runs-on: ubuntu-latest
-    if: github.ref == 'refs/heads/main'
+    if: github.ref == 'refs/heads/java-main'
     # The only job that sees the update signing key. Its environment is protected (required
-    # reviewers, main only), and it cannot write to the repository or its releases. The launchers
+    # reviewers, java-main only), and it cannot write to the repository or its releases. The launchers
     # install an update only when this job's signed SHA256SUMS lists it.
     environment: release
     permissions:
@@ -381,7 +381,7 @@ jobs:
     name: Create Release
     needs: [prepare, build-windows, build-macos-arm, build-macos-intel, build-linux, sign]
     runs-on: ubuntu-latest
-    if: github.ref == 'refs/heads/main'
+    if: github.ref == 'refs/heads/java-main'
     environment: release
     # Only this job needs to create / upload release assets. Other jobs in the
     # workflow run with the default contents: read declared at the top.
