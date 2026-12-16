@@ -181,6 +181,11 @@ jobs:
             https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage
           chmod +x "$RUNNER_TEMP/bin/appimagetool"
           echo "APPIMAGETOOL=$RUNNER_TEMP/bin/appimagetool" >> "$GITHUB_ENV"
+      # Packages from an earlier build must never be uploaded with this one: a restored cache
+      # once brought target/dist/release back with the last run's installers in it, and they
+      # were released and signed alongside the new ones.
+      - name: Clear earlier packages
+        run: rm -rf target/dist
       - name: Package
         run: >
           cargo run --locked -p xtask --
@@ -189,6 +194,24 @@ jobs:
           --win-version "${{ needs.prepare.outputs.win_version }}"
           --target ${{ matrix.target }}
           --out target/dist/release
+      - name: Check every package is this version
+        env:
+          WIN_VERSION: ${{ needs.prepare.outputs.win_version }}
+        run: |
+          # Any version in a file name must be this build's: the full one (2026.12.15) or the
+          # Windows one (26.12.15). Setup.exe carries none.
+          full="$(grep -oE '^[0-9]+(\.[0-9]+)+' <<<"$MMCL_VERSION")"
+          bad=0
+          for f in target/dist/release/*; do
+            name="$(basename "$f")"
+            for v in $(grep -oE '[0-9]{2,4}\.[0-9]{2}\.[0-9]{2}(\.[0-9]+)?' <<<"$name"); do
+              if [ "$v" != "$full" ] && [ "$v" != "${full#20}" ] && [ "$v" != "$WIN_VERSION" ]; then
+                echo "::error::$name is not version $MMCL_VERSION"
+                bad=1
+              fi
+            done
+          done
+          exit $bad
       - name: Check the Linux packages
         if: runner.os == 'Linux'
         run: |
