@@ -375,7 +375,7 @@ jobs:
       # Date tags: a full release, marked Latest (what /releases/latest returns, so what both
       # launchers update to). rs-* tags: a pre-release, never Latest. The owner sets the
       # codename in the title afterwards, as for Java releases.
-      - uses: softprops/action-gh-release@b4309332981a82ec1c5618f44dd2e27cc8bfbfda # v3
+      - uses: softprops/action-gh-release@4b16ca36ffa01f3b44351ceb81325d21f48602d5 # v3
         with:
           tag_name: ${{ github.ref_name }}
           name: ${{ steps.body.outputs.name }}
