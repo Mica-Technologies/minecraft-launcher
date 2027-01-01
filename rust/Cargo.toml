@@ -46,7 +46,7 @@ zip = { version = "9", default-features = false, features = ["deflate"] }
 flate2 = "1"
 tar = "0.4"
 tempfile = "3"
-walkdir = "2"
+walkdir = "3"
 dirs = "7"
 aes-gcm = "0.10"
 pbkdf2 = "0.12"
